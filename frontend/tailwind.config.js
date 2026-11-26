@@ -9,11 +9,12 @@ export default {
         card: '#fbfbf9',
         ink: '#0d1117',
         ink2: '#5b6270',
-        mut: '#8a9099',
+        /* FE-01: #8a9099 was 2.9:1 on paper; #656c7a reaches WCAG AA (>=4.5:1). */
+        mut: '#656c7a',
         electric: '#4f46e5',
         accent: '#0ea5e9',
         lime: '#c6f24e',
-        danger: '#e11d48',
+        danger: '#be123c',
 
         /* semantic aliases kept for existing components */
         space: '#f3f4f2',
@@ -23,9 +24,13 @@ export default {
         cyan: '#0ea5e9',
         amber: '#f59e0b',
         rose: '#e11d48',
+        /* FE-01: AA-compliant dark text variants of the bright accents above. */
+        amberink: '#b45309',
+        cyanink: '#0e7490',
+        roseink: '#be123c',
         violet: '#7c3aed',
         frost: '#0d1117',
-        slate: '#8a9099',
+        slate: '#656c7a',
       },
       fontFamily: {
         sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],

@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Suspense, lazy, useEffect, useRef } from 'react'
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { Loader } from './components/Loader'
 import { initPointer, pointer, prefersReducedMotion } from './lib/pointer'
+import { NotFound } from './pages/NotFound'
 import { TaskList } from './pages/TaskList'
 
 const TaskDetail = lazy(() => import('./pages/TaskDetail'))
@@ -97,13 +99,16 @@ function App() {
           </header>
 
           <main>
-            <Suspense fallback={<p className="micro px-6 py-10">loading…</p>}>
-              <Routes>
-                <Route path="/" element={<TaskList />} />
-                <Route path="/task/:id" element={<TaskDetail />} />
-                <Route path="/task/:id/report" element={<Report />} />
-              </Routes>
-            </Suspense>
+            <ErrorBoundary>
+              <Suspense fallback={<p className="micro px-6 py-10">loading…</p>}>
+                <Routes>
+                  <Route path="/" element={<TaskList />} />
+                  <Route path="/task/:id" element={<TaskDetail />} />
+                  <Route path="/task/:id/report" element={<Report />} />
+                  <Route path="*" element={<NotFound />} />
+                </Routes>
+              </Suspense>
+            </ErrorBoundary>
           </main>
 
           <footer id="about" className="mt-16 border-t border-[var(--line)] px-5 py-7 lg:px-8">

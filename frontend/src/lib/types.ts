@@ -35,21 +35,6 @@ export interface AgentEvent {
   ts: string
 }
 
-export interface Citation {
-  url: string
-  excerpt: string
-  verified?: boolean | null
-}
-
-export interface TaskResult {
-  subtask_id: string
-  agent: string
-  summary: string
-  content: string
-  citations: Citation[]
-  artifacts: string[]
-}
-
 export interface RecentEvent {
   task_id: string
   type: string
@@ -82,4 +67,8 @@ export const TERMINAL_EVENTS = ['task.completed', 'task.failed', 'task.cancelled
 
 export function isTerminal(type: string): boolean {
   return (TERMINAL_EVENTS as readonly string[]).includes(type)
+}
+
+export function isTerminalStatus(status: TaskStatus): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled'
 }

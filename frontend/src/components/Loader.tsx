@@ -47,7 +47,7 @@ export function Loader() {
           opacity="0.5"
         />
       </svg>
-      <p className="mt-5 font-pixel text-2xl text-cyan">{Math.min(100, step * 25)}%</p>
+      <p className="mt-5 font-pixel text-2xl text-cyanink">{Math.min(100, step * 25)}%</p>
       <div className="mt-4 h-24 space-y-1 font-mono text-[10px] text-slate">
         {LINES.slice(0, step).map((line) => (
           <p key={line}>

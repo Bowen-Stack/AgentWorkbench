@@ -38,7 +38,7 @@ export function HudPanel({
     <section className={`hud-panel ${scan ? 'hud-scan' : ''} ${className}`}>
       <Corners />
       <header className="flex items-center gap-3 border-b border-hud px-4 py-2.5">
-        {index && <span className="font-mono text-[10px] text-teal/60">{index}</span>}
+        {index && <span className="font-mono text-[10px] text-teal">{index}</span>}
         <h3 className="font-tech text-[11px] font-semibold uppercase tracking-micro text-frost/80">
           {title}
         </h3>
@@ -52,7 +52,8 @@ export function HudPanel({
 export function Led({ color, on = true }: { color: string; on?: boolean }) {
   return (
     <span
-      className={`inline-block h-1.5 w-1.5 rounded-full ${on ? 'animate-blink' : ''}`}
+      aria-hidden="true"
+      className={`inline-block h-1.5 w-1.5 rounded-full ${on ? 'animate-pulse' : ''}`}
       style={{
         backgroundColor: color,
         boxShadow: on ? `0 0 8px ${color}` : 'none',
@@ -68,8 +69,8 @@ export function Radar({ blips }: { blips: { color: string; x: number; y: number 
       <div className="absolute inset-0 rounded-full border border-hud" />
       <div className="absolute inset-[18%] rounded-full border border-hud" />
       <div className="absolute inset-[38%] rounded-full border border-hud" />
-      <div className="absolute left-1/2 top-0 h-full w-px bg-hud" />
-      <div className="absolute left-0 top-1/2 h-px w-full bg-hud" />
+      <div className="absolute left-1/2 top-0 h-full w-px bg-ink/10" />
+      <div className="absolute left-0 top-1/2 h-px w-full bg-ink/10" />
       <div
         className="absolute inset-0 animate-spin-slow rounded-full"
         style={{

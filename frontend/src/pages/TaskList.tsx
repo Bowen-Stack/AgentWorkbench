@@ -5,16 +5,33 @@ import { Gauge, HudPanel, Led, Radar, Sparkline } from '../components/hud'
 import { Magnetic, TiltCard } from '../components/interaction'
 import { CountUp, Reveal } from '../components/motion'
 import { Prism3D } from '../components/Prism3D'
-import { AGENT_COLORS, AGENT_ORDER } from '../lib/agents'
+import { AGENT_COLORS, AGENT_ORDER, AGENT_TEXT_COLORS } from '../lib/agents'
 import { api } from '../lib/api'
 import type { TaskMode, TaskStatus } from '../lib/types'
 
+/* Bright LED colors (decorative); text uses the AA variants below (FE-01). */
 const STATUS_COLOR: Record<TaskStatus, string> = {
   pending: '#8a9099',
   running: '#0ea5e9',
   completed: '#4f46e5',
   failed: '#e11d48',
   cancelled: '#e11d48',
+}
+
+const STATUS_TEXT_COLOR: Record<TaskStatus, string> = {
+  pending: '#656c7a',
+  running: '#0e7490',
+  completed: '#4f46e5',
+  failed: '#be123c',
+  cancelled: '#be123c',
+}
+
+const STATUS_ICON: Record<TaskStatus, string> = {
+  pending: '◌',
+  running: '▸',
+  completed: '✓',
+  failed: '✕',
+  cancelled: '⊘',
 }
 
 const FILTERS = ['All', 'Researcher', 'Coder', 'Reports'] as const
@@ -155,7 +172,7 @@ export function TaskList() {
                   className="block"
                   style={{ animation: 'rise .9s .09s cubic-bezier(.16,.84,.3,1) both' }}
                 >
-                  <span className="text-[#c7cbd0]">intelligence</span> behind
+                  <span className="text-mut">intelligence</span> behind
                 </span>
               </span>
               <span className="block overflow-hidden">
@@ -276,7 +293,7 @@ export function TaskList() {
                     return (
                       <div key={agent} className="statline">
                         <span>{agent}</span>
-                        <b className="font-mono" style={{ color: AGENT_COLORS[agent] }}>
+                        <b className="font-mono" style={{ color: AGENT_TEXT_COLORS[agent] }}>
                           {(a?.steps ?? 0) > 0 ? 'ACTIVE' : 'IDLE'}
                         </b>
                       </div>
@@ -366,13 +383,13 @@ export function TaskList() {
                 onChange={(event) => setGoal(event.target.value)}
                 rows={3}
                 placeholder="研究目标，例如：调研 2026 年 LLM Agent 框架的技术趋势与选型对比"
-                className="w-full resize-none rounded-[10px] border border-[var(--line)] bg-white/60 px-3.5 py-2.5 text-sm text-ink placeholder:text-mut focus:border-electric/50 focus:outline-none"
+                className="w-full resize-none rounded-[10px] border border-[var(--line)] bg-white/60 px-3.5 py-2.5 text-sm text-ink placeholder:text-mut focus:border-electric/50"
               />
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <select
                   value={mode}
                   onChange={(event) => setMode(event.target.value as TaskMode)}
-                  className="rounded-[10px] border border-[var(--line)] bg-white/60 px-3 py-2 font-mono text-[11px] text-ink2 focus:border-electric/50 focus:outline-none"
+                  className="rounded-[10px] border border-[var(--line)] bg-white/60 px-3 py-2 font-mono text-[11px] text-ink2 focus:border-electric/50"
                 >
                   <option value="research">research · multi-agent</option>
                   <option value="run">run · single loop</option>
@@ -562,7 +579,7 @@ export function TaskList() {
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {['PLAN', 'DISPATCH', 'SYNTHESIZE', 'REVIEW'].map((step, index) => (
                 <span key={step} className="contents">
-                  {index > 0 && <i className="not-italic text-mut">→</i>}
+                  {index > 0 && <i className="not-italic text-white/60">→</i>}
                   <span>{step}</span>
                 </span>
               ))}
@@ -609,14 +626,14 @@ export function TaskList() {
 
         <div id="live" className="terminal mt-5 scroll-mt-24" data-rv>
           {terminalLines.length === 0 ? (
-            <div className="text-[#64748b]">awaiting telemetry… 启动任务后这里显示真实事件</div>
+            <div className="text-[#94a3b8]">awaiting telemetry… 启动任务后这里显示真实事件</div>
           ) : (
             terminalLines.map((line, index) => (
               <div
                 key={`${line.time}-${index}`}
                 style={{ animationDelay: `${0.05 + index * 0.15}s` }}
               >
-                <span className="text-[#64748b]">{line.time}</span>{' '}
+                <span className="text-[#94a3b8]">{line.time}</span>{' '}
                 <span className={TONE_CLASS[line.tone]}>[{line.agent}]</span> {line.text}
               </div>
             ))
@@ -662,9 +679,10 @@ export function TaskList() {
                       <td className="py-2.5">
                         <span
                           className="flex items-center gap-2"
-                          style={{ color: STATUS_COLOR[task.status] }}
+                          style={{ color: STATUS_TEXT_COLOR[task.status] }}
                         >
                           <Led color={STATUS_COLOR[task.status]} on={task.status === 'running'} />
+                          <span aria-hidden="true">{STATUS_ICON[task.status]}</span>
                           {task.status}
                         </span>
                       </td>

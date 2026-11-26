@@ -18,8 +18,8 @@ export function ToolCallCard({ call }: ToolCallCardProps) {
     <div className="hud-panel relative">
       <Corners className="border-cyan/40" />
       <div className="flex items-center gap-3 border-b border-hud px-3 py-2">
-        <span className="font-mono text-[11px] text-cyan">{call.name}</span>
-        {call.risk_level === 'high' && <span className="micro text-amber">high risk</span>}
+        <span className="font-mono text-[11px] text-cyanink">{call.name}</span>
+        {call.risk_level === 'high' && <span className="micro text-amberink">⚠ high risk</span>}
         {call.approval && <span className="micro">{APPROVAL_LABEL[call.approval]}</span>}
         {call.duration_ms != null && (
           <span className="ml-auto font-mono text-[10px] text-slate">{call.duration_ms}ms</span>
@@ -35,7 +35,7 @@ export function ToolCallCard({ call }: ToolCallCardProps) {
         {(call.result || call.error) && (
           <pre
             className={`max-h-40 overflow-auto whitespace-pre-wrap border-t border-hud bg-space/60 px-3 py-2 font-mono text-[11px] leading-5 ${
-              failed ? 'text-rose/80' : 'text-frost/60'
+              failed ? 'text-roseink' : 'text-frost/60'
             }`}
           >
             {call.error ?? call.result}

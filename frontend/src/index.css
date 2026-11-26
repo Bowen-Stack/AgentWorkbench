@@ -7,7 +7,7 @@
   --paper: #fbfbf9;
   --ink: #0d1117;
   --ink2: #5b6270;
-  --mut: #8a9099;
+  --mut: #656c7a;
   --line: rgba(13, 17, 23, 0.1);
   --electric: #4f46e5;
   --accent: #0ea5e9;
@@ -24,6 +24,18 @@ body {
 }
 ::selection {
   background: rgba(79, 70, 229, 0.18);
+}
+
+/* FE-01: keyboard focus must always be visible. */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--electric);
+  outline-offset: 2px;
 }
 
 @layer components {

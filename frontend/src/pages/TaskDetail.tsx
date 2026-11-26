@@ -1,17 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { Suspense, lazy } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { CostPanel } from '../components/CostPanel'
 import { EventStream } from '../components/EventStream'
-import { EventMix, LatencyBars, StepsByAgent } from '../components/charts'
 import { HudPanel, Led } from '../components/hud'
 import { Reveal } from '../components/motion'
 import { useSSE } from '../hooks/useSSE'
-import { AGENT_COLORS, AGENT_ORDER } from '../lib/agents'
+import { AGENT_COLORS, AGENT_ORDER, AGENT_TEXT_COLORS } from '../lib/agents'
 import { api } from '../lib/api'
 import type { AgentEvent, TaskStatus } from '../lib/types'
+import { isTerminalStatus } from '../lib/types'
 import { useStreamStore } from '../stores/streamStore'
-import { useTaskStore } from '../stores/taskStore'
+
+/* FE-03: recharts is heavy — load the chart panels on demand, not with the page. */
+const CostPanel = lazy(() => import('../components/CostPanel'))
+const StepsByAgent = lazy(() =>
+  import('../components/charts').then((m) => ({ default: m.StepsByAgent })),
+)
+const EventMix = lazy(() => import('../components/charts').then((m) => ({ default: m.EventMix })))
+const LatencyBars = lazy(() =>
+  import('../components/charts').then((m) => ({ default: m.LatencyBars })),
+)
+
+function ChartFallback() {
+  return <p className="micro py-6 text-center">loading chart…</p>
+}
 
 const CONNECTION_LABEL: Record<string, string> = {
   connecting: 'connecting',
@@ -29,26 +41,37 @@ function agentPhase(events: AgentEvent[], agent: string): 'idle' | 'running' | '
 }
 
 const PHASE_LABEL = { idle: 'standby', running: 'running', done: 'done', failed: 'failed' }
+const PHASE_ICON = { idle: '◌', running: '▸', done: '✓', failed: '✕' }
 const PHASE_COLOR = { idle: '#64809A', running: '#22D3EE', done: '#5EEAD4', failed: '#FB7185' }
+
+const STATUS_ICON: Record<TaskStatus, string> = {
+  pending: '◌',
+  running: '▸',
+  completed: '✓',
+  failed: '✕',
+  cancelled: '⊘',
+}
 
 export function TaskDetail() {
   const { id } = useParams<{ id: string }>()
   const queryClient = useQueryClient()
   const events = useStreamStore((s) => s.events)
   const connection = useStreamStore((s) => s.connection)
-  const setTask = useTaskStore((s) => s.setTask)
+  const streamTerminal = useStreamStore((s) => s.terminal)
   useSSE(id)
 
   const taskQuery = useQuery({
     queryKey: ['task', id],
     queryFn: () => api.getTask(id!),
     enabled: Boolean(id),
-    refetchInterval: 2000,
+    /* FE-05: stop polling once the task reached a terminal state. */
+    refetchInterval: (query) => {
+      const data = query.state.data
+      if (data && isTerminalStatus(data.status)) return false
+      return useStreamStore.getState().terminal ? false : 2000
+    },
   })
   const task = taskQuery.data
-  useEffect(() => {
-    if (task) setTask(task)
-  }, [task, setTask])
 
   const terminalEvent = [...events].reverse().find((e) => e.type.startsWith('task.'))
   const status: TaskStatus =
@@ -59,6 +82,7 @@ export function TaskDetail() {
         : terminalEvent?.type === 'task.cancelled'
           ? 'cancelled'
           : (task?.status ?? 'pending')
+  const done = streamTerminal || isTerminalStatus(status)
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['task', id] })
   const start = useMutation({ mutationFn: () => api.startTask(id!), onSuccess: invalidate })
@@ -80,13 +104,16 @@ export function TaskDetail() {
               {task?.title ?? id?.slice(0, 8)}
             </h2>
           </div>
-          <span className="micro rounded-sm border border-hud px-2.5 py-1">{status}</span>
+          <span className="micro rounded-sm border border-hud px-2.5 py-1">
+            <span aria-hidden="true">{STATUS_ICON[status]} </span>
+            {status}
+          </span>
           {status === 'pending' && (
             <button disabled={start.isPending} onClick={() => start.mutate()} className="btn-hud">
               START ▸
             </button>
           )}
-          {status === 'running' && (
+          {status === 'running' && !done && (
             <button
               disabled={cancel.isPending}
               onClick={() => cancel.mutate()}
@@ -114,10 +141,16 @@ export function TaskDetail() {
               <div key={agent} className="hud-panel px-4 py-3">
                 <div className="flex items-center gap-2">
                   <Led color={PHASE_COLOR[phase]} on={phase === 'running'} />
-                  <span className="font-mono text-[11px]" style={{ color: AGENT_COLORS[agent] }}>
+                  <span
+                    className="font-mono text-[11px]"
+                    style={{ color: AGENT_TEXT_COLORS[agent] }}
+                  >
                     {agent}
                   </span>
-                  <span className="micro ml-auto">{PHASE_LABEL[phase]}</span>
+                  <span className="micro ml-auto">
+                    <span aria-hidden="true">{PHASE_ICON[phase]} </span>
+                    {PHASE_LABEL[phase]}
+                  </span>
                 </div>
                 <div className="mt-2 flex gap-4 font-mono text-[10px] text-slate">
                   <span>{steps} steps</span>
@@ -156,23 +189,31 @@ export function TaskDetail() {
         <div className="space-y-4 lg:col-span-5">
           <Reveal delay={0.12}>
             <HudPanel index="02" title="Cost telemetry">
-              <CostPanel events={events} />
+              <Suspense fallback={<ChartFallback />}>
+                <CostPanel events={events} />
+              </Suspense>
             </HudPanel>
           </Reveal>
           <Reveal delay={0.16}>
             <HudPanel index="03" title="Steps / agent">
-              <StepsByAgent events={events} />
+              <Suspense fallback={<ChartFallback />}>
+                <StepsByAgent events={events} />
+              </Suspense>
             </HudPanel>
           </Reveal>
           <div className="grid gap-4 sm:grid-cols-2">
             <Reveal delay={0.2}>
               <HudPanel index="04" title="Event mix" className="h-full">
-                <EventMix events={events} />
+                <Suspense fallback={<ChartFallback />}>
+                  <EventMix events={events} />
+                </Suspense>
               </HudPanel>
             </Reveal>
             <Reveal delay={0.24}>
               <HudPanel index="05" title="Tool latency" className="h-full">
-                <LatencyBars items={latencies} />
+                <Suspense fallback={<ChartFallback />}>
+                  <LatencyBars items={latencies} />
+                </Suspense>
               </HudPanel>
             </Reveal>
           </div>

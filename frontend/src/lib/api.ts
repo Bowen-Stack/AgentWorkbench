@@ -1,13 +1,25 @@
 import type { Stats, Task, TaskMode } from './types'
 
+/** FastAPI `detail` may be a string, a 422 validation array, or an object (FE-06). */
+export function parseErrorDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string' && detail.length > 0) return detail
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: unknown }
+    if (typeof first?.msg === 'string') return first.msg
+    return JSON.stringify(first)
+  }
+  if (detail != null && typeof detail === 'object') return JSON.stringify(detail)
+  return fallback
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
     ...init,
   })
   if (!response.ok) {
-    const body = (await response.json().catch(() => ({}))) as { detail?: string }
-    throw new Error(body.detail ?? `${response.status} ${response.statusText}`)
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown }
+    throw new Error(parseErrorDetail(body.detail, `${response.status} ${response.statusText}`))
   }
   return response.json() as Promise<T>
 }

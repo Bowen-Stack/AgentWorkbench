@@ -33,7 +33,7 @@ export function Report() {
       {report.data && (
         <Reveal delay={0.08}>
           <HudPanel index="R1" title="Mission report" scan>
-            <article className="text-[14px] leading-7 text-frost/75 [&_a]:text-teal [&_a]:underline-offset-4 [&_code]:font-mono [&_code]:text-[12px] [&_code]:text-amber/90 [&_h1]:mb-4 [&_h1]:font-tech [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:text-frost [&_h2]:mb-2 [&_h2]:mt-6 [&_h2]:font-tech [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-teal/90 [&_hr]:my-6 [&_hr]:border-hud [&_li]:ml-5 [&_li]:list-disc [&_p]:mb-3">
+            <article className="text-[14px] leading-7 text-frost/75 [&_a]:text-teal [&_a]:underline-offset-4 [&_code]:font-mono [&_code]:text-[12px] [&_code]:text-amberink [&_h1]:mb-4 [&_h1]:font-tech [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:text-frost [&_h2]:mb-2 [&_h2]:mt-6 [&_h2]:font-tech [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-teal/90 [&_hr]:my-6 [&_hr]:border-hud [&_li]:ml-5 [&_li]:list-disc [&_p]:mb-3">
               <ReactMarkdown>{report.data.markdown}</ReactMarkdown>
             </article>
           </HudPanel>

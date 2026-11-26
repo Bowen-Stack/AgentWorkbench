@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { api } from '../lib/api'
+import { buildEventIndex } from '../lib/eventIndex'
 import type { AgentEvent } from '../lib/types'
 import { EventStream } from './EventStream'
 
@@ -72,5 +73,90 @@ describe('ApprovalBar (SEC-04)', () => {
     }
     render(<EventStream taskId="t1" events={[approvalEvent(), decided]} />)
     expect(screen.queryByTestId('approval-arguments')).not.toBeInTheDocument()
+  })
+})
+
+function toolEvent(
+  seq: number,
+  type: 'tool.called' | 'tool.result' | 'tool.failed',
+  callId: string,
+  extra: Record<string, unknown> = {},
+): AgentEvent {
+  return {
+    id: `e${seq}`,
+    task_id: 't1',
+    type,
+    agent: 'coder',
+    seq,
+    ts: '2026-11-26T00:00:00Z',
+    payload: { tool_call_id: callId, name: `tool.${callId}`, ...extra },
+  }
+}
+
+describe('event index (FE-05)', () => {
+  it('indexes outcomes by tool_call_id and approvals by max seq', () => {
+    const events = [
+      toolEvent(1, 'tool.called', 'c1'),
+      toolEvent(2, 'tool.called', 'c2'),
+      toolEvent(3, 'tool.result', 'c2', { result: 'B' }),
+      toolEvent(4, 'tool.failed', 'c1', { error: 'A failed' }),
+      approvalEvent(),
+    ]
+    const index = buildEventIndex(events)
+    expect(index.outcomes.get('c1')?.seq).toBe(4)
+    expect(index.outcomes.get('c2')?.seq).toBe(3)
+    expect(index.approvalSeq.get('a1')).toBe(1)
+  })
+
+  it('matches each tool result to its call by id, not by position', () => {
+    const events = [
+      toolEvent(1, 'tool.called', 'c1'),
+      toolEvent(2, 'tool.called', 'c2'),
+      toolEvent(3, 'tool.result', 'c2', { result: 'RESULT-B' }),
+      toolEvent(4, 'tool.result', 'c1', { result: 'RESULT-A' }),
+    ]
+    render(<EventStream taskId="t1" events={events} />)
+    const cardA = screen.getByText('tool.c1').closest('.hud-panel')
+    const cardB = screen.getByText('tool.c2').closest('.hud-panel')
+    expect(cardA).toHaveTextContent('RESULT-A')
+    expect(cardA).not.toHaveTextContent('RESULT-B')
+    expect(cardB).toHaveTextContent('RESULT-B')
+    expect(cardB).not.toHaveTextContent('RESULT-A')
+  })
+
+  it('hides the approval bar once the matching tool outcome arrives', () => {
+    const events = [approvalEvent(), toolEvent(2, 'tool.failed', 'c1', { error: 'rejected' })]
+    render(<EventStream taskId="t1" events={events} />)
+    expect(screen.queryByTestId('approval-arguments')).not.toBeInTheDocument()
+  })
+})
+
+describe('event stream windowing (FE-05)', () => {
+  function stepEvents(count: number): AgentEvent[] {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `e${i + 1}`,
+      task_id: 't1',
+      type: 'agent.step',
+      agent: 'researcher',
+      seq: i + 1,
+      ts: '2026-11-26T00:00:00Z',
+      payload: { step: i + 1, content: `msg-${i + 1}` },
+    }))
+  }
+
+  it('caps long lists and expands earlier events on demand', () => {
+    render(<EventStream taskId="t1" events={stepEvents(250)} />)
+    expect(screen.queryByText('msg-1')).not.toBeInTheDocument()
+    expect(screen.getByText('msg-250')).toBeInTheDocument()
+    const button = screen.getByRole('button', { name: /show earlier · 50 hidden/ })
+    fireEvent.click(button)
+    expect(screen.getByText('msg-1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /show earlier/ })).not.toBeInTheDocument()
+  })
+
+  it('renders short lists without a window button', () => {
+    render(<EventStream taskId="t1" events={stepEvents(10)} />)
+    expect(screen.getByText('msg-1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /show earlier/ })).not.toBeInTheDocument()
   })
 })
