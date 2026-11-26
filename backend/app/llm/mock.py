@@ -77,7 +77,8 @@ def research_script() -> dict[str, list[LLMResponse]]:
             LLMResponse(
                 content=(
                     "# 2026 LLM Agent 框架趋势报告（mock 草稿）\n\n"
-                    "多 Agent 监督式协作与效果评测成为选型主线；自研编排与框架路线各有适用场景。\n\n"
+                    "多 Agent 监督式协作与效果评测成为选型主线；"
+                    "自研编排与框架路线各有适用场景。\n\n"
                     "引用：https://example.com/llm-trends"
                 ),
                 tokens=300,
@@ -100,7 +101,9 @@ def research_script() -> dict[str, list[LLMResponse]]:
         ],
         "coder": [
             LLMResponse(
-                content="汇总分析完成：自研路线适合展示底层能力，框架路线适合快速交付（mock 分析）。",
+                content=(
+                    "汇总分析完成：自研路线适合展示底层能力，框架路线适合快速交付（mock 分析）。"
+                ),
                 tokens=80,
             ),
         ],

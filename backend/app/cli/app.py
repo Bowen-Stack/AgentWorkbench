@@ -69,7 +69,7 @@ def _ensure_server(base_url: str) -> None:
         pass
     settings = get_settings()
     console.print("[dim]本地 API 未运行，自动拉起 uvicorn…[/dim]")
-    subprocess.Popen(
+    subprocess.Popen(  # noqa: S603 -- 固定 argv，无不可信输入
         [
             sys.executable,
             "-m",

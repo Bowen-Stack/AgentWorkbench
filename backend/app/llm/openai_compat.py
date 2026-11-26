@@ -76,14 +76,14 @@ class OpenAICompatibleProvider(LLMProvider):
 
         tool_calls: list[ToolCall] = []
         if self._protocol == "native" and choice.tool_calls:
-            for call in choice.tool_calls:
-                tool_calls.append(
-                    ToolCall(
-                        id=call.id,
-                        name=call.function.name,
-                        arguments=json.loads(call.function.arguments or "{}"),
-                    )
+            tool_calls = [
+                ToolCall(
+                    id=call.id,
+                    name=call.function.name,
+                    arguments=json.loads(call.function.arguments or "{}"),
                 )
+                for call in choice.tool_calls
+            ]
         elif self._protocol == "json" and choice.content:
             try:
                 tool_calls = parse_json_tool_calls(choice.content)

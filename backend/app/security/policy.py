@@ -22,6 +22,7 @@ from app.core.state import State, StateMachine
 
 _SECRET_KEY_RE = re.compile(r"key|token|secret|password|credential", re.IGNORECASE)
 _MAX_ARG_CHARS = 4000
+_WAIT_PENDING_TIMEOUT_S = 5.0
 
 
 def _redact(value: Any) -> Any:
@@ -48,9 +49,9 @@ class ApprovalGate:
         entry = self._pending.get(task_id)
         return entry[0] if entry else None
 
-    async def wait_pending(self, task_id: str, timeout: float = 5.0) -> ApprovalRequest:
+    async def wait_pending(self, task_id: str) -> ApprovalRequest:
         event = self._pending_events.setdefault(task_id, asyncio.Event())
-        await asyncio.wait_for(event.wait(), timeout)
+        await asyncio.wait_for(event.wait(), _WAIT_PENDING_TIMEOUT_S)
         request = self.pending_request(task_id)
         if request is None:
             raise RuntimeError(f"no pending approval for {task_id}")

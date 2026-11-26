@@ -5,15 +5,13 @@ M1 起将逐步替换为 core/llm/tools/security 的单元测试（见 docs/PLAN
 
 from __future__ import annotations
 
+import app
+
 
 def test_package_importable() -> None:
-    import app
-
     assert app is not None
 
 
 def test_version_defined() -> None:
-    import app
-
     assert isinstance(app.__version__, str)
     assert app.__version__ != ""

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -44,7 +44,7 @@ class Message(BaseModel):
     tool_call_id: str | None = None
 
 
-class EventType(str, Enum):
+class EventType(StrEnum):
     AGENT_STARTED = "agent.started"
     AGENT_STEP = "agent.step"
     AGENT_COMPLETED = "agent.completed"
@@ -78,7 +78,7 @@ class AgentEvent(BaseModel):
     ts: datetime = Field(default_factory=utcnow)
 
 
-class TaskStatus(str, Enum):
+class TaskStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
@@ -148,7 +148,7 @@ class ApprovalRequest(BaseModel):
     created_at: datetime = Field(default_factory=utcnow)
 
 
-class AgentPhase(str, Enum):
+class AgentPhase(StrEnum):
     """Agent 执行状态机（§5.2.2）."""
 
     PENDING = "pending"

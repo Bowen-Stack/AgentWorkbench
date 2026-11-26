@@ -26,7 +26,7 @@ from app.security.policy import ApprovalGate
 
 
 class Supervisor:
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 -- ARCH-03 RunContext 收口后消除
         self,
         provider: LLMProvider,
         registry: ToolRegistry,

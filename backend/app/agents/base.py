@@ -60,14 +60,12 @@ class WorkerAgent:
     @staticmethod
     def _collect_citations(messages: list[Message]) -> list[Citation]:
         tool_results = {m.tool_call_id: m.content for m in messages if m.role == "tool"}
-        citations = []
-        for message in messages:
-            for call in message.tool_calls or []:
-                if call.name == "browser.fetch_page" and call.result is not None:
-                    citations.append(
-                        Citation(
-                            url=str(call.arguments.get("url", "")),
-                            excerpt=tool_results.get(call.id, "")[:200],
-                        )
-                    )
-        return citations
+        return [
+            Citation(
+                url=str(call.arguments.get("url", "")),
+                excerpt=tool_results.get(call.id, "")[:200],
+            )
+            for message in messages
+            for call in message.tool_calls or []
+            if call.name == "browser.fetch_page" and call.result is not None
+        ]

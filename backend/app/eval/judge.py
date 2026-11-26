@@ -13,6 +13,8 @@ from app.eval.golden import GoldenTask
 from app.llm.provider import LLMProvider
 from app.security.sanitize import sanitize_html
 
+_FRAME_LINES = 2
+
 
 class JudgeScore(BaseModel):
     score: float
@@ -63,7 +65,7 @@ def verify_citations(
                 continue
             text = sanitize_html(page, max_chars)
             lines = citation.excerpt.split("\n")
-            inner = "\n".join(lines[1:-1]) if len(lines) > 2 else citation.excerpt
+            inner = "\n".join(lines[1:-1]) if len(lines) > _FRAME_LINES else citation.excerpt
             if inner[:60] and inner[:60] in text:
                 verified += 1
     return verified, total

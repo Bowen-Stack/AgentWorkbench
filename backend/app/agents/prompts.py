@@ -12,7 +12,7 @@ SUPERVISOR_SYSTEM = (
     "你不直接操作浏览器或执行代码（无副作用工具）。"
     '规划时输出 JSON：{"subtasks": [{"id", "kind": research|code, '
     '"description", "assignee": researcher|coder}], "termination_criterion"}。'
-    "子任务 id 必须唯一，数量 1–12；评审与报告由工作流自动执行，不要拆为子任务。" + UNTRUSTED_RULES
+    "子任务 id 必须唯一，数量 1-12；评审与报告由工作流自动执行，不要拆为子任务。" + UNTRUSTED_RULES
 )
 
 RESEARCHER_SYSTEM = (
@@ -27,7 +27,8 @@ CODER_SYSTEM = (
 )
 
 REVIEWER_SYSTEM = (
-    "[role:reviewer] 你是 Reviewer（评审员）。职责：事实核对、引用回访校验（只读浏览器）、报告质量把关。"
+    "[role:reviewer] 你是 Reviewer（评审员）。职责：事实核对、"
+    "引用回访校验（只读浏览器）、报告质量把关。"
     '评审后输出 JSON：{"approved": true|false, "comments": "修订意见"}。' + UNTRUSTED_RULES
 )
 

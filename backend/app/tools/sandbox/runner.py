@@ -92,7 +92,7 @@ class SandboxRunPythonTool(Tool):
             command=["python", "/work/code.py"],
             network_mode="none",
             read_only=True,
-            tmpfs={"/tmp": "size=64m"},
+            tmpfs={"/tmp": "size=64m"},  # noqa: S108 -- 容器内 tmpfs 挂载点，非宿主机临时文件
             mem_limit=self._mem_limit,
             nano_cpus=int(0.5 * 1e9),
             security_opt=["no-new-privileges"],
@@ -104,9 +104,9 @@ class SandboxRunPythonTool(Tool):
             container.start()
             try:
                 exit_code = container.wait(timeout=self._timeout_s)["StatusCode"]
-            except Exception:  # noqa: BLE001 -- docker-py 超时异常类型不一，一律 kill
+            except Exception as exc:  # docker-py 超时异常类型不一，一律 kill
                 container.kill()
-                raise TimeoutError(f"sandbox exceeded {self._timeout_s}s")
+                raise TimeoutError(f"sandbox exceeded {self._timeout_s}s") from exc
             logs = container.logs(stdout=True, stderr=True).decode(errors="replace")
         finally:
             container.remove(force=True)

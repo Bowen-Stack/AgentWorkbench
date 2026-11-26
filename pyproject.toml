@@ -51,6 +51,24 @@ packages = ["backend/app"]
 line-length = 100
 target-version = "py312"
 
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "RET", "PIE", "PERF", "RUF", "ASYNC", "S", "PL", "T20", "BLE"]
+# 中文标点不是"易混淆字符"噪音（CODE-01）
+allowed-confusables = ["，", "。", "、", "；", "：", "？", "！", "「", "」", "『", "』", "（", "）", "《", "》", "【", "】", "…", "—", "·", "～"]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["S101", "PLR2004"]
+"backend/app/cli/*" = ["T201"]
+"backend/app/eval/*" = ["T201"]
+# 懒加载：可选依赖与循环导入（CODE-01）
+"backend/app/tools/__init__.py" = ["PLC0415"]
+"backend/app/config.py" = ["PLC0415"]
+"backend/app/api/main.py" = ["PLC0415"]
+"backend/app/cli/app.py" = ["PLC0415"]
+"backend/app/observability/tracing.py" = ["PLC0415"]
+"backend/app/tools/sandbox/runner.py" = ["PLC0415"]
+"backend/tests/helpers.py" = ["PLC0415"]
+
 [tool.coverage.run]
 source = ["app"]
 

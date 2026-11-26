@@ -11,7 +11,7 @@ from app.agents.reviewer import Reviewer
 from app.agents.supervisor import Supervisor
 from app.config import Settings
 from app.core.bus import MessageBus
-from app.core.models import Task
+from app.core.models import Message, Task
 from app.core.scheduler import Scheduler
 from app.core.state import State
 from app.llm.mock import MockProvider, research_script
@@ -72,7 +72,5 @@ async def test_replay_miss_raises(tmp_path: Path) -> None:
     await _run(recorded, tmp_path / "a", "原始目标")
 
     replayed = ReplayProvider(fixture)
-    from app.core.models import Message
-
     with pytest.raises(ReplayMissError):
         await replayed.generate([Message(role="user", content="完全不同的目标")])

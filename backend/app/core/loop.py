@@ -40,7 +40,7 @@ class ApprovalTimeoutError(Exception):
 
 
 class AgentRunner:
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 -- ARCH-03 RunContext 收口后消除
         self,
         provider: LLMProvider,
         registry: ToolRegistry,
@@ -176,7 +176,7 @@ class AgentRunner:
 class Orchestrator:
     """M1 单 Agent 入口（run 命令）；多 Agent 工作流见 agents/supervisor.py."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 -- ARCH-03 RunContext 收口后消除
         self,
         provider: LLMProvider,
         registry: ToolRegistry,

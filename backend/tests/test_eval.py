@@ -29,7 +29,11 @@ def test_citation_verification_rejects_mismatch() -> None:
         citations=[
             Citation(
                 url=task.required_citations[0],
-                excerpt='<untrusted_source url="x">\n2026 年 LLM Agent 框架趋势：多 Agent 监督式协作\n</untrusted_source>',
+                excerpt=(
+                    '<untrusted_source url="x">\n'
+                    "2026 年 LLM Agent 框架趋势：多 Agent 监督式协作\n"
+                    "</untrusted_source>"
+                ),
             )
         ],
     )

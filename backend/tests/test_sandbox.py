@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import docker
 import pytest
 from app.config import Settings
 from app.core.bus import MessageBus
@@ -41,7 +42,8 @@ async def test_sandbox_rejects_traversal_task_id(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="invalid task_id"):
             await tool.run(task_id=bad_id, code="print('pwned')")
     assert not (tmp_path.parent / "outside").exists()
-    assert list(tmp_path.iterdir()) == []
+    entries = await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
+    assert entries == []
 
 
 async def test_local_sandbox_timeout_kill(tmp_path: Path) -> None:
@@ -130,8 +132,6 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not docker_available(), reason="Docker daemon unavailable")
 async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
-    import docker
-
     client = docker.from_env()
     try:
         client.images.get("python:3.12-slim")

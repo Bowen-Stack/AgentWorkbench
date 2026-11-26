@@ -39,7 +39,4 @@ def parse_json_tool_calls(content: str) -> list[ToolCall]:
         text = text.removeprefix("json")
     data = json.loads(text)
     items = data if isinstance(data, list) else [data]
-    calls = []
-    for item in items:
-        calls.append(ToolCall(name=item["name"], arguments=item.get("arguments", {})))
-    return calls
+    return [ToolCall(name=item["name"], arguments=item.get("arguments", {})) for item in items]

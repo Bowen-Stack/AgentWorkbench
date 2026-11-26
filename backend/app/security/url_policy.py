@@ -19,7 +19,7 @@ class UrlBlockedError(ValueError):
 
 
 def _effective(addr: IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:
-    if addr.version == 6 and addr.ipv4_mapped is not None:
+    if isinstance(addr, IPv6Address) and addr.ipv4_mapped is not None:
         return addr.ipv4_mapped
     return addr
 

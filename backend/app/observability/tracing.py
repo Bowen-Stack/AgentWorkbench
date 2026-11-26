@@ -8,11 +8,10 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-_tracer: Any = None
+_state: dict[str, Any] = {}
 
 
 def configure_tracing(enabled: bool, service_name: str = "agent-workbench") -> None:
-    global _tracer
     if not enabled:
         return
     from opentelemetry import trace
@@ -22,10 +21,11 @@ def configure_tracing(enabled: bool, service_name: str = "agent-workbench") -> N
     provider = TracerProvider()
     provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
     trace.set_tracer_provider(provider)
-    _tracer = trace.get_tracer(service_name)
+    _state["tracer"] = trace.get_tracer(service_name)
 
 
 def span(name: str, **attributes: Any):
-    if _tracer is None:
+    tracer = _state.get("tracer")
+    if tracer is None:
         return nullcontext()
-    return _tracer.start_as_current_span(name, attributes=attributes)
+    return tracer.start_as_current_span(name, attributes=attributes)

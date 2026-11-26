@@ -64,7 +64,8 @@ def make_script(task: GoldenTask) -> dict[str, list[LLMResponse]]:
     keywords = "、".join(task.required_keywords)
     plan = (
         '{"subtasks": ['
-        f'{{"id": "s1", "kind": "research", "description": "抓取 {url}", "assignee": "researcher"}},'
+        f'{{"id": "s1", "kind": "research", "description": "抓取 {url}", '
+        '"assignee": "researcher"},'
         '{"id": "s2", "kind": "code", "description": "汇总分析", "assignee": "coder"}],'
         ' "termination_criterion": "报告覆盖要点且引用可回访"}'
     )

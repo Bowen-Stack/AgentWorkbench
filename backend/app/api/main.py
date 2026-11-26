@@ -59,7 +59,7 @@ def _log_runner_outcome(task_id: str, runner: asyncio.Task) -> None:
         logger.error("task runner escaped without terminal state", task_id=task_id, error=str(exc))
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 -- ARCH-02 服务层拆分后消除
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     configure_tracing(settings.otel_enabled)
