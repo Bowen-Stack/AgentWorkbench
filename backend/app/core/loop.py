@@ -107,6 +107,14 @@ class AgentRunner:
                 if tool is not None and tool.risk == "high" and self._role in tool.allowed_roles:
                     status = await self._gate.request(state, call, agent)
                     if status == "timeout":
+                        if self._settings.approval_timeout_action == "reject":
+                            call.error = "approval timeout: call skipped"
+                            call.error_code = ToolErrorCode.TIMEOUT
+                            await self._publish_tool_outcome(state, call, agent)
+                            messages.append(
+                                Message(role="tool", content=call.error, tool_call_id=call.id)
+                            )
+                            continue
                         raise ApprovalTimeoutError(f"approval timeout for '{call.name}'")
                     if status == "rejected":
                         call.error = "approval rejected"

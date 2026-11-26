@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     budget_tokens: int = Field(default=200_000, gt=0)
     concurrency: int = Field(default=2, ge=1)
     approval_timeout_s: int = Field(default=300, ge=0)
+    approval_timeout_action: Literal["fail", "reject"] = "fail"
     review_max_rounds: int = Field(default=2, ge=1)
     browser_max_content_chars: int = Field(default=20_000, gt=0)
     browser_mode: Literal["fake", "playwright"] = "fake"
@@ -43,8 +44,10 @@ class Settings(BaseSettings):
     checkpoint_db: Path = Path("artifacts/checkpoints.db")
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
+    api_key: SecretStr | None = None
     log_level: str = "INFO"
     otel_enabled: bool = False
+    otel_endpoint: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -65,6 +68,11 @@ class Settings(BaseSettings):
                     "(model-generated code would run unsandboxed on this machine); "
                     "use docker, or explicitly set AW_ALLOW_INSECURE_SANDBOX=true"
                 )
+        if self.api_host not in {"127.0.0.1", "localhost", "::1"} and self.api_key is None:
+            raise ValueError(
+                "AW_API_KEY must be set when AW_API_HOST is not a loopback address "
+                "(the API would otherwise be exposed without authentication)"
+            )
         return self
 
 

@@ -111,11 +111,7 @@ class ApprovalGate:
                 self._pending_events.get(task_id, asyncio.Event()).clear()
 
         call.approval = status
-        if (
-            status != "timeout"
-            and task_id not in self._pending
-            and state.phase is AgentPhase.WAITING_APPROVAL
-        ):
+        if task_id not in self._pending and state.phase is AgentPhase.WAITING_APPROVAL:
             await self._transition(state, AgentPhase.RUNNING)
         return status
 

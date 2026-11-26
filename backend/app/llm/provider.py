@@ -11,6 +11,35 @@ from pydantic import BaseModel
 from app.core.models import LLMResponse, Message, ToolCall
 
 
+class LLMUnavailableError(Exception):
+    """端点连接/超时/限流重试耗尽（FUNC-07）；编排边界据此落终态."""
+
+
+def extract_json_object(text: str) -> str:
+    """剥代码围栏并截取首个平衡的 { … }（FUNC-07：模型常见围栏输出）."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.strip("`")
+        stripped = stripped.removeprefix("json").strip()
+    try:
+        json.loads(stripped)
+        return stripped
+    except json.JSONDecodeError:
+        pass
+    start = stripped.find("{")
+    if start == -1:
+        return stripped
+    depth = 0
+    for index in range(start, len(stripped)):
+        if stripped[index] == "{":
+            depth += 1
+        elif stripped[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return stripped[start : index + 1]
+    return stripped[start:]
+
+
 class LLMProvider(ABC):
     @abstractmethod
     async def generate(
@@ -28,12 +57,23 @@ class LLMProvider(ABC):
         return schema.model_validate_json(response.content or "")
 
 
-def parse_json_tool_calls(content: str) -> list[ToolCall]:
-    """json 通道：从模型文本输出解析工具调用（§5.2.6 双通道）."""
-    text = content.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        text = text.removeprefix("json")
-    data = json.loads(text)
+def parse_json_tool_calls(
+    content: str, known_tools: frozenset[str] = frozenset()
+) -> list[ToolCall]:
+    """json 通道：从模型文本输出解析工具调用（§5.2.6 双通道）.
+
+    仅当对象 name 是已注册工具且带 arguments 时才视为工具调用（FUNC-07/P19）；
+    其余一律视为最终回答。known_tools 为空时不做注册过滤（离线解析用途）。
+    """
+    data = json.loads(extract_json_object(content))
     items = data if isinstance(data, list) else [data]
-    return [ToolCall(name=item["name"], arguments=item.get("arguments", {})) for item in items]
+    calls = []
+    for item in items:
+        if not isinstance(item, dict) or "name" not in item:
+            continue
+        if "arguments" not in item:
+            continue
+        if known_tools and item["name"] not in known_tools:
+            continue
+        calls.append(ToolCall(name=item["name"], arguments=item.get("arguments", {})))
+    return calls

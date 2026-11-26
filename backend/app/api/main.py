@@ -11,10 +11,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import structlog
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
@@ -66,7 +68,7 @@ def _log_runner_outcome(task_id: str, runner: asyncio.Task) -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 -- ARCH-02 服务层拆分后消除
     settings = settings or get_settings()
     configure_logging(settings.log_level)
-    configure_tracing(settings.otel_enabled)
+    configure_tracing(settings.otel_enabled, endpoint=settings.otel_endpoint)
     if settings.llm_api_key is not None:
         logger.info(
             "llm mode: real model", model=settings.llm_model, base_url=settings.llm_base_url
@@ -129,6 +131,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 --
     app.state.bus = bus
     app.state.states = states
     app.state.gate = gate
+
+    if settings.api_key is not None:
+        expected_key = settings.api_key.get_secret_value()
+
+        @app.middleware("http")
+        async def require_api_key(request: Request, call_next):
+            if request.url.path.startswith("/api/"):
+                supplied = (
+                    request.headers.get("x-api-key")
+                    or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+                )
+                if supplied != expected_key:
+                    return JSONResponse({"detail": "invalid or missing API key"}, status_code=401)
+            return await call_next(request)
+
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", "test", "testserver"],
+    )
+
+    @app.middleware("http")
+    async def bind_request_id(request: Request, call_next):
+        request_id = request.headers.get("x-request-id") or uuid4().hex
+        structlog.contextvars.bind_contextvars(request_id=request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            structlog.contextvars.unbind_contextvars("request_id")
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> PlainTextResponse:
+        statuses = [s.task.status.value for s in states.values()]
+        events = sum(len(bus.history(tid)) for tid in states)
+        lines = [
+            "# HELP aw_tasks Tasks known to this process",
+            "# TYPE aw_tasks gauge",
+            f"aw_tasks {len(states)}",
+            f"aw_tasks_completed {statuses.count('completed')}",
+            f"aw_tasks_running {statuses.count('running')}",
+            f"aw_tasks_failed {statuses.count('failed')}",
+            f"aw_tokens_used {sum(s.tokens_used for s in states.values())}",
+            f"aw_steps {sum(s.steps for s in states.values())}",
+            f"aw_events {events}",
+        ]
+        return PlainTextResponse("\n".join(lines) + "\n")
 
     def _state_or_404(task_id: str) -> State:
         state = states.get(task_id)
@@ -220,6 +269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 --
         if state.task.status != TaskStatus.PENDING:
             raise HTTPException(status_code=409, detail="task already started")
         state.set_status(TaskStatus.RUNNING)
+        structlog.contextvars.bind_contextvars(task_id=task_id)
         stack = _build_stack(state.task.mode)
         runner = asyncio.create_task(stack.run(state))
         runner.add_done_callback(lambda t, tid=task_id: _log_runner_outcome(tid, t))

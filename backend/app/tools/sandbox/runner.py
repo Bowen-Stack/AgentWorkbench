@@ -95,6 +95,9 @@ class SandboxRunPythonTool(Tool):
             tmpfs={"/tmp": "size=64m"},  # noqa: S108 -- 容器内 tmpfs 挂载点，非宿主机临时文件
             mem_limit=self._mem_limit,
             nano_cpus=int(0.5 * 1e9),
+            pids_limit=128,
+            user="65534:65534",
+            cap_drop=["ALL"],
             security_opt=["no-new-privileges"],
             working_dir="/work",
             volumes={str(workdir): {"bind": "/work", "mode": "rw"}},

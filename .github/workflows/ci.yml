@@ -31,6 +31,12 @@ jobs:
       - name: Pull sandbox image
         if: runner.os == 'Linux'
         run: docker pull python:3.12-slim
+      - name: Pin sandbox image digest
+        if: runner.os == 'Linux'
+        run: |
+          TOKEN=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull" | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          DIGEST=$(curl -s -I -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" "https://registry-1.docker.io/v2/library/python/manifests/3.12-slim" | grep -i docker-content-digest | tr -d '\r' | awk '{print $2}')
+          echo "AW_SANDBOX_IMAGE=python@${DIGEST}" >> "$GITHUB_ENV"
       - name: Test
         run: pytest backend/tests --cov=app --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=85
       - name: Coverage gate (per module)

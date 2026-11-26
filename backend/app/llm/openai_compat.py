@@ -5,14 +5,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Literal
 
+import openai
 from openai import AsyncOpenAI
 
-from app.core.models import LLMResponse, Message, ToolCall
-from app.llm.provider import LLMProvider, parse_json_tool_calls
+from app.core.models import LLMResponse, Message, ToolCall, ToolErrorCode
+from app.llm.provider import LLMProvider, LLMUnavailableError, parse_json_tool_calls
 from app.observability.tracing import span
+
+_MAX_ATTEMPTS = 3
 
 _JSON_CHANNEL_PROMPT = (
     "你可以调用工具。需要调用时，只输出一个 JSON 对象（不要其他文字）："
@@ -52,12 +56,28 @@ class OpenAICompatibleProvider(LLMProvider):
         base_url: str | None = None,
         protocol: Literal["native", "json"] = "native",
     ) -> None:
-        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=2)
         self._model = model
         self._protocol = protocol
 
     async def aclose(self) -> None:
         await self._client.close()
+
+    async def _create(self, kwargs: dict[str, Any]) -> Any:
+        delay = 1.0
+        for attempt in range(_MAX_ATTEMPTS):
+            try:
+                return await self._client.chat.completions.create(**kwargs)
+            except (
+                openai.APIConnectionError,
+                openai.APITimeoutError,
+                openai.RateLimitError,
+            ) as exc:
+                if attempt == _MAX_ATTEMPTS - 1:
+                    raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+                await asyncio.sleep(delay)
+                delay *= 2
+        raise LLMUnavailableError("unreachable")
 
     async def generate(
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
@@ -73,23 +93,33 @@ class OpenAICompatibleProvider(LLMProvider):
             )
 
         with span("llm.generate", model=self._model, protocol=self._protocol):
-            completion = await self._client.chat.completions.create(**kwargs)
+            completion = await self._create(kwargs)
         choice = completion.choices[0].message
         tokens = completion.usage.total_tokens if completion.usage else 0
 
         tool_calls: list[ToolCall] = []
         if self._protocol == "native" and choice.tool_calls:
-            tool_calls = [
-                ToolCall(
-                    id=call.id,
-                    name=call.function.name,
-                    arguments=json.loads(call.function.arguments or "{}"),
+            for call in choice.tool_calls:
+                try:
+                    arguments = json.loads(call.function.arguments or "{}")
+                except json.JSONDecodeError as exc:
+                    tool_calls.append(
+                        ToolCall(
+                            id=call.id,
+                            name=call.function.name,
+                            arguments={},
+                            error=f"invalid arguments: {exc}",
+                            error_code=ToolErrorCode.INVALID_ARGUMENTS,
+                        )
+                    )
+                    continue
+                tool_calls.append(
+                    ToolCall(id=call.id, name=call.function.name, arguments=arguments)
                 )
-                for call in choice.tool_calls
-            ]
         elif self._protocol == "json" and choice.content:
+            known = frozenset(t["function"]["name"] for t in tools or [])
             try:
-                tool_calls = parse_json_tool_calls(choice.content)
+                tool_calls = parse_json_tool_calls(choice.content, known)
             except (json.JSONDecodeError, KeyError, TypeError):
                 tool_calls = []
 

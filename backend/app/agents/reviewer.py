@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pydantic import ValidationError
+
 from app.agents.context import ContextProjector
 from app.config import Settings
 from app.core.approval import ApprovalGate
@@ -10,7 +12,7 @@ from app.core.loop import AgentRunner
 from app.core.models import EventType, Message, ReviewVerdict
 from app.core.registry import ToolRegistry
 from app.core.state import State
-from app.llm.provider import LLMProvider
+from app.llm.provider import LLMProvider, extract_json_object
 
 
 class Reviewer:
@@ -36,7 +38,20 @@ class Reviewer:
         )
         response = await self._provider.generate(messages)
         await self._runner.account(state, response, "reviewer")
-        verdict = ReviewVerdict.model_validate_json(response.content or "")
+        try:
+            verdict = ReviewVerdict.model_validate_json(extract_json_object(response.content or ""))
+        except ValidationError:
+            messages.append(Message(role="assistant", content=response.content or ""))
+            messages.append(
+                Message(
+                    role="user",
+                    content="评审结论 JSON 不合法。请只输出一个 JSON 对象："
+                    '{"approved": bool, "comments": str}',
+                )
+            )
+            response = await self._provider.generate(messages)
+            await self._runner.account(state, response, "reviewer")
+            verdict = ReviewVerdict.model_validate_json(extract_json_object(response.content or ""))
         await self._bus.publish(
             state.task.id,
             EventType.AGENT_COMPLETED,
