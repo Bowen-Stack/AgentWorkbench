@@ -21,9 +21,9 @@ export function CostPanel({ events }: CostPanelProps) {
   const toolCalls = events.filter((e) => e.type === 'tool.called').length
 
   const stats = [
-    { label: 'steps', value: steps.length },
+    { label: '步数', value: steps.length },
     { label: 'tokens', value: totalTokens },
-    { label: 'tools', value: toolCalls },
+    { label: '工具', value: toolCalls },
   ]
 
   return (
@@ -31,13 +31,13 @@ export function CostPanel({ events }: CostPanelProps) {
       <div className="grid grid-cols-3 divide-x divide-hud">
         {stats.map((stat) => (
           <div key={stat.label} className="px-3 first:pl-0">
-            <CountUp value={stat.value} className="font-tech text-xl font-semibold text-frost" />
+            <CountUp value={stat.value} className="font-tech text-xl font-semibold text-ink" />
             <p className="micro mt-0.5">{stat.label}</p>
           </div>
         ))}
       </div>
       <div>
-        <p className="micro pb-2">cumulative tokens / step</p>
+        <p className="micro pb-2">累计 tokens / 步</p>
         <div className="h-36">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={points} margin={{ top: 4, right: 0, bottom: 0, left: -22 }}>

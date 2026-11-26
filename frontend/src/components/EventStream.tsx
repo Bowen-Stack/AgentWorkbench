@@ -54,31 +54,31 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
     }
   }
   return (
-    <div className="hud-panel relative border-amber/40 px-4 py-3">
-      <Corners className="border-amber/60" />
-      <p className="font-mono text-[11px] leading-5 text-frost/80">
-        <span className="text-amberink">⚠ APPROVAL REQUIRED</span> · {name} ·{' '}
-        <span className={risk === 'high' ? 'text-roseink' : 'text-frost/60'}>risk={risk}</span> ·
-        超时 fail-closed 拒绝
+    <div className="hud-panel relative border-warning/40 px-4 py-3">
+      <Corners className="border-warning/60" />
+      <p className="font-mono text-[11px] leading-5 text-ink/80">
+        <span className="text-warning-text">⚠ 需要审批</span> · {name} ·{' '}
+        <span className={risk === 'high' ? 'text-danger' : 'text-ink/60'}>risk={risk}</span> · 超时
+        fail-closed 拒绝
       </p>
       <pre
         data-testid="approval-arguments"
-        className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all border border-hud bg-space/60 p-2 font-mono text-[11px] leading-5 text-frost/80"
+        className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all border border-hud bg-surface/60 p-2 font-mono text-[11px] leading-5 text-ink/80"
       >
         {JSON.stringify(args, null, 2)}
       </pre>
-      {error && <p className="mt-2 font-mono text-[11px] text-roseink">approve failed: {error}</p>}
+      {error && <p className="mt-2 font-mono text-[11px] text-danger">审批失败：{error}</p>}
       <div className="mt-2.5 flex gap-2">
         <button disabled={busy} onClick={() => decide('approve')} className="btn-hud">
-          {armed ? 'CONFIRM APPROVE' : 'APPROVE'}
+          {armed ? '确认批准' : '批准'}
         </button>
         <button disabled={busy} onClick={() => decide('reject')} className="btn-ghost">
-          REJECT
+          拒绝
         </button>
       </div>
       {needsConfirm && !armed && (
-        <p className="mt-2 font-mono text-[10px] text-amberink">
-          高风险代码执行：点击 APPROVE 后需再次确认
+        <p className="mt-2 font-mono text-[10px] text-warning-text">
+          高风险代码执行：点击「批准」后需再次确认
         </p>
       )}
     </div>
@@ -140,7 +140,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
       case 'state.transition':
         return (
           <Row key={event.seq}>
-            <p className="font-mono text-[10px] tracking-widest text-slate">
+            <p className="font-mono text-[10px] tracking-widest text-muted">
               {String(payload.from)} → {String(payload.to)}
             </p>
           </Row>
@@ -150,7 +150,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
       case 'approval.timeout':
         return (
           <Row key={event.seq}>
-            <p className="border-l-2 border-amber/70 pl-3 font-mono text-[11px] text-amberink">
+            <p className="border-l-2 border-warning/70 pl-3 font-mono text-[11px] text-warning-text">
               <span aria-hidden="true">⚠ </span>
               {event.type} · {String(payload.reason ?? payload.name ?? '')}
             </p>
@@ -159,8 +159,8 @@ export function EventStream({ taskId, events }: EventStreamProps) {
       case 'task.completed':
         return (
           <Row key={event.seq}>
-            <p className="font-tech text-sm font-semibold tracking-wider text-teal">
-              <span aria-hidden="true">✓ </span>MISSION COMPLETE
+            <p className="font-tech text-sm font-semibold tracking-wider text-brand">
+              <span aria-hidden="true">✓ </span>任务完成
             </p>
           </Row>
         )
@@ -168,19 +168,19 @@ export function EventStream({ taskId, events }: EventStreamProps) {
       case 'task.cancelled':
         return (
           <Row key={event.seq}>
-            <p className="font-mono text-[11px] text-roseink">
+            <p className="font-mono text-[11px] text-danger">
               <span aria-hidden="true">{event.type === 'task.failed' ? '✕ ' : '⊘ '}</span>
               {event.type} · {String(payload.error ?? '')}
             </p>
           </Row>
         )
       default: {
-        const step = payload.step != null ? `step ${payload.step}` : ''
+        const step = payload.step != null ? `第 ${payload.step} 步` : ''
         const tokens = payload.tokens_used != null ? `${payload.tokens_used} tok` : ''
         const meta = [step, tokens].filter(Boolean).join(' · ')
         const detail =
           (payload.content as string | null) ??
-          (payload.subtask_id != null ? `subtask ${payload.subtask_id}` : '')
+          (payload.subtask_id != null ? `子任务 ${payload.subtask_id}` : '')
         return (
           <Row key={event.seq}>
             <div className="relative pl-4">
@@ -195,11 +195,11 @@ export function EventStream({ taskId, events }: EventStreamProps) {
               />
               <p className="font-mono text-[11px]">
                 <span style={{ color: textColor }}>{event.agent ?? 'system'}</span>
-                <span className="ml-2 text-slate">{event.type}</span>
-                {meta && <span className="ml-2 text-slate">{meta}</span>}
+                <span className="ml-2 text-muted">{event.type}</span>
+                {meta && <span className="ml-2 text-muted">{meta}</span>}
               </p>
               {detail && (
-                <p className="mt-0.5 text-xs leading-5 text-frost/60">
+                <p className="mt-0.5 text-xs leading-5 text-ink/60">
                   {String(detail).slice(0, 140)}
                 </p>
               )}
@@ -217,13 +217,11 @@ export function EventStream({ taskId, events }: EventStreamProps) {
           onClick={() => setExpanded((count) => count + WINDOW_SIZE)}
           className="micro w-full rounded-md border border-hud py-1.5 transition-colors hover:text-ink"
         >
-          ↑ show earlier · {hidden} hidden
+          ↑ 显示更早 · 还有 {hidden} 条
         </button>
       )}
       {rows}
-      {events.length === 0 && (
-        <p className="font-mono text-[10px] text-slate">awaiting event stream…</p>
-      )}
+      {events.length === 0 && <p className="font-mono text-[10px] text-muted">等待事件流…</p>}
     </div>
   )
 }

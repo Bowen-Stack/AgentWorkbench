@@ -30,9 +30,11 @@ function asciiBytes(text: string): Uint8Array {
 function streamResponse(frames: string[], status = 200) {
   const ok = status >= 200 && status < 300
   let index = 0
+  const cancel = vi.fn(async () => {})
   return {
     ok,
     status,
+    cancel,
     body: ok
       ? {
           getReader: () => ({
@@ -40,6 +42,7 @@ function streamResponse(frames: string[], status = 200) {
               index < frames.length
                 ? { done: false, value: asciiBytes(frames[index++]) }
                 : { done: true, value: undefined },
+            cancel,
           }),
         }
       : null,
@@ -190,5 +193,106 @@ describe('useSSE', () => {
     })
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(state().connection).toBe('closed')
+  })
+})
+
+describe('useSSE spec compliance (FE-08)', () => {
+  it('joins multi-line data: fields with newlines before parsing', async () => {
+    const json = JSON.stringify(event(1, 'task.completed'))
+    const split = json.indexOf(',', Math.floor(json.length / 2)) + 1
+    const multiline = `data: ${json.slice(0, split)}\ndata: ${json.slice(split)}\n\n`
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([multiline])))
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(state().events.map((e) => e.seq)).toEqual([1])
+    expect(state().terminal).toBe(true)
+  })
+
+  it('handles CRLF frames, comments and event/id fields', async () => {
+    const crlf = `: ping\r\nevent: agent.step\r\nid: 1\r\ndata: ${JSON.stringify(event(1))}\r\n\r\n`
+    const terminal = `event: task.completed\r\nid: 2\r\ndata: ${JSON.stringify(event(2, 'task.completed'))}\r\n\r\n`
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([crlf, terminal])))
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(state().events.map((e) => e.seq)).toEqual([1, 2])
+    expect(state().connection).toBe('closed')
+  })
+
+  it('reassembles frames split across arbitrary chunk boundaries', async () => {
+    const full = frame(event(1)) + frame(event(2, 'task.completed'))
+    const chunks = [full.slice(0, 7), full.slice(7, 40), full.slice(40)]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse(chunks)))
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(state().events.map((e) => e.seq)).toEqual([1, 2])
+    expect(state().terminal).toBe(true)
+  })
+
+  it('logs and skips unparseable events without dropping the stream', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          streamResponse(['data: {not json\n\n', frame(event(2, 'task.completed'))]),
+        ),
+    )
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(warn).toHaveBeenCalled()
+    expect(state().events.map((e) => e.seq)).toEqual([2])
+    expect(state().terminal).toBe(true)
+    warn.mockRestore()
+  })
+
+  it('cancels the reader once a terminal event arrives', async () => {
+    const response = streamResponse([frame(event(1, 'task.completed'))])
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(response.cancel).toHaveBeenCalledTimes(1)
+    expect(state().connection).toBe('closed')
+  })
+
+  it('surfaces connection errors in the store and clears them on recovery', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(streamResponse([], 503))
+      .mockResolvedValueOnce(streamResponse([frame(event(1, 'task.completed'))]))
+    vi.stubGlobal('fetch', fetchMock)
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(state().error).toBe('SSE 503')
+    expect(state().connection).toBe('reconnecting')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    await flush()
+    expect(state().error).toBeNull()
+    expect(state().connection).toBe('closed')
+  })
+
+  it('honors a server retry: field as the backoff base', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(streamResponse(['retry: 2000\n\n']))
+      .mockResolvedValueOnce(streamResponse([frame(event(1, 'task.completed'))]))
+    vi.stubGlobal('fetch', fetchMock)
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1999)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(state().terminal).toBe(true)
   })
 })

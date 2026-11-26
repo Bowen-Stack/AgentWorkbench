@@ -1,0 +1,4 @@
+# ARCH-09: OpenAPI schema dump is a generated artifact; regenerate with
+# `npm run types:generate` (requires the backend venv). src/lib/api-types.ts
+# is committed so typecheck/build work without Python.
+openapi.json

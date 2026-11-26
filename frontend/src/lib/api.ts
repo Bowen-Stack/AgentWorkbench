@@ -1,4 +1,4 @@
-import type { Stats, Task, TaskMode } from './types'
+import type { ApprovalDecision, Stats, Task, TaskCreate } from './types'
 
 /** FastAPI `detail` may be a string, a 422 validation array, or an object (FE-06). */
 export function parseErrorDetail(detail: unknown, fallback: string): string {
@@ -28,15 +28,15 @@ export const api = {
   listTasks: () => request<Task[]>('/api/v1/tasks'),
   getStats: () => request<Stats>('/api/v1/stats'),
   getTask: (id: string) => request<Task>(`/api/v1/tasks/${id}`),
-  createTask: (input: { title: string; goal: string; mode: TaskMode }) =>
+  createTask: (input: TaskCreate) =>
     request<Task>('/api/v1/tasks', { method: 'POST', body: JSON.stringify(input) }),
   startTask: (id: string) => request<Task>(`/api/v1/tasks/${id}/start`, { method: 'POST' }),
   cancelTask: (id: string) =>
     request<{ status: string }>(`/api/v1/tasks/${id}/cancel`, { method: 'POST' }),
-  approve: (id: string, approvalId: string, decision: 'approve' | 'reject') =>
+  approve: (id: string, approvalId: string, decision: ApprovalDecision['decision']) =>
     request<{ status: string }>(`/api/v1/tasks/${id}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ approvalId, decision }),
+      body: JSON.stringify({ approvalId, decision } satisfies ApprovalDecision),
     }),
   getReport: (id: string) =>
     request<{ task_id: string; markdown: string }>(`/api/v1/tasks/${id}/report`),

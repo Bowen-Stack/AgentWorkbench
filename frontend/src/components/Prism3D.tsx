@@ -44,13 +44,13 @@ export function Prism3D() {
         </div>
       </div>
       <div className="float-tag ft1" style={{ top: 66, left: 6, animationDelay: '0s' }}>
-        01 / ORCHESTRATION
+        01 / 编排
       </div>
       <div className="float-tag ft2" style={{ bottom: 86, right: 0, animationDelay: '-2.2s' }}>
         trace.jsonl ↗
       </div>
       <div className="float-tag ft3" style={{ top: '46%', right: -6, animationDelay: '-3.6s' }}>
-        REAL TELEMETRY
+        真实遥测
       </div>
     </div>
   )

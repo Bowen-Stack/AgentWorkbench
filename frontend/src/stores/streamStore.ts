@@ -9,7 +9,10 @@ interface StreamState {
   events: AgentEvent[]
   lastSeq: number
   terminal: boolean
+  /** FE-08: last connection error, surfaced in the UI while reconnecting. */
+  error: string | null
   setConnection: (state: ConnectionState) => void
+  setError: (error: string | null) => void
   append: (incoming: AgentEvent[]) => void
   reset: () => void
 }
@@ -19,7 +22,9 @@ export const useStreamStore = create<StreamState>((set) => ({
   events: [],
   lastSeq: 0,
   terminal: false,
+  error: null,
   setConnection: (connection) => set({ connection }),
+  setError: (error) => set({ error }),
   append: (incoming) =>
     set((state) => {
       const known = new Set(state.events.map((e) => e.seq))
@@ -33,5 +38,6 @@ export const useStreamStore = create<StreamState>((set) => ({
         terminal: state.terminal || fresh.some((e) => isTerminal(e.type)),
       }
     }),
-  reset: () => set({ connection: 'connecting', events: [], lastSeq: 0, terminal: false }),
+  reset: () =>
+    set({ connection: 'connecting', events: [], lastSeq: 0, terminal: false, error: null }),
 }))

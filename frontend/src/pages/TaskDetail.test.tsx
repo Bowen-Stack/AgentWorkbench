@@ -82,7 +82,7 @@ describe('TaskDetail polling (FE-05)', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50)
     })
-    expect(screen.getByText('MISSION COMPLETE')).toBeInTheDocument()
+    expect(screen.getByText('任务完成')).toBeInTheDocument()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(8000)
     })

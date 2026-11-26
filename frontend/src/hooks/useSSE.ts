@@ -1,8 +1,15 @@
 import { useEffect } from 'react'
+import { SSEParser } from '../lib/sse'
 import type { AgentEvent } from '../lib/types'
 import { isTerminal } from '../lib/types'
 import { useStreamStore } from '../stores/streamStore'
 
+/**
+ * FE-08: spec-compliant SSE consumption (see lib/sse.ts). Parse failures are
+ * logged and skipped instead of killing the stream; connection errors are
+ * surfaced through streamStore.error and retried with exponential backoff;
+ * the reader is cancelled once a terminal event arrives.
+ */
 export function useSSE(taskId: string | undefined): void {
   const reset = useStreamStore((s) => s.reset)
 
@@ -13,6 +20,7 @@ export function useSSE(taskId: string | undefined): void {
     let cancelled = false
     let attempt = 0
     let timer: number | undefined
+    let retryBaseMs = 1000
 
     async function connect(): Promise<void> {
       const store = useStreamStore.getState()
@@ -30,43 +38,52 @@ export function useSSE(taskId: string | undefined): void {
         })
         if (!response.ok || !response.body) throw new Error(`SSE ${response.status}`)
         useStreamStore.getState().setConnection('open')
+        useStreamStore.getState().setError(null)
         attempt = 0
 
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
-        let buffer = ''
-        let dataLines: string[] = []
+        let terminalSeen = false
+        const parser = new SSEParser((message) => {
+          let event: AgentEvent
+          try {
+            event = JSON.parse(message.data) as AgentEvent
+          } catch (error) {
+            console.warn('SSE: skipping unparseable event', error)
+            return
+          }
+          useStreamStore.getState().append([event])
+          if (isTerminal(event.type)) terminalSeen = true
+        })
         for (;;) {
           const { done, value } = await reader.read()
           if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          let index: number
-          while ((index = buffer.indexOf('\n')) >= 0) {
-            const line = buffer.slice(0, index).replace(/\r$/, '')
-            buffer = buffer.slice(index + 1)
-            if (line.startsWith('data:')) {
-              dataLines.push(line.slice(5).trim())
-            } else if (line === '' && dataLines.length > 0) {
-              const event = JSON.parse(dataLines.join('')) as AgentEvent
-              dataLines = []
-              useStreamStore.getState().append([event])
-              if (isTerminal(event.type)) {
-                useStreamStore.getState().setConnection('closed')
-                return
-              }
-            }
+          parser.feed(decoder.decode(value, { stream: true }))
+          if (parser.retryMs !== undefined) retryBaseMs = parser.retryMs
+          if (terminalSeen) {
+            await reader.cancel()
+            useStreamStore.getState().setConnection('closed')
+            return
           }
         }
+        parser.finish()
+        if (terminalSeen) {
+          useStreamStore.getState().setConnection('closed')
+          return
+        }
         throw new Error('stream ended without terminal event')
-      } catch {
+      } catch (error) {
         if (cancelled || controller.signal.aborted) return
         const store = useStreamStore.getState()
         if (store.terminal) {
           store.setConnection('closed')
           return
         }
+        const message = error instanceof Error ? error.message : String(error)
+        console.warn('SSE connection error, will retry:', message)
+        store.setError(message)
         attempt += 1
-        const delay = Math.min(30_000, 1000 * 2 ** (attempt - 1))
+        const delay = Math.min(30_000, retryBaseMs * 2 ** (attempt - 1))
         store.setConnection('reconnecting')
         timer = window.setTimeout(connect, delay)
       }

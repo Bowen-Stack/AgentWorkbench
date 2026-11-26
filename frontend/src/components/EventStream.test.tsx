@@ -36,9 +36,9 @@ describe('ApprovalBar (SEC-04)', () => {
   it('requires a second confirm for sandbox.run_python before approving', async () => {
     const spy = vi.spyOn(api, 'approve').mockResolvedValue({ status: 'ok' })
     render(<EventStream taskId="t1" events={[approvalEvent()]} />)
-    fireEvent.click(screen.getByRole('button', { name: 'APPROVE' }))
+    fireEvent.click(screen.getByRole('button', { name: '批准' }))
     expect(spy).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM APPROVE' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认批准' }))
     await waitFor(() => expect(spy).toHaveBeenCalledWith('t1', 'a1', 'approve'))
     spy.mockRestore()
   })
@@ -46,7 +46,7 @@ describe('ApprovalBar (SEC-04)', () => {
   it('rejects without a second confirm', async () => {
     const spy = vi.spyOn(api, 'approve').mockResolvedValue({ status: 'ok' })
     render(<EventStream taskId="t1" events={[approvalEvent()]} />)
-    fireEvent.click(screen.getByRole('button', { name: 'REJECT' }))
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }))
     await waitFor(() => expect(spy).toHaveBeenCalledWith('t1', 'a1', 'reject'))
     spy.mockRestore()
   })
@@ -54,9 +54,9 @@ describe('ApprovalBar (SEC-04)', () => {
   it('surfaces API errors instead of an unhandled rejection', async () => {
     const spy = vi.spyOn(api, 'approve').mockRejectedValue(new Error('no matching approval'))
     render(<EventStream taskId="t1" events={[approvalEvent({ name: 'builtin.write_report' })]} />)
-    fireEvent.click(screen.getByRole('button', { name: 'APPROVE' }))
+    fireEvent.click(screen.getByRole('button', { name: '批准' }))
     await waitFor(() =>
-      expect(screen.getByText(/approve failed: no matching approval/)).toBeInTheDocument(),
+      expect(screen.getByText(/审批失败：no matching approval/)).toBeInTheDocument(),
     )
     spy.mockRestore()
   })
@@ -148,15 +148,15 @@ describe('event stream windowing (FE-05)', () => {
     render(<EventStream taskId="t1" events={stepEvents(250)} />)
     expect(screen.queryByText('msg-1')).not.toBeInTheDocument()
     expect(screen.getByText('msg-250')).toBeInTheDocument()
-    const button = screen.getByRole('button', { name: /show earlier · 50 hidden/ })
+    const button = screen.getByRole('button', { name: /显示更早 · 还有 50 条/ })
     fireEvent.click(button)
     expect(screen.getByText('msg-1')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /show earlier/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /显示更早/ })).not.toBeInTheDocument()
   })
 
   it('renders short lists without a window button', () => {
     render(<EventStream taskId="t1" events={stepEvents(10)} />)
     expect(screen.getByText('msg-1')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /show earlier/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /显示更早/ })).not.toBeInTheDocument()
   })
 })
