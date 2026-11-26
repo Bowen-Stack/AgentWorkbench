@@ -30,10 +30,17 @@ class CheckpointStore:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA busy_timeout=5000")
             await db.execute(_SCHEMA)
+            # FUNC-04：独立单调序号，不再用共享的 state.steps 作主键（覆盖风险）
+            cursor = await db.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM checkpoints WHERE task_id = ?",
+                (state.task.id,),
+            )
+            row = await cursor.fetchone()
+            seq = (row[0] if row else 0) + 1
             await db.execute(
                 "INSERT OR REPLACE INTO checkpoints (task_id, seq, state_json, ts) "
                 "VALUES (?, ?, ?, ?)",
-                (state.task.id, state.steps, state.model_dump_json(), utcnow().isoformat()),
+                (state.task.id, seq, state.model_dump_json(), utcnow().isoformat()),
             )
             await db.commit()
 

@@ -60,6 +60,7 @@ python docs/audit/probes.py        # 体检探针复跑
 | AW_ALLOW_INSECURE_SANDBOX | false | bool | 显式豁免真实 key+local 拒绝 |
 | AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根（相对工作目录，REL-10 待修） |
 | AW_CHECKPOINT_DB | artifacts/checkpoints.db | 路径 | checkpoint 数据库 |
+| AW_STATE_DB | artifacts/workbench.db | 路径 | 任务/事件持久化库（FUNC-04，WAL + schema 版本） |
 | AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY（SEC-09） |
 | AW_API_PORT | 8000 | 1–65535 | |
 | AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填 |

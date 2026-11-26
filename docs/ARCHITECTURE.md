@@ -65,16 +65,17 @@ cli (Typer / Rich)            ──HTTP/SSE──┤
 - `hooks/useSSE.ts`：SSE 订阅与重连；`stores/`：Zustand；`lib/api.ts`：fetch 封装。
 - 看板**只渲染真实遥测或明确空状态**（P0 FUNC-09，有 Vitest 守护）。
 
-## 5. 部署现状
+## 5. 部署
 
-开发机双进程（uvicorn + vite dev，vite 代理 /api）。单镜像部署（多阶段 Dockerfile +
-StaticFiles 托管前端 + compose）属 HYG-03（P1）。`ops/docker-compose.yml` 目前仅预热沙箱镜像。
+开发机双进程（uvicorn + vite dev，vite 代理 /api）；单镜像（多阶段 Dockerfile + FastAPI
+StaticFiles 托管前端 + compose 编排应用与沙箱 socket）已交付（HYG-03），CI image 工作流构建并冒烟。
+API 入口为薄路由 + TaskService + AppContainer（ARCH-02）。
 
 ## 6. 演进方向
 
-P1：服务层与容器（ARCH-02）、任务仓库与事件存储（FUNC-04）、分层契约（ARCH-01）、
-数据交接与依赖图（FUNC-01/02）。P2：包改名 `agent_workbench` + src 布局（ARCH-06）、
-内存治理（REL-03）、前端类型生成（ARCH-09）。详见 ROADMAP.md。
+P1 已交付：服务层与容器、任务仓库与事件存储（interrupted/resume）、分层契约、数据交接与依赖图、
+安全收口、可观测、单镜像。P2：包改名 `agent_workbench` + src 布局（ARCH-06）、
+内存治理（REL-03）、前端类型生成（ARCH-09）、API 补全（FUNC-08）。详见 ROADMAP.md。
 
 ## 7. 决策记录（ADR）
 
@@ -82,9 +83,11 @@ P1：服务层与容器（ARCH-02）、任务仓库与事件存储（FUNC-04）�
 |---|---|---|---|
 | ADR-0001 | 单进程 + 进程内总线，不引消息队列 | 单机单用户规模下最简；SSE 天然适配 | 生效 |
 | ADR-0002 | 协议模型与 LLM SDK 解耦，双通道适配 | 可 mock / 可回放 / 可换端点 | 生效 |
-| ADR-0003 | checkpoint 用 SQLite WAL，编排循环独占写 | 单写者避免锁竞争 | 生效（读路径待 FUNC-04） |
+| ADR-0003 | checkpoint 用 SQLite WAL，编排循环独占写 | 单写者避免锁竞争 | 生效（P1 起读路径经 TaskRepository） |
 | ADR-0004 | 浏览器拦截用 Chromium CDP `Fetch.requestPaused`，不用 `page.route` | 实测 `page.route` 不拦截服务端重定向链，302 可绕过白名单（P0 SEC-02 回归证实） | 生效（P0） |
 | ADR-0005 | 子任务并发用 `asyncio.TaskGroup`，失败即取消兄弟 | `gather` 留孤儿 worker，破坏终态不变量（P0 REL-02） | 生效（P0） |
 | ADR-0006 | URL 策略集中在 `security/url_policy`，入口 + 逐请求双重执行 | 单一策略源；DNS 后拒内网/保留地址；测试回环开关显式化 | 生效（P0） |
 | ADR-0007 | 配置 fail-fast：字段约束 + SecretStr + 未知变量拒绝 + 真实 key 拒 local 沙箱 | 离谱配置与危险组合在启动时被拒绝（P0 REL-05/SEC-07/FUNC-06） | 生效（P0） |
-| ADR-0008 | 产品形态暂定单机单用户（ROADMAP D1 建议①） | 决定 SEC-09 深度与持久化选型；出现第二个真实使用者时重评 | 待正式拍板（POS-03） |
+| ADR-0008 | 审批超时默认 fail-closed，可配置 reject 跳过该次调用 | 高风险动作默认不放行；长任务可选韧性（FUNC-10） | 生效（P1） |
+| ADR-0009 | 产品形态 = 单机单用户（ROADMAP D1，负责人 2026-11-26 拍板①） | 安全护栏/持久化/认证按单机设计；出现第二个真实使用者或跨设备需求时重评 | 生效（POS-03 关闭） |
+| ADR-0010 | 任务与事件落 SQLite WAL（tasks/events + schema_version），启动标 interrupted + resume | 单机规模下最简持久化；Postgres 仅在转向多用户时考虑（D2） | 生效（P1 FUNC-04） |

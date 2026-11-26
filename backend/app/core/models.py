@@ -103,6 +103,11 @@ class TaskStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    # FUNC-04：进程重启后未到终态的任务标记为 interrupted，可经 resume 续跑
+    INTERRUPTED = "interrupted"
+
+
+TERMINAL_TASK_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED})
 
 
 class Task(BaseModel):

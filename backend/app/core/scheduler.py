@@ -8,6 +8,7 @@ state.results（调用方不得再次 extend），失败时已完成的兄弟结
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from app.core.models import Result, SubTask
@@ -18,9 +19,16 @@ if TYPE_CHECKING:
 
 
 class Scheduler:
-    def __init__(self, workers: dict[str, WorkerAgent], concurrency: int) -> None:
+    def __init__(
+        self,
+        workers: dict[str, WorkerAgent],
+        concurrency: int,
+        on_result: Callable[[State, Result], Awaitable[None]] | None = None,
+    ) -> None:
         self._workers = workers
         self._semaphore = asyncio.Semaphore(concurrency)
+        # FUNC-04：每个子任务完成即回调（服务层借此落 checkpoint + 任务仓库）
+        self._on_result = on_result
 
     @property
     def workers(self) -> frozenset[str]:
@@ -36,6 +44,8 @@ class Scheduler:
                 # 用显式注解把返回值收口为协议类型 Result。
                 result: Result = await worker.run_subtask(state, subtask)
             state.results.append(result)
+            if self._on_result is not None:
+                await self._on_result(state, result)
             return result
 
         remaining = {st.id: st for st in subtasks}

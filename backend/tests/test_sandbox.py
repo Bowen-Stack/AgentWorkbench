@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 
 import docker
@@ -166,7 +167,10 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
         await bus.stop()
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker daemon unavailable")
+@pytest.mark.skipif(
+    not docker_available() or sys.platform == "win32",
+    reason="Docker daemon unavailable or Linux containers unsupported (Windows)",
+)
 async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
     image = os.environ.get("AW_SANDBOX_IMAGE", "python:3.12-slim")
     client = docker.from_env()

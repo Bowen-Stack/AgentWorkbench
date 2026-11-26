@@ -20,6 +20,12 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install
         run: pip install -e ".[dev]"
+      - name: Install chromium (Linux)
+        if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps chromium
+      - name: Install chromium (Windows)
+        if: runner.os == 'Windows'
+        run: python -m playwright install chromium
       - name: Lint
         run: ruff check backend
       - name: Format check

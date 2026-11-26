@@ -1,5 +1,49 @@
 # CHANGELOG
 
+## 2026-11-26 · P1 夯实完成（复检记录）
+
+关闭 P1 全部 38 项（轨道 F/C/A/B/D/E/G/H/I/J）。决策点 D1 拍板：单机单用户（ADR-0009）。
+
+### 关闭条目
+
+- F 质量门禁：CODE-01/02/03/04、TEST-01/02/03/04（ruff 扩展规则族 0 违规、format 进 CI、
+  mypy --strict core/llm、pytest-cov 分模块门禁、respx 适配层/CLI 测试、前端 ESLint/Prettier/Vitest/e2e、
+  CI 矩阵 ubuntu/windows × 3.12/3.13、asyncio.Event 取代测试轮询）
+- C 架构收口：ARCH-01/03/04/05/07/08（import-linter 分层契约、RunContext、按 agent 记账、
+  ToolErrorCode、ToolContext 注入 task_id、Provider lifespan 生命周期）
+- A 数据流：FUNC-01/02/05（Researcher 数据产物 + Coder 视图、depends_on 拓扑派发、评审记录与引用回访）
+- B 持久化：ARCH-02/FUNC-04（TaskService/AppContainer、SQLite WAL tasks/events + schema 版本、
+  interrupted + resume 不重跑已完成子任务）
+- D 安全收口：SEC-05/06/08/09/10（任务内 artifact 可见性、报告版本化、容器加固 + CI digest 固定、
+  非回环强制 API key + TrustedHost、agent 间不可信框架 INJ-06）
+- E 韧性：FUNC-07/10（超时/退避重试、围栏容错 + 回喂、json 通道结构校验、审批超时策略与点击反馈）
+- G 前端：FE-01~06（AA 对比度 + focus-visible、自托管字体、死代码清理、事件索引 + 窗口化 + 终态停轮询、
+  错误边界 + 404、懒加载图表 + 体积预算）
+- H 可观测：OBS-01/02（OTLP 可选导出 + /metrics、request-id 与 task_id 日志绑定）
+- I 交付：HYG-03（多阶段 Dockerfile 单镜像 + compose + Makefile + .nvmrc + image CI 工作流）
+- J 定位：POS-01/02/03（README/首页文案与真实能力对齐、三件事表述、D1 拍板）
+
+### 复检结果
+
+- `pytest backend/tests -q --cov=app`：**140 通过 / 1 跳过**；覆盖率 **91.71%**
+  （core ≈97%、security ≥95%、适配层 ≥97%；CI 安装 chromium 后浏览器安全用例实际执行）。
+- `mypy --strict backend/app/core backend/app/llm`：0 错误；`lint-imports`：契约 KEPT；
+  `ruff check/format --check`：0 违规。
+- 前端：62 单测 + 1 e2e 冒烟通过；lint/format/typecheck/build 全绿；npm audit 0；
+  首屏 JS ~305→227 kB，最大分块 481 kB（预算脚本进 CI）。
+- 探针复跑：P0 各项保持已拦截/已拒绝/到达终态；P16 跨任务读取被拒绝（工具需执行上下文）；
+  P19 数据答案不再被误判为工具调用。口径说明：P5 探针用扁平计划（无 depends_on）故仍并行派发，
+  带依赖计划的交接由 test_dataflow 断言；P10/P17 探针直调模型层/resolve_safe，修复落在
+  reviewer/plan 解析路径与 write_report 约束层（对应回归用例已进 CI）。
+- CI：矩阵四组合 + image 单镜像冒烟（修复：CI 安装 chromium、Windows 跳过 Linux 容器用例、
+  镜像内 dist 候选路径解析）。
+
+### 已知残留（转入 P2）
+
+REL-03 内存/统计全量扫描、REL-06/07 落盘与 SSE 资源、SEC-11~15、DEP-02/03 锁文件与 extras、
+ARCH-06/09 包改名与前端类型生成、FUNC-08/11/13 API 与 CLI 补全、TEST-05/06、OBS-03/04、
+FE-07~09、CODE-05~07、REL-08/09/10、HYG-04/05、DOC-01 复核。
+
 ## 2026-11-26 · P0 止血完成（复检记录）
 
 基线：AUDIT.md 2026-11-26 深度体检（85 项）。本阶段关闭 P0 全部 15 项 + 门禁提前项 1 项。

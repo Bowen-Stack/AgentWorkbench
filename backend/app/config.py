@@ -42,6 +42,8 @@ class Settings(BaseSettings):
 
     artifacts_dir: Path = Path("artifacts")
     checkpoint_db: Path = Path("artifacts/checkpoints.db")
+    # FUNC-04：任务仓库 + 事件存储共用库；缺省跟随 artifacts_dir（测试隔离友好）
+    state_db: Path | None = None
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_key: SecretStr | None = None
@@ -59,6 +61,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_coherent(self) -> Settings:
+        if self.state_db is None:
+            self.state_db = self.artifacts_dir / "workbench.db"
         if self.llm_api_key is not None:
             if not self.llm_base_url:
                 raise ValueError("AW_LLM_BASE_URL must be non-empty when AW_LLM_API_KEY is set")
