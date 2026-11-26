@@ -7,6 +7,7 @@ docker 模式的禁网/只读/资源上限断言在 daemon 可用时执行；
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import docker
@@ -167,12 +168,13 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not docker_available(), reason="Docker daemon unavailable")
 async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
+    image = os.environ.get("AW_SANDBOX_IMAGE", "python:3.12-slim")
     client = docker.from_env()
     try:
-        client.images.get("python:3.12-slim")
+        client.images.get(image)
     except docker.errors.ImageNotFound:
-        client.images.pull("python:3.12-slim")
-    tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=90)
+        client.images.pull(image)
+    tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=90, image=image)
     code = (
         "import socket\n"
         "try:\n"
