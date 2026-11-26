@@ -17,6 +17,8 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Lint
         run: ruff check backend
+      - name: Pull sandbox image
+        run: docker pull python:3.12-slim
       - name: Test
         run: pytest backend/tests
 
