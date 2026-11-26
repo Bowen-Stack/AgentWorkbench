@@ -260,3 +260,164 @@ async def test_scheduler_clamps_concurrency(tmp_path: Path) -> None:
     results = await scheduler.execute(state, subtasks)
     assert len(results) == 4
     assert _SlowWorker.max_active <= 2
+
+
+class _OrderProbeWorker(WorkerAgent):
+    role = "researcher"
+
+    def __init__(self, *args, log: list[str], **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._log = log
+
+    async def run_subtask(self, state: State, subtask: SubTask) -> Result:
+        self._log.append(f"start:{subtask.id}")
+        await asyncio.sleep(0.01)
+        self._log.append(f"end:{subtask.id}")
+        return Result(subtask_id=subtask.id, agent=self.role, summary="s", content="c")
+
+
+class _OrderProbeCoder(_OrderProbeWorker):
+    role = "coder"
+
+
+class _QuickWorker(WorkerAgent):
+    role = "researcher"
+
+    async def run_subtask(self, state: State, subtask: SubTask) -> Result:
+        return Result(subtask_id=subtask.id, agent=self.role, summary="s", content="c")
+
+
+class _DelayedFailWorker(WorkerAgent):
+    role = "coder"
+
+    async def run_subtask(self, state: State, subtask: SubTask) -> Result:
+        await asyncio.sleep(0.02)
+        raise RuntimeError("boom")
+
+
+def _scheduler_stack(
+    tmp_path: Path, workers: dict[str, type[WorkerAgent]], concurrency: int = 2
+) -> Scheduler:
+    settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
+    bus = MessageBus(tmp_path)
+    gate = ApprovalGate(bus, settings.approval_timeout_s)
+    provider = MockProvider()
+    registry = default_registry(tmp_path)
+    built = {role: cls(provider, registry, bus, settings, gate) for role, cls in workers.items()}
+    return Scheduler(built, concurrency)
+
+
+async def test_depends_on_dispatches_in_topological_waves(tmp_path: Path) -> None:
+    log: list[str] = []
+    settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
+    bus = MessageBus(tmp_path)
+    gate = ApprovalGate(bus, settings.approval_timeout_s)
+    provider = MockProvider()
+    registry = default_registry(tmp_path)
+    scheduler = Scheduler(
+        {
+            "researcher": _OrderProbeWorker(provider, registry, bus, settings, gate, log=log),
+            "coder": _OrderProbeCoder(provider, registry, bus, settings, gate, log=log),
+        },
+        concurrency=2,
+    )
+    # 故意乱序提交：s2/s3 依赖 s1，必须先完成 s1 再同波派发 s2/s3
+    subtasks = [
+        SubTask(id="s2", kind="code", description="d", assignee="coder", depends_on=["s1"]),
+        SubTask(id="s1", kind="research", description="d", assignee="researcher"),
+        SubTask(
+            id="s3", kind="research", description="d", assignee="researcher", depends_on=["s1"]
+        ),
+    ]
+    state = State(task=Task(title="t", goal="g"))
+    results = await scheduler.execute(state, subtasks)
+    assert log.index("end:s1") < log.index("start:s2")
+    assert log.index("end:s1") < log.index("start:s3")
+    assert [r.subtask_id for r in results] == ["s1", "s2", "s3"]
+    # 逐条写回：s1 先落 state.results，同波的 s2/s3 随后
+    assert state.results[0].subtask_id == "s1"
+    assert {r.subtask_id for r in state.results} == {"s1", "s2", "s3"}
+
+
+def test_plan_rejects_dependency_cycle() -> None:
+    with pytest.raises(ValueError, match="cycle"):
+        Plan(
+            subtasks=[
+                SubTask(
+                    id="s1",
+                    kind="research",
+                    description="d",
+                    assignee="researcher",
+                    depends_on=["s2"],
+                ),
+                SubTask(id="s2", kind="code", description="d", assignee="coder", depends_on=["s1"]),
+            ],
+            termination_criterion="完成",
+        )
+
+
+def test_plan_rejects_self_dependency() -> None:
+    with pytest.raises(ValueError, match="cycle"):
+        Plan(
+            subtasks=[
+                SubTask(
+                    id="s1",
+                    kind="research",
+                    description="d",
+                    assignee="researcher",
+                    depends_on=["s1"],
+                )
+            ],
+            termination_criterion="完成",
+        )
+
+
+def test_plan_rejects_unknown_dependency() -> None:
+    with pytest.raises(ValueError, match="unknown subtask id"):
+        Plan(
+            subtasks=[
+                SubTask(
+                    id="s1",
+                    kind="research",
+                    description="d",
+                    assignee="researcher",
+                    depends_on=["nope"],
+                )
+            ],
+            termination_criterion="完成",
+        )
+
+
+async def test_scheduler_rejects_unsatisfiable_dependency(tmp_path: Path) -> None:
+    scheduler = _scheduler_stack(tmp_path, {"coder": _QuickWorker})
+    subtasks = [SubTask(id="s2", kind="code", description="d", assignee="coder", depends_on=["s1"])]
+    state = State(task=Task(title="t", goal="g"))
+    with pytest.raises(ValueError, match="cannot be satisfied"):
+        await scheduler.execute(state, subtasks)
+
+
+async def test_completed_results_survive_sibling_failure(tmp_path: Path) -> None:
+    scheduler = _scheduler_stack(
+        tmp_path, {"researcher": _QuickWorker, "coder": _DelayedFailWorker}
+    )
+    subtasks = [
+        SubTask(id="s1", kind="research", description="d", assignee="researcher"),
+        SubTask(id="s2", kind="code", description="d", assignee="coder"),
+    ]
+    state = State(task=Task(title="t", goal="g"))
+    with pytest.raises(RuntimeError, match="boom"):
+        await scheduler.execute(state, subtasks)
+    # FUNC-02：已完成的兄弟结果逐条写回，不因失败丢弃
+    assert [r.subtask_id for r in state.results] == ["s1"]
+
+
+async def test_scheduler_accepts_dependency_completed_in_prior_run(tmp_path: Path) -> None:
+    scheduler = _scheduler_stack(tmp_path, {"coder": _QuickWorker})
+    subtasks = [SubTask(id="s2", kind="code", description="d", assignee="coder", depends_on=["s1"])]
+    state = State(task=Task(title="t", goal="g"))
+    state.results = [
+        Result(subtask_id="s1", agent="researcher", summary="已完成", content="调研全文")
+    ]
+    results = await scheduler.execute(state, subtasks)
+    assert [r.subtask_id for r in results] == ["s2"]
+    assert [r.subtask_id for r in state.results] == ["s1", "s2"]

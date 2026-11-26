@@ -120,6 +120,7 @@ class SubTask(BaseModel):
     kind: Literal["research", "code", "review", "report"]
     description: str
     assignee: Literal["researcher", "coder", "reviewer"]
+    depends_on: list[str] = Field(default_factory=list)
 
 
 MAX_SUBTASKS = 12
@@ -137,7 +138,36 @@ class Plan(BaseModel):
         ids = [st.id for st in subtasks]
         if len(set(ids)) != len(ids):
             raise ValueError("subtask ids must be unique")
+        _check_dependencies(subtasks)
         return subtasks
+
+
+def _check_dependencies(subtasks: list[SubTask]) -> None:
+    """FUNC-02：depends_on 必须指向存在的子任务，且整体无环（Kahn 拓扑排序）."""
+    known = {st.id for st in subtasks}
+    for st in subtasks:
+        unknown = sorted({dep for dep in st.depends_on if dep not in known})
+        if unknown:
+            raise ValueError(
+                f"subtask '{st.id}' depends on unknown subtask id(s): {', '.join(unknown)}"
+            )
+    dependents: dict[str, list[str]] = {st.id: [] for st in subtasks}
+    indegree = {st.id: len(set(st.depends_on)) for st in subtasks}
+    for st in subtasks:
+        for dep in set(st.depends_on):
+            dependents[dep].append(st.id)
+    ready = [sid for sid, degree in indegree.items() if degree == 0]
+    resolved = 0
+    while ready:
+        current = ready.pop()
+        resolved += 1
+        for nxt in dependents[current]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                ready.append(nxt)
+    if resolved != len(subtasks):
+        cyclic = sorted(sid for sid, degree in indegree.items() if degree > 0)
+        raise ValueError(f"subtask depends_on contains a cycle: {', '.join(cyclic)}")
 
 
 class Citation(BaseModel):
@@ -158,6 +188,21 @@ class Result(BaseModel):
 class ReviewVerdict(BaseModel):
     approved: bool
     comments: str = ""
+
+
+class ReviewRecord(BaseModel):
+    """评审结论落 State（FUNC-05）：轮数 / 是否通过 / 最后一轮意见."""
+
+    rounds: int = 0
+    approved: bool = False
+    comments: str = ""
+
+
+class AgentStats(BaseModel):
+    """按 agent 的用量记账（ARCH-04）；全局 steps/tokens_used 仍是任务级汇总."""
+
+    steps: int = 0
+    tokens: int = 0
 
 
 class ApprovalRequest(BaseModel):

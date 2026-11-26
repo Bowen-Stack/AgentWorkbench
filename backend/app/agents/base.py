@@ -1,7 +1,8 @@
 """WorkerAgent 基类：子任务级工具循环 → Result（§8.3）.
 
 worker 的消息史是局部视图（ContextProjector 裁剪），不写入 State.messages
-（那里只保留 Supervisor 决策链）；共享的只有 steps/tokens 预算计数。
+（那里只保留 Supervisor 决策链）；共享的是任务级 steps/tokens 预算计数，
+按 agent 的用量另记 State.agent_stats（ARCH-04）。
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ class WorkerAgent:
     ) -> None:
         self._runner = AgentRunner(provider, registry, bus, settings, gate, self.role)
         self._bus = bus
+        self._artifacts_dir = settings.artifacts_dir
 
     async def run_subtask(self, state: State, subtask: SubTask) -> Result:
         await self._bus.publish(

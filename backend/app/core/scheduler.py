@@ -1,4 +1,9 @@
-"""Scheduler（§5.2.5）：监督式派发，Semaphore 钳制并发子 Agent 数."""
+"""Scheduler（§5.2.5）：监督式派发，Semaphore 钳制并发子 Agent 数.
+
+FUNC-02：按 depends_on 拓扑分波派发——下游子任务只在其全部依赖完成后启动；
+同一波内沿用 Semaphore 限并发与 TaskGroup 兄弟取消。每个子任务一完成即写回
+state.results（调用方不得再次 extend），失败时已完成的兄弟结果不丢。
+"""
 
 from __future__ import annotations
 
@@ -30,11 +35,25 @@ class Scheduler:
                 # WorkerAgent 位于 strict 范围外（follow_imports=skip，边界为 Any）；
                 # 用显式注解把返回值收口为协议类型 Result。
                 result: Result = await worker.run_subtask(state, subtask)
-                return result
+            state.results.append(result)
+            return result
 
-        try:
-            async with asyncio.TaskGroup() as tg:
-                tasks = [tg.create_task(run_one(st)) for st in subtasks]
-        except ExceptionGroup as eg:
-            raise eg.exceptions[0] from eg
-        return [task.result() for task in tasks]
+        remaining = {st.id: st for st in subtasks}
+        # resume 场景：依赖可能已在先前的运行中完成（存在于 state.results）
+        done = {r.subtask_id for r in state.results}
+        ordered: list[Result] = []
+        while remaining:
+            wave = [st for st in remaining.values() if all(dep in done for dep in st.depends_on)]
+            if not wave:
+                blocked = ", ".join(sorted(remaining))
+                raise ValueError(f"subtask dependencies cannot be satisfied: {blocked}")
+            try:
+                async with asyncio.TaskGroup() as tg:
+                    tasks = [tg.create_task(run_one(st)) for st in wave]
+            except ExceptionGroup as eg:
+                raise eg.exceptions[0] from eg
+            for st, task in zip(wave, tasks, strict=True):
+                ordered.append(task.result())
+                done.add(st.id)
+                del remaining[st.id]
+        return ordered

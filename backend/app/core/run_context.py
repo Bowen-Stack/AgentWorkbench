@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import structlog
 
 from app.config import Settings
 from app.core.bus import MessageBus
-from app.core.models import AgentPhase, EventType, LLMResponse, TaskStatus
+from app.core.models import AgentPhase, AgentStats, EventType, LLMResponse, TaskStatus
 from app.core.state import State, StateMachine
 
 logger = structlog.get_logger()
@@ -57,6 +58,10 @@ class RunContext:
     async def account(self, response: LLMResponse, agent: str) -> None:
         self.state.steps += 1
         self.state.tokens_used += response.tokens
+        # ARCH-04：全局计数之外，按 agent 记账（任务级预算语义不变）
+        stats = self.state.agent_stats.setdefault(agent, AgentStats())
+        stats.steps += 1
+        stats.tokens += response.tokens
         if self.state.tokens_used >= self._settings.budget_tokens:
             await self._bus.publish(
                 self.state.task.id,
@@ -71,9 +76,10 @@ class RunContext:
         await self.transition(AgentPhase.COMPLETED)
         self.state.set_status(TaskStatus.COMPLETED)
         await self._bus.publish(self.state.task.id, EventType.AGENT_COMPLETED, agent=self._role)
-        await self._bus.publish(
-            self.state.task.id, EventType.TASK_COMPLETED, payload={"output": output}
-        )
+        payload: dict[str, Any] = {"output": output}
+        if self.state.review is not None:
+            payload["review_approved"] = self.state.review.approved
+        await self._bus.publish(self.state.task.id, EventType.TASK_COMPLETED, payload=payload)
 
     async def fail(self, reason: str) -> State:
         self.state.error = reason

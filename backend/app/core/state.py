@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from app.core.models import AgentPhase, Message, Plan, Result, Task, TaskStatus, utcnow
+from app.core.models import (
+    AgentPhase,
+    AgentStats,
+    Message,
+    Plan,
+    Result,
+    ReviewRecord,
+    Task,
+    TaskStatus,
+    utcnow,
+)
 
 
 class IllegalTransitionError(Exception):
@@ -56,9 +66,11 @@ class State(BaseModel):
     phase: AgentPhase = AgentPhase.PENDING
     plan: Plan | None = None
     results: list[Result] = Field(default_factory=list)
+    review: ReviewRecord | None = None
     messages: list[Message] = Field(default_factory=list)
     steps: int = 0
     tokens_used: int = 0
+    agent_stats: dict[str, AgentStats] = Field(default_factory=dict)
     artifacts: list[str] = Field(default_factory=list)
     final_output: str | None = None
     error: str | None = None

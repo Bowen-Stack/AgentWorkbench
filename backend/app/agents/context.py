@@ -46,8 +46,10 @@ class ContextProjector:
             Message(role="user", content=f"你的子任务 [{subtask.id}]：{subtask.description}"),
         ]
         if subtask.assignee == "coder":
+            # FUNC-01：产物路径用原文拼接（list repr 会转义 Windows 反斜杠）
             inputs = [
-                f"{result.subtask_id}: artifacts={result.artifacts} 摘要={result.summary}"
+                f"{result.subtask_id}: artifacts={'；'.join(result.artifacts) or '(无)'}"
+                f" 摘要={result.summary}"
                 for result in state.results
             ]
             messages.append(

@@ -2,6 +2,9 @@
 
 checkpoint 只由本工作流协程写（§5.2.3 单写者约定）；resume 时已完成
 subtask 不重跑，未完成的从头重建（浏览器恢复语义 = 重新抓取）。
+Scheduler 按 depends_on 分波派发并逐条写回 state.results（FUNC-02），
+本工作流不再 extend。评审结论落 State.review；未通过时定稿加标注，
+引用由程序化回访填充 verified（FUNC-05）。
 """
 
 from __future__ import annotations
@@ -14,13 +17,15 @@ from app.agents.reviewer import Reviewer
 from app.config import Settings
 from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
-from app.core.models import AgentPhase, EventType, Message, Plan, TaskStatus
-from app.core.registry import ToolRegistry
+from app.core.models import AgentPhase, EventType, Message, Plan, ReviewRecord, TaskStatus, ToolCall
+from app.core.registry import ToolContext, ToolRegistry
 from app.core.run_context import RunContext
 from app.core.scheduler import Scheduler
 from app.core.state import State
-from app.llm.provider import LLMProvider
+from app.llm.provider import LLMProvider, extract_json_object
 from app.memory.checkpoint import CheckpointStore
+
+REVIEW_NOT_PASSED_HEADER = "未通过评审 [REVIEW NOT PASSED]\n\n"
 
 
 class Supervisor:
@@ -36,6 +41,7 @@ class Supervisor:
         checkpoint: CheckpointStore | None = None,
     ) -> None:
         self._provider = provider
+        self._registry = registry
         self._bus = bus
         self._settings = settings
         self._scheduler = scheduler
@@ -62,17 +68,24 @@ class Supervisor:
             done = {r.subtask_id for r in state.results}
             pending = [st for st in state.plan.subtasks if st.id not in done]
             if pending:
-                state.results.extend(await self._scheduler.execute(state, pending))
+                # FUNC-02：Scheduler 逐条写回 state.results，这里不得再 extend
+                await self._scheduler.execute(state, pending)
                 await self._save(state)
 
             draft = await self._aggregate(ctx, state)
             rounds = max(1, self._settings.review_max_rounds)
             for round_index in range(rounds):
                 verdict = await self._reviewer.review(state, draft)
+                state.review = ReviewRecord(
+                    rounds=round_index + 1, approved=verdict.approved, comments=verdict.comments
+                )
                 if verdict.approved or round_index == rounds - 1:
                     break
                 draft = await self._revise(ctx, state, draft, verdict.comments)
 
+            await self._verify_citations(state)
+            if state.review is not None and not state.review.approved:
+                draft = REVIEW_NOT_PASSED_HEADER + draft
             await ctx.complete(draft)
             await self._save(state)
 
@@ -89,7 +102,7 @@ class Supervisor:
             response = await self._provider.generate(view)
             await ctx.account(response, "supervisor")
             try:
-                plan = Plan.model_validate_json(response.content or "")
+                plan = Plan.model_validate_json(extract_json_object(response.content or ""))
                 unknown = sorted({st.assignee for st in plan.subtasks} - allowed)
                 if unknown:
                     raise ValueError(f"no worker registered for assignee(s): {', '.join(unknown)}")
@@ -122,6 +135,24 @@ class Supervisor:
         response = await self._provider.generate(messages)
         await ctx.account(response, "supervisor")
         return response.content or ""
+
+    async def _verify_citations(self, state: State) -> None:
+        """FUNC-05：程序化回访——以 reviewer 身份经注册表抓取引用 URL，核对摘录.
+
+        抓取失败（页面不存在 / 出网拦截 / 超时）一律 verified=False，fail-closed。
+        """
+        for result in state.results:
+            for citation in result.citations:
+                call = ToolCall(name="browser.fetch_page", arguments={"url": citation.url})
+                outcome = await self._registry.call(
+                    "reviewer", call, ToolContext(task_id=state.task.id, role="reviewer")
+                )
+                if outcome.error is not None or outcome.result is None:
+                    citation.verified = False
+                else:
+                    citation.verified = (
+                        bool(citation.excerpt) and citation.excerpt in outcome.result
+                    )
 
     async def _save(self, state: State) -> None:
         if self._checkpoint is not None:
