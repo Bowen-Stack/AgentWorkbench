@@ -7,6 +7,7 @@ worker 的消息史是局部视图（ContextProjector 裁剪），不写入 Stat
 
 from __future__ import annotations
 
+import html
 from typing import ClassVar
 
 from app.agents.context import ContextProjector
@@ -60,14 +61,23 @@ class WorkerAgent:
         return result
 
     @staticmethod
+    def _unwrap_frame(text: str) -> str:
+        if text.startswith("<untrusted_source"):
+            body = text.split("\n", 1)[-1]
+            if body.endswith("\n</untrusted_source>"):
+                body = body[: -len("\n</untrusted_source>")]
+            return html.unescape(body)
+        return html.unescape(text)
+
+    @staticmethod
     def _collect_citations(messages: list[Message]) -> list[Citation]:
         tool_results = {m.tool_call_id: m.content for m in messages if m.role == "tool"}
         return [
             Citation(
                 url=str(call.arguments.get("url", "")),
-                excerpt=tool_results.get(call.id, "")[:200],
+                excerpt=WorkerAgent._unwrap_frame(tool_results.get(call.id, ""))[:200],
             )
             for message in messages
             for call in message.tool_calls or []
-            if call.name == "browser.fetch_page" and call.result is not None
+            if call.name in {"browser.fetch_page", "browser.extract"} and call.result is not None
         ]

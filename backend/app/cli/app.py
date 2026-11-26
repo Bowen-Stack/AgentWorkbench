@@ -41,6 +41,9 @@ def _main(
         get_settings.cache_clear()
 
 
+_HTTP_OK = 200
+_HTTP_ACCEPTED = 202
+
 _EVENT_STYLE = {
     "agent.started": "bold cyan",
     "agent.step": "cyan",
@@ -168,6 +171,8 @@ def _execute(goal: str, title: str | None, api: str | None, mode: str) -> None:
                 elif line == "" and data_lines:
                     payload = json.loads("".join(data_lines))
                     _render_event(event_type, payload.get("payload", {}))
+                    if event_type == "approval.required":
+                        _interactive_approval(client, task_id, payload.get("payload", {}))
                     if event_type == "task.completed":
                         final_output = payload.get("payload", {}).get("output", "")
                         break
@@ -179,3 +184,118 @@ def _execute(goal: str, title: str | None, api: str | None, mode: str) -> None:
         if final_output is not None:
             console.print(Panel(final_output, title="最终输出", border_style="green"))
         raise typer.Exit(code=exit_code)
+
+
+def _interactive_approval(client: httpx.Client, task_id: str, payload: dict) -> None:
+    console.print(
+        Panel(
+            json.dumps(payload.get("arguments", {}), ensure_ascii=False, indent=2),
+            title=f"待审批 {payload.get('name')} · risk={payload.get('risk_level')}",
+            border_style="yellow",
+        )
+    )
+    if not sys.stdin.isatty():
+        console.print("[dim]非交互终端：不自动批准，等待超时 fail-closed[/dim]")
+        return
+    approved = typer.confirm("批准执行该动作？", default=False)
+    resp = client.post(
+        f"/api/v1/tasks/{task_id}/approve",
+        json={
+            "approvalId": payload.get("approval_id"),
+            "decision": "approve" if approved else "reject",
+        },
+    )
+    console.print(f"[dim]approve → {resp.status_code}[/dim]")
+
+
+def _pending_approval(client: httpx.Client, task_id: str) -> dict | None:
+    pending: dict | None = None
+    with client.stream("GET", f"/api/v1/tasks/{task_id}/events") as response:
+        event_type, data_lines = "", []
+        for line in response.iter_lines():
+            if line.startswith("event:"):
+                event_type = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+            elif line.startswith(":"):
+                if pending is not None:
+                    return pending
+            elif line == "" and data_lines:
+                payload = json.loads("".join(data_lines)).get("payload", {})
+                if event_type == "approval.required":
+                    pending = payload
+                elif event_type in ("approval.decided", "approval.timeout"):
+                    if pending and pending.get("approval_id") == payload.get("approval_id"):
+                        pending = None
+                elif event_type in ("task.completed", "task.failed", "task.cancelled"):
+                    return None
+                event_type, data_lines = "", []
+    return pending
+
+
+@app.command(name="list")
+def list_tasks(api: str = typer.Option(None, "--api", help="API base URL")) -> None:
+    """列出任务（含 interrupted，可 resume）."""
+    settings = get_settings()
+    base_url = api or f"http://{settings.api_host}:{settings.api_port}"
+    _ensure_server(base_url)
+    with httpx.Client(base_url=base_url, timeout=30.0) as client:
+        tasks = client.get("/api/v1/tasks").json()
+    for task in tasks:
+        console.print(
+            f"[cyan]{task['id'][:8]}[/cyan] {task['status']:<11} {task['mode']:<8} {task['title']}"
+        )
+    if not tasks:
+        console.print("[dim]（无任务）[/dim]")
+
+
+@app.command()
+def cancel(
+    task_id: str = typer.Argument(help="任务 ID（前 8 位即可唯一匹配时可用全 ID）"),
+    api: str = typer.Option(None, "--api", help="API base URL"),
+) -> None:
+    """取消运行中的任务."""
+    settings = get_settings()
+    base_url = api or f"http://{settings.api_host}:{settings.api_port}"
+    _ensure_server(base_url)
+    with httpx.Client(base_url=base_url, timeout=30.0) as client:
+        resp = client.post(f"/api/v1/tasks/{task_id}/cancel")
+    console.print(f"{resp.status_code} {resp.json()}")
+    raise typer.Exit(code=0 if resp.status_code == _HTTP_ACCEPTED else 1)
+
+
+@app.command()
+def approve(
+    task_id: str = typer.Argument(help="任务 ID"),
+    reject: bool = typer.Option(False, "--reject", help="拒绝而非批准"),
+    approval_id: str = typer.Option(None, "--approval-id", help="省略时自动发现待审批请求"),
+    api: str = typer.Option(None, "--api", help="API base URL"),
+) -> None:
+    """对高风险动作人工签字（默认批准需显式确认）."""
+    settings = get_settings()
+    base_url = api or f"http://{settings.api_host}:{settings.api_port}"
+    _ensure_server(base_url)
+    with httpx.Client(base_url=base_url, timeout=60.0) as client:
+        payload = None
+        if approval_id is None:
+            payload = _pending_approval(client, task_id)
+            if payload is None:
+                console.print("[yellow]没有待审批的请求[/yellow]")
+                raise typer.Exit(code=1)
+            approval_id = payload["approval_id"]
+        if not reject:
+            console.print(
+                Panel(
+                    json.dumps((payload or {}).get("arguments", {}), ensure_ascii=False, indent=2),
+                    title=f"待审批 {(payload or {}).get('name', approval_id)}",
+                    border_style="yellow",
+                )
+            )
+            if not typer.confirm("批准执行？", default=False):
+                reject = True
+        resp = client.post(
+            f"/api/v1/tasks/{task_id}/approve",
+            json={"approvalId": approval_id, "decision": "reject" if reject else "approve"},
+        )
+    console.print(f"{resp.status_code} {resp.json()}")
+    raise typer.Exit(code=0 if resp.status_code == _HTTP_OK else 1)

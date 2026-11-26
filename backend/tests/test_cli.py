@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from importlib import import_module
 from pathlib import Path
@@ -84,3 +85,38 @@ def test_render_event_failure_detail(capsys: pytest.CaptureFixture) -> None:
     out = capsys.readouterr().out
     assert "task.failed" in out
     assert "boom" in out
+
+
+@respx.mock
+def test_list_command_renders_tasks() -> None:
+    respx.get(f"{API}/healthz").mock(return_value=httpx.Response(200, json={"status": "ok"}))
+    respx.get(f"{API}/api/v1/tasks").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": "a" * 32, "title": "t", "mode": "research", "status": "interrupted"}],
+        )
+    )
+    result = runner.invoke(cli_mod.app, ["list"])
+    assert result.exit_code == 0
+    assert "interrupted" in result.output
+
+
+@respx.mock
+def test_cancel_command() -> None:
+    respx.get(f"{API}/healthz").mock(return_value=httpx.Response(200, json={"status": "ok"}))
+    respx.post(f"{API}/api/v1/tasks/t1/cancel").mock(
+        return_value=httpx.Response(202, json={"status": "cancelling"})
+    )
+    result = runner.invoke(cli_mod.app, ["cancel", "t1"])
+    assert result.exit_code == 0
+
+
+@respx.mock
+def test_approve_command_with_explicit_id_reject() -> None:
+    respx.get(f"{API}/healthz").mock(return_value=httpx.Response(200, json={"status": "ok"}))
+    route = respx.post(f"{API}/api/v1/tasks/t1/approve").mock(
+        return_value=httpx.Response(200, json={"status": "ok"})
+    )
+    result = runner.invoke(cli_mod.app, ["approve", "t1", "--approval-id", "a1", "--reject"])
+    assert result.exit_code == 0
+    assert json.loads(route.calls.last.request.content)["decision"] == "reject"
