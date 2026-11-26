@@ -35,6 +35,9 @@
 - 前端：88 单测 + e2e 4/4（含 axe 0 serious/critical）；lint/format/typecheck/build/size 全绿；npm audit 0。
 - mypy --strict（core/llm）、import-linter、ruff check/format：全绿。
 - CI：矩阵四组合 + image + CodeQL（私有 Free 自动跳过）；安装改从 uv.lock 导出。
+- **2026-11-26 远端复跑确认（4801c58）**：ci 六 job 全 success（backend ubuntu/windows × 3.12/3.13、
+  frontend、e2e），image 单镜像构建+冒烟 success。改名后遗漏的 CI 路径（coverage 源、e2e webServer
+  模块名）与 Dockerfile 续行符问题已修复（34cbf3b / 4801c58）。
 
 ### 已知残留
 
