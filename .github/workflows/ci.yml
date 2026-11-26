@@ -38,11 +38,11 @@ jobs:
         if: runner.os == 'Windows'
         run: python -m playwright install chromium
       - name: Lint
-        run: ruff check backend
+        run: ruff check src backend/tests
       - name: Format check
-        run: ruff format --check backend
+        run: ruff format --check src backend/tests
       - name: Type check
-        run: mypy --strict backend/app/core backend/app/llm
+        run: mypy --strict src/agent_workbench/core src/agent_workbench/llm
       - name: Layering
         run: lint-imports
       - name: Dependency audit (pip-audit / OSV)

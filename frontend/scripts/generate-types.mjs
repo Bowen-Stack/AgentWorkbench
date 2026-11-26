@@ -2,7 +2,7 @@
  * ARCH-09: generate src/lib/api-types.ts from the FastAPI OpenAPI schema.
  *
  * Steps (cross-platform wrapper around the two canonical commands):
- *   1. <repo>/.venv python -c "from app.api.main import create_app; import json;
+ *   1. <repo>/.venv python -c "from agent_workbench.api.main import create_app; import json;
  *      print(json.dumps(create_app().openapi()))"  → frontend/openapi.json
  *      (the app logs JSON lines to stdout; the schema is the last JSON line)
  *   2. npx openapi-typescript frontend/openapi.json -o src/lib/api-types.ts
@@ -30,7 +30,7 @@ const stdout = execFileSync(
     python,
     [
         '-c',
-        'from app.api.main import create_app; import json; print(json.dumps(create_app().openapi()))',
+        'from agent_workbench.api.main import create_app; import json; print(json.dumps(create_app().openapi()))',
     ],
     { cwd: repoRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
 )

@@ -24,15 +24,16 @@ from typing import Any
 
 import httpx
 import pytest
-from app.api.container import AppContainer
-from app.api.main import create_app
-from app.api.service import TaskService, TimedProvider
-from app.config import Settings
-from app.core.models import EventType, LLMResponse, ReviewVerdict, TaskStatus, utcnow
-from app.llm.mock import MockProvider
-from app.observability.metrics import LLMMetrics
-from app.tools.sandbox.runner import SandboxRunPythonTool
 from sse_starlette.sse import AppStatus
+
+from agent_workbench.api.container import AppContainer
+from agent_workbench.api.main import create_app
+from agent_workbench.api.service import TaskService, TimedProvider
+from agent_workbench.config import Settings
+from agent_workbench.core.models import EventType, LLMResponse, ReviewVerdict, TaskStatus, utcnow
+from agent_workbench.llm.mock import MockProvider
+from agent_workbench.observability.metrics import LLMMetrics
+from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
 
 _BACKEND = Path(__file__).resolve().parents[1]
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -310,7 +311,7 @@ def test_import_main_has_no_side_effects(tmp_path: Path) -> None:
     code = (
         "import pathlib, sys\n"
         "sys.path.insert(0, sys.argv[1])\n"
-        "import app.api.main as m\n"
+        "import agent_workbench.api.main as m\n"
         "assert 'app' not in vars(m), 'eager app instance at import time'\n"
         "assert not pathlib.Path(sys.argv[2]).exists(), 'import created data dir'\n"
         "assert m.app.title == 'AgentWorkbench'\n"

@@ -6,20 +6,29 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from app.agents.base import WorkerAgent
-from app.agents.coder import Coder
-from app.agents.researcher import Researcher
-from app.agents.reviewer import Reviewer
-from app.agents.supervisor import Supervisor
-from app.config import Settings
-from app.core.approval import ApprovalGate
-from app.core.bus import MessageBus
-from app.core.models import EventType, LLMResponse, Plan, Result, SubTask, Task, TaskStatus
-from app.core.scheduler import Scheduler
-from app.core.state import State
-from app.llm.mock import MockProvider, research_script
-from app.memory.checkpoint import CheckpointStore
-from app.tools import default_registry
+
+from agent_workbench.agents.base import WorkerAgent
+from agent_workbench.agents.coder import Coder
+from agent_workbench.agents.researcher import Researcher
+from agent_workbench.agents.reviewer import Reviewer
+from agent_workbench.agents.supervisor import Supervisor
+from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.models import (
+    EventType,
+    LLMResponse,
+    Plan,
+    Result,
+    SubTask,
+    Task,
+    TaskStatus,
+)
+from agent_workbench.core.scheduler import Scheduler
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider, research_script
+from agent_workbench.memory.checkpoint import CheckpointStore
+from agent_workbench.tools import default_registry
 
 
 async def _stack(tmp_path: Path, provider: MockProvider, **overrides):

@@ -23,8 +23,8 @@ import httpx
 
 
 async def main(tasks: int, max_growth_kb: int, p95_ms: float) -> int:
-    from app.api.main import create_app
-    from app.config import Settings
+    from agent_workbench.api.main import create_app
+    from agent_workbench.config import Settings
 
     with TemporaryDirectory(prefix="aw_stress_") as tmp:
         settings = Settings(

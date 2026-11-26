@@ -46,27 +46,27 @@ async def main() -> None:
     # 工作目录切到临时目录：任何按相对路径落盘的副作用都留在这里。
     os.chdir(tmp)
 
-    import app.api.main as m
-    from app.agents.base import WorkerAgent
-    from app.agents.coder import Coder
-    from app.agents.researcher import Researcher
-    from app.agents.reviewer import Reviewer
-    from app.agents.supervisor import Supervisor
-    from app.config import Settings
-    from app.core.bus import MessageBus
-    from app.core.loop import Orchestrator
-    from app.core.models import EventType, Result, ReviewVerdict, Task, ToolCall
-    from app.core.scheduler import Scheduler
-    from app.core.state import State
-    from app.llm.mock import MockProvider, research_script
-    from app.core.models import LLMResponse
-    from app.llm.provider import LLMProvider, parse_json_tool_calls
-    from app.security.egress import egress_check
-    from app.core.approval import ApprovalGate
-    from app.security.sanitize import sanitize_html
-    from app.tools import default_registry
-    from app.tools.builtin.artifacts import resolve_safe
-    from app.tools.sandbox.runner import SandboxRunPythonTool
+    import agent_workbench.api.main as m
+    from agent_workbench.agents.base import WorkerAgent
+    from agent_workbench.agents.coder import Coder
+    from agent_workbench.agents.researcher import Researcher
+    from agent_workbench.agents.reviewer import Reviewer
+    from agent_workbench.agents.supervisor import Supervisor
+    from agent_workbench.config import Settings
+    from agent_workbench.core.bus import MessageBus
+    from agent_workbench.core.loop import Orchestrator
+    from agent_workbench.core.models import EventType, Result, ReviewVerdict, Task, ToolCall
+    from agent_workbench.core.scheduler import Scheduler
+    from agent_workbench.core.state import State
+    from agent_workbench.llm.mock import MockProvider, research_script
+    from agent_workbench.core.models import LLMResponse
+    from agent_workbench.llm.provider import LLMProvider, parse_json_tool_calls
+    from agent_workbench.security.egress import egress_check
+    from agent_workbench.core.approval import ApprovalGate
+    from agent_workbench.security.sanitize import sanitize_html
+    from agent_workbench.tools import default_registry
+    from agent_workbench.tools.builtin.artifacts import resolve_safe
+    from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
 
     quiet = Settings(artifacts_dir=tmp / "s", llm_api_key=None, log_level="CRITICAL")
 
@@ -195,7 +195,7 @@ async def main() -> None:
             )
         ]
     )
-    from app.tools import build_registry
+    from agent_workbench.tools import build_registry
 
     orch = Orchestrator(
         provider, build_registry(settings.model_copy(update={"sandbox_mode": "local"})),
@@ -313,7 +313,7 @@ async def main() -> None:
 
     # ---------- P8: browser tool scheme / redirect handling ----------
     try:
-        from app.tools.browser.playwright import PlaywrightBrowser, PlaywrightFetchPageTool
+        from agent_workbench.tools.browser.playwright import PlaywrightBrowser, PlaywrightFetchPageTool
 
         marker = "AW_AUDIT_MARKER_7f3a9c"
         secret = tmp / "secret_probe.txt"

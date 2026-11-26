@@ -60,7 +60,7 @@ P0 新增回归：file:// 拦截、内网地址拦截、重定向目标拦截、
 | browser.extract | low | | ✓ | | ✓ |
 | sandbox.run_python | high | | | ✓ | |
 
-（以 `app/tools/` 各 Tool 的 `allowed_roles` 为准。SEC-05/06 已收口：artifact 读写限本任务目录
+（以 `src/agent_workbench/tools/` 各 Tool 的 `allowed_roles` 为准。SEC-05/06 已收口：artifact 读写限本任务目录
 （ToolContext 注入），trace.jsonl 与 *.db 不可读/不列出；write_report 限 `{task_id}/report/` 且版本化不覆盖。）
 
 ## 6. 配置基线（建议）

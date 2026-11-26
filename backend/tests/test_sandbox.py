@@ -13,17 +13,24 @@ from pathlib import Path
 
 import docker
 import pytest
-from app.config import Settings
-from app.core.approval import ApprovalGate
-from app.core.bus import MessageBus
-from app.core.loop import Orchestrator
-from app.core.models import EventType, LLMResponse, Task, TaskStatus, ToolCall, ToolErrorCode
-from app.core.registry import ToolContext
-from app.core.state import State
-from app.llm.mock import MockProvider
-from app.tools import build_registry, default_registry
-from app.tools.sandbox.runner import SandboxRunPythonTool
 
+from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.loop import Orchestrator
+from agent_workbench.core.models import (
+    EventType,
+    LLMResponse,
+    Task,
+    TaskStatus,
+    ToolCall,
+    ToolErrorCode,
+)
+from agent_workbench.core.registry import ToolContext
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider
+from agent_workbench.tools import build_registry, default_registry
+from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
 from tests.helpers import docker_available
 
 

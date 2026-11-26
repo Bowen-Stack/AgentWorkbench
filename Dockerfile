@@ -9,8 +9,8 @@ RUN npm run build
 FROM python:3.12-slim
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
-COPY backend ./backend
+COPY src ./src
 RUN pip install --no-cache-dir .
 COPY --from=frontend /fe/dist ./frontend/dist
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-m", "uvicorn", "--factory", "agent_workbench.api.main:create_app", "--host", "0.0.0.0", "--port", "8000"]

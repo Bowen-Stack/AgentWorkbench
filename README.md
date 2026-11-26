@@ -148,8 +148,8 @@ make typecheck     # mypy --strict core/llm + 前端 tsc
 make test          # pytest + 前端 Vitest
 make coverage      # 覆盖率门禁：整体 ≥85，core/security ≥95，适配层 ≥80
 make e2e           # Playwright 冒烟：创建任务 → 事件 → 报告
-python -m app.eval                 # 离线 golden set 回归门禁
-python -m app.eval --nightly       # 真模型门禁（需 AW_LLM_API_KEY）
+python -m agent_workbench.eval                 # 离线 golden set 回归门禁
+python -m agent_workbench.eval --nightly       # 真模型门禁（需 AW_LLM_API_KEY）
 ```
 
 当前基线：后端 125+ 用例通过 / 1 跳过（Docker 用例本机无 daemon 时跳过，CI 实际执行且镜像 digest 固定）；
@@ -161,12 +161,12 @@ python -m app.eval --nightly       # 真模型门禁（需 AW_LLM_API_KEY）
 
 | 层 | 机制 | 位置 |
 |---|---|---|
-| L1 | HTML 净化 + `<untrusted_source>` 数据框架（含 agent 间传递） | `app/security/sanitize.py`、`app/agents/context.py` |
-| L2 | 浏览器只读白名单 + URL 策略（协议/DNS/逐请求含重定向） | `app/security/url_policy.py`、`app/tools/browser/` |
-| L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数 | `app/core/approval.py` |
-| L4 | 工具参数出网/外泄启发式检测 | `app/security/egress.py` |
-| L5 | 角色-工具白名单，越权调用先于执行被拒 | `app/core/registry.py` |
-| L6 | 每任务独立代码沙箱，task_id 由执行上下文注入 | `app/tools/sandbox/runner.py` |
+| L1 | HTML 净化 + `<untrusted_source>` 数据框架（含 agent 间传递） | `src/agent_workbench/security/sanitize.py`、`src/agent_workbench/agents/context.py` |
+| L2 | 浏览器只读白名单 + URL 策略（协议/DNS/逐请求含重定向） | `src/agent_workbench/security/url_policy.py`、`src/agent_workbench/tools/browser/` |
+| L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数 | `src/agent_workbench/core/approval.py` |
+| L4 | 工具参数出网/外泄启发式检测 | `src/agent_workbench/security/egress.py` |
+| L5 | 角色-工具白名单，越权调用先于执行被拒 | `src/agent_workbench/core/registry.py` |
+| L6 | 每任务独立代码沙箱，task_id 由执行上下文注入 | `src/agent_workbench/tools/sandbox/runner.py` |
 
 **诚实的边界**：单机单用户定位；API 认证为可选 API key（非回环绑定强制），无租户隔离。
 artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺口（正则净化绕过、出网误报、轨迹保留期等）

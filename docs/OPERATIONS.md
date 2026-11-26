@@ -1,6 +1,6 @@
 # 运行与配置
 
-> 逐项对照 `backend/app/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
+> 逐项对照 `src/agent_workbench/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
 > PLAN.md 附录 A 与 `ops/env/local.env.example`。
 
 ## 1. 环境要求
@@ -16,13 +16,13 @@
 pip install -e ".[dev]"
 playwright install chromium        # 可选
 cp ops/env/local.env.example ops/env/local.env   # 填 key 后走真实模型；不填走 mock
-agent-workbench serve              # 或 python -m uvicorn app.api.main:app
+agent-workbench serve              # 或 python -m uvicorn agent_workbench.api.main:create_app
 cd frontend && npm ci && npm run dev
 agent-workbench research "调研目标"  # thin client，自动探活/拉起 API
 agent-workbench list               # 任务列表（含 interrupted，可 resume）
 agent-workbench cancel <task_id>   # 取消运行中任务
 agent-workbench approve <task_id> [--reject] [--approval-id ID]  # 人工签字（FUNC-13）
-python -m app.eval                 # 离线评测；--nightly 需真实 key
+python -m agent_workbench.eval                 # 离线评测；--nightly 需真实 key
 python docs/audit/probes.py        # 体检探针复跑
 python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 ```

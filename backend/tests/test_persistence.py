@@ -15,10 +15,12 @@ from typing import Any
 import aiosqlite
 import httpx
 import pytest
-from app.api.container import AppContainer
-from app.api.main import create_app
-from app.config import Settings
-from app.core.models import (
+from sse_starlette.sse import AppStatus
+
+from agent_workbench.api.container import AppContainer
+from agent_workbench.api.main import create_app
+from agent_workbench.config import Settings
+from agent_workbench.core.models import (
     AgentEvent,
     AgentStats,
     EventType,
@@ -30,11 +32,10 @@ from app.core.models import (
     Task,
     TaskStatus,
 )
-from app.core.state import State
-from app.llm.mock import MockProvider, research_script
-from app.memory.checkpoint import CheckpointStore
-from app.memory.persistence import MIGRATIONS, EventStore, TaskRepository
-from sse_starlette.sse import AppStatus
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider, research_script
+from agent_workbench.memory.checkpoint import CheckpointStore
+from agent_workbench.memory.persistence import MIGRATIONS, EventStore, TaskRepository
 
 
 @pytest.fixture(autouse=True)
@@ -120,7 +121,7 @@ async def test_schema_migration_versioning(tmp_path: Path, monkeypatch: pytest.M
 
     # 模拟代码升级到 v2：追加一条迁移，旧库应原地升级且数据保留
     monkeypatch.setattr(
-        "app.memory.persistence.MIGRATIONS",
+        "agent_workbench.memory.persistence.MIGRATIONS",
         (*MIGRATIONS, "ALTER TABLE tasks ADD COLUMN note TEXT;"),
     )
     await repo.save(state)

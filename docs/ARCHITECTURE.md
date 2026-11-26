@@ -35,15 +35,15 @@ cli (Typer / Rich)            ──HTTP/SSE──┤
 
 | 模块 | 职责 | 关键约束 |
 |---|---|---|
-| `app/api` | HTTP/SSE 面、任务内存表、runner 生命周期 | 不含编排逻辑；上帝函数拆分属 ARCH-02（P1） |
-| `app/core` | 编排循环、状态机、总线、注册表、调度器、协议模型 | 协议层不依赖 LLM SDK |
-| `app/agents` | 四角色 + 提示词 + Supervisor 工作流 | worker 消息史局部视图 |
-| `app/llm` | Provider 抽象、mock、OpenAI 兼容适配、replay | SDK 只做序列化↔协议适配 |
-| `app/security` | 审批门、URL 策略、净化、出网启发式 | fail-closed |
-| `app/tools` | builtin / browser / sandbox 工具 | 白名单先于执行；异常转协议错误 |
-| `app/memory` | checkpoint（SQLite WAL）、上下文投影 | 编排循环独占写 |
-| `app/observability` | structlog、可选 OTel | 关闭时零开销 |
-| `app/eval` | golden set、judge、nightly 门禁 | 离线确定性 |
+| `src/agent_workbench/api` | HTTP/SSE 面、任务内存表、runner 生命周期 | 不含编排逻辑；上帝函数拆分属 ARCH-02（P1） |
+| `src/agent_workbench/core` | 编排循环、状态机、总线、注册表、调度器、协议模型 | 协议层不依赖 LLM SDK |
+| `src/agent_workbench/agents` | 四角色 + 提示词 + Supervisor 工作流 | worker 消息史局部视图 |
+| `src/agent_workbench/llm` | Provider 抽象、mock、OpenAI 兼容适配、replay | SDK 只做序列化↔协议适配 |
+| `src/agent_workbench/security` | 审批门、URL 策略、净化、出网启发式 | fail-closed |
+| `src/agent_workbench/tools` | builtin / browser / sandbox 工具 | 白名单先于执行；异常转协议错误 |
+| `src/agent_workbench/memory` | checkpoint（SQLite WAL）、上下文投影 | 编排循环独占写 |
+| `src/agent_workbench/observability` | structlog、可选 OTel | 关闭时零开销 |
+| `src/agent_workbench/eval` | golden set、judge、nightly 门禁 | 离线确定性 |
 | `frontend/src` | pages / components / hooks / stores / lib | 类型手抄漂移属 ARCH-09（P2） |
 
 ## 3. 运行时数据流（research 模式）

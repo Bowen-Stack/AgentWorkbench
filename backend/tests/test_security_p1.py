@@ -7,15 +7,16 @@ from pathlib import Path
 import docker
 import httpx
 import pytest
-from app.api.main import create_app
-from app.config import Settings
-from app.core.models import ToolCall
-from app.core.registry import ToolContext, ToolRegistry
-from app.security.redact import redact_storage_payload
-from app.tools.builtin.artifacts import ListArtifactsTool, ReadArtifactTool
-from app.tools.builtin.write_report import WriteReportTool
-from app.tools.sandbox.runner import SandboxRunPythonTool
 from pydantic import ValidationError
+
+from agent_workbench.api.main import create_app
+from agent_workbench.config import Settings
+from agent_workbench.core.models import ToolCall
+from agent_workbench.core.registry import ToolContext, ToolRegistry
+from agent_workbench.security.redact import redact_storage_payload
+from agent_workbench.tools.builtin.artifacts import ListArtifactsTool, ReadArtifactTool
+from agent_workbench.tools.builtin.write_report import WriteReportTool
+from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
 
 TASK_A = "a" * 32
 TASK_B = "b" * 32

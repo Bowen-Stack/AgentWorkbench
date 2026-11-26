@@ -5,8 +5,9 @@ from __future__ import annotations
 import socket
 
 import pytest
-from app.security import url_policy
-from app.security.url_policy import UrlBlockedError, ensure_url_allowed
+
+from agent_workbench.security import url_policy
+from agent_workbench.security.url_policy import UrlBlockedError, ensure_url_allowed
 
 
 async def test_missing_host_blocked() -> None:

@@ -1,0 +1,317 @@
+"""MessageBus（§5.2.3）：进程内广播 + 单消费者落盘.
+
+事件 append-only：seq 按 task 单调递增；落盘由唯一 writer 协程串行执行，
+订阅者（SSE / CLI）只读广播队列。轨迹文件 artifacts/{task_id}/trace.jsonl。
+FUNC-04：writer 同时把事件追加到注入的 EventSink（EventStore），trace 保持不变。
+REL-03：内存历史每任务只保留最近 history_limit 条（EventStore 是全量来源，
+SSE 回放更旧的 seq 由服务层读 EventStore）；统计走 publish 时更新的增量计数器。
+REL-06：writer 捕获落盘异常、记录并继续，健康状态经 health() 供 /readyz 暴露。
+REL-07：订阅队列有界，溢出时丢弃最旧事件（客户端可用 Last-Event-ID 回放补齐）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import heapq
+from collections import deque
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+import structlog
+
+from agent_workbench.core.models import TERMINAL_EVENT_TYPES, AgentEvent, EventType
+from agent_workbench.security.redact import redact_storage_payload
+
+logger = structlog.get_logger()
+
+# REL-03：增量计数器键（per-task 与全局同构）
+COUNTER_KEYS = (
+    "events",
+    "tool_calls",
+    "injections",
+    "egress_blocked",
+    "approvals",
+    "steps",
+    "tokens",
+)
+
+_TYPE_COUNTERS: dict[EventType, str] = {
+    EventType.TOOL_CALLED: "tool_calls",
+    EventType.INJECTION_BLOCKED: "injections",
+    EventType.EGRESS_BLOCKED: "egress_blocked",
+    EventType.APPROVAL_REQUIRED: "approvals",
+    EventType.AGENT_STEP: "steps",
+}
+
+_RECENT_LIMIT = 14
+_LATENCY_LIMIT = 12
+
+
+class EventSink(Protocol):
+    """事件持久化汇（由 api 层注入 EventStore 实现，core 不反向依赖 memory）."""
+
+    async def append(self, event: AgentEvent) -> None: ...
+
+
+def _zero_counters() -> dict[str, int]:
+    return dict.fromkeys(COUNTER_KEYS, 0)
+
+
+class MessageBus:
+    def __init__(
+        self,
+        artifacts_dir: Path,
+        event_sink: EventSink | None = None,
+        *,
+        history_limit: int = 500,
+        subscriber_queue_size: int = 256,
+        enricher: Callable[[AgentEvent], None] | None = None,
+    ) -> None:
+        self._artifacts_dir = Path(artifacts_dir)
+        self._event_sink = event_sink
+        self._history_limit = history_limit
+        self._subscriber_queue_size = subscriber_queue_size
+        # OBS-04：发布前富化事件载荷（api 层注入，把 LLM 延迟/tokens 挂到 agent.step）
+        self._enricher = enricher
+        self._seq: dict[str, int] = {}
+        self._history: dict[str, deque[AgentEvent]] = {}
+        self._terminal: set[str] = set()
+        self._subscribers: dict[str, list[asyncio.Queue[AgentEvent]]] = {}
+        self._write_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+        self._writer_task: asyncio.Task[None] | None = None
+        self._write_failures = 0
+        self._last_write_error: str | None = None
+        self._counters: dict[str, dict[str, int]] = {}
+        self._totals: dict[str, int] = _zero_counters()
+        self._per_agent: dict[str, dict[str, dict[str, int]]] = {}
+        self._latencies: deque[dict[str, Any]] = deque(maxlen=_LATENCY_LIMIT)
+        self._recent: list[tuple[datetime, int, dict[str, Any]]] = []
+        self._recent_tiebreak = 0
+
+    async def start(self) -> None:
+        if self._writer_task is None:
+            self._writer_task = asyncio.create_task(self._writer())
+
+    async def stop(self) -> None:
+        task = self._writer_task
+        if task is not None:
+            await self._write_queue.put(None)
+            if not task.cancelled():
+                try:
+                    await task
+                except Exception:  # REL-06：writer 残余异常只记录，不阻塞关停
+                    logger.exception("bus writer terminated with error")
+            self._writer_task = None
+
+    async def publish(
+        self,
+        task_id: str,
+        type: EventType,
+        agent: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> AgentEvent | None:
+        if task_id in self._terminal:
+            logger.warning("event after terminal state dropped", task_id=task_id, type=type.value)
+            return None
+        seq = self._seq.get(task_id, 0) + 1
+        self._seq[task_id] = seq
+        event = AgentEvent(task_id=task_id, type=type, agent=agent, payload=payload or {}, seq=seq)
+        if self._enricher is not None:
+            self._enricher(event)
+        if type in TERMINAL_EVENT_TYPES:
+            self._terminal.add(task_id)
+        self._history.setdefault(task_id, deque(maxlen=self._history_limit)).append(event)
+        self._count_event(task_id, event)
+        # CODE-06：逐事件日志降为 DEBUG，避免事件循环里高频 INFO 输出
+        logger.debug("event", task_id=task_id, type=type.value, seq=seq, agent=agent)
+        await self._write_queue.put(event)
+        for queue in self._subscribers.get(task_id, []):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                # REL-07：慢客户端丢弃最旧事件保最新；缺口可经 Last-Event-ID 回放补齐
+                queue.get_nowait()
+                queue.put_nowait(event)
+        return event
+
+    def subscribe(self, task_id: str) -> asyncio.Queue[AgentEvent]:
+        queue: asyncio.Queue[AgentEvent] = asyncio.Queue(maxsize=self._subscriber_queue_size)
+        self._subscribers.setdefault(task_id, []).append(queue)
+        return queue
+
+    def unsubscribe(self, task_id: str, queue: asyncio.Queue[AgentEvent]) -> None:
+        subscribers = self._subscribers.get(task_id, [])
+        if queue in subscribers:
+            subscribers.remove(queue)
+
+    def events_after(self, task_id: str, seq: int) -> list[AgentEvent]:
+        return [e for e in self._history.get(task_id, ()) if e.seq > seq]
+
+    def history(self, task_id: str) -> list[AgentEvent]:
+        return list(self._history.get(task_id, ()))
+
+    def load_history(self, task_id: str, events: list[AgentEvent]) -> None:
+        """FUNC-04：启动时从 EventStore 恢复历史；seq 续接，终态标记不恢复.
+
+        不恢复终态标记是有意为之：interrupted 任务 resume 后还要继续发布事件。
+        REL-03：计数器按全量事件重建，内存历史只保留最近 history_limit 条。
+        """
+        if task_id in self._counters:
+            self.forget(task_id)
+        for event in events:
+            self._count_event(task_id, event)
+        self._history[task_id] = deque(events[-self._history_limit :], maxlen=self._history_limit)
+        self._seq[task_id] = max((e.seq for e in events), default=0)
+        self._terminal.discard(task_id)
+
+    def reopen(self, task_id: str) -> None:
+        """resume 时清除终态标记，允许同一任务继续发布事件（FUNC-04）."""
+        self._terminal.discard(task_id)
+
+    def forget(self, task_id: str) -> None:
+        """REL-03：删除任务的全部内存状态，并从全局计数器中扣除该任务份额."""
+        counters = self._counters.pop(task_id, None)
+        if counters is not None:
+            for key, value in counters.items():
+                self._totals[key] -= value
+        self._per_agent.pop(task_id, None)
+        self._history.pop(task_id, None)
+        self._seq.pop(task_id, None)
+        self._terminal.discard(task_id)
+        self._subscribers.pop(task_id, None)
+        self._latencies = deque(
+            (item for item in self._latencies if item["task_id"] != task_id),
+            maxlen=self._latencies.maxlen,
+        )
+        self._recent = [item for item in self._recent if item[2]["task_id"] != task_id]
+        heapq.heapify(self._recent)
+
+    # ---- 增量统计（REL-03：/stats 与 /metrics 不再全量扫描历史） ----
+
+    def counters(self, task_id: str) -> dict[str, int]:
+        return dict(self._counters.get(task_id, _zero_counters()))
+
+    def totals(self) -> dict[str, int]:
+        return dict(self._totals)
+
+    def per_agent(self) -> dict[str, dict[str, int]]:
+        merged: dict[str, dict[str, int]] = {}
+        for agents in self._per_agent.values():
+            for agent, slot in agents.items():
+                target = merged.setdefault(agent, {"steps": 0, "tools": 0, "done": 0})
+                for key, value in slot.items():
+                    target[key] += value
+        return merged
+
+    def latencies(self) -> list[dict[str, Any]]:
+        return [{"name": item["name"], "ms": item["ms"]} for item in self._latencies]
+
+    def recent_events(self) -> list[dict[str, Any]]:
+        ordered = sorted(self._recent, key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in ordered]
+
+    def _count_event(self, task_id: str, event: AgentEvent) -> None:
+        counters = self._counters.setdefault(task_id, _zero_counters())
+        counters["events"] += 1
+        self._totals["events"] += 1
+        key = _TYPE_COUNTERS.get(event.type)
+        if key is not None:
+            counters[key] += 1
+            self._totals[key] += 1
+        if event.type is EventType.AGENT_STEP:
+            tokens = event.payload.get("tokens")
+            if isinstance(tokens, int):
+                counters["tokens"] += tokens
+                self._totals["tokens"] += tokens
+        if event.agent:
+            slot = self._per_agent.setdefault(task_id, {}).setdefault(
+                event.agent, {"steps": 0, "tools": 0, "done": 0}
+            )
+            if event.type is EventType.AGENT_STEP:
+                slot["steps"] += 1
+            elif event.type is EventType.TOOL_CALLED:
+                slot["tools"] += 1
+            elif event.type is EventType.AGENT_COMPLETED:
+                slot["done"] += 1
+        if event.type is EventType.TOOL_RESULT and event.payload.get("duration_ms") is not None:
+            self._latencies.append(
+                {
+                    "task_id": task_id,
+                    "name": event.payload.get("name"),
+                    "ms": event.payload["duration_ms"],
+                }
+            )
+        self._recent_tiebreak += 1
+        heapq.heappush(
+            self._recent,
+            (
+                event.ts,
+                self._recent_tiebreak,
+                {
+                    "task_id": task_id,
+                    "type": event.type.value,
+                    "agent": event.agent,
+                    "seq": event.seq,
+                    "ts": event.ts.isoformat(),
+                },
+            ),
+        )
+        if len(self._recent) > _RECENT_LIMIT:
+            heapq.heappop(self._recent)
+
+    # ---- 落盘 writer（REL-06：异常不致死） ----
+
+    @property
+    def writer_alive(self) -> bool:
+        return self._writer_task is not None and not self._writer_task.done()
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "alive": self.writer_alive,
+            "failures": self._write_failures,
+            "last_error": self._last_write_error,
+        }
+
+    async def flush(self) -> None:
+        """REL-03：等待排队事件全部落盘；删除任务前调用，避免迟到写入复活行."""
+        await self._write_queue.join()
+
+    async def _writer(self) -> None:
+        while True:
+            event = await self._write_queue.get()
+            try:
+                if event is None:
+                    return
+                # SEC-13：落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
+                stored = event.model_copy(update={"payload": redact_storage_payload(event.payload)})
+                # trace 与 EventStore 各自兜底：一路失败不拖累另一路，writer 永不静默退出
+                try:
+                    await asyncio.to_thread(self._append_trace, stored)
+                except Exception as exc:  # noqa: BLE001 -- REL-06：落盘失败必须记录并继续
+                    self._record_write_failure(event, exc)
+                if self._event_sink is not None:
+                    try:
+                        await self._event_sink.append(stored)
+                    except Exception as exc:  # noqa: BLE001 -- REL-06：落库失败必须记录并继续
+                        self._record_write_failure(event, exc)
+            finally:
+                self._write_queue.task_done()
+
+    def _record_write_failure(self, event: AgentEvent, exc: Exception) -> None:
+        self._write_failures += 1
+        self._last_write_error = f"{type(exc).__name__}: {exc}"
+        logger.exception(
+            "event persistence failed; writer continues",
+            task_id=event.task_id,
+            seq=event.seq,
+            error=self._last_write_error,
+        )
+
+    def _append_trace(self, event: AgentEvent) -> None:
+        task_dir = self._artifacts_dir / event.task_id
+        task_dir.mkdir(parents=True, exist_ok=True)
+        # CODE-06：model_dump_json 已是 UTF-8 JSON，省去 loads/dumps 往返
+        with (task_dir / "trace.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(event.model_dump_json() + "\n")

@@ -8,8 +8,9 @@ import httpx
 import openai
 import pytest
 import respx
-from app.core.models import Message, ToolCall
-from app.llm.openai_compat import OpenAICompatibleProvider
+
+from agent_workbench.core.models import Message, ToolCall
+from agent_workbench.llm.openai_compat import OpenAICompatibleProvider
 
 BASE = "https://llm.example.test/v1"
 

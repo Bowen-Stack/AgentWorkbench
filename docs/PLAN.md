@@ -9,9 +9,9 @@
 
 端到端多 Agent 研究工作台：自研编排循环，多 Agent 协作完成调研、浏览器操作、代码执行与报告生成。
 
-- §1.1 单进程模型：唯一常驻业务进程是 FastAPI（`app/api/main.py`），编排核心只活在这里。
+- §1.1 单进程模型：唯一常驻业务进程是 FastAPI（`src/agent_workbench/api/main.py`），编排核心只活在这里。
 - §1.2 离线优先：未配置 LLM 时全链路走 MockProvider，可确定性跑通与回放。
-- §1.3 thin client：CLI（`app/cli/app.py`，Typer + Rich）只通过 HTTP/SSE 调本地 API，不持有编排逻辑；
+- §1.3 thin client：CLI（`src/agent_workbench/cli/app.py`，Typer + Rich）只通过 HTTP/SSE 调本地 API，不持有编排逻辑；
   检测不到本地 API 时自动拉起 uvicorn 子进程。支持 `--env-file` 指定配置文件。
 
 ## 4. 技术栈与依赖
@@ -37,68 +37,68 @@ recharts 3 + framer-motion 11 + three/@react-three/fiber（hero 视觉）。
 
 ## 5. 编排核心
 
-- §5.2 编排循环（`app/core/loop.py`）：`AgentRunner` 是多 Agent 共享步进引擎：
+- §5.2 编排循环（`src/agent_workbench/core/loop.py`）：`AgentRunner` 是多 Agent 共享步进引擎：
   LLM → 工具调用（白名单 + 高风险审批）→ 写回。终止条件：最终回答 / 预算耗尽 / 最大步数 /
   审批超时 / 取消。**任何未预期异常都必须落到终态**（P0 REL-01 兜底）。
-- §5.2.2 状态机（`app/core/state.py`）：`AgentPhase` 迁移全部显式校验，非法迁移抛
+- §5.2.2 状态机（`src/agent_workbench/core/state.py`）：`AgentPhase` 迁移全部显式校验，非法迁移抛
   `IllegalTransitionError`；审批等待是独立相位 `waiting_approval`。
-- §5.2.3 消息总线（`app/core/bus.py`）：进程内广播 + 单消费者落盘；seq 按 task 单调递增；
+- §5.2.3 消息总线（`src/agent_workbench/core/bus.py`）：进程内广播 + 单消费者落盘；seq 按 task 单调递增；
   轨迹 `artifacts/{task_id}/trace.jsonl`。**终态事件是最后一个事件**：终态后的 publish 被丢弃（P0 REL-02）。
-- §5.2.4 工具注册表（`app/core/registry.py`）：角色-工具白名单先于执行；统一治理
+- §5.2.4 工具注册表（`src/agent_workbench/core/registry.py`）：角色-工具白名单先于执行；统一治理
   （超时 / 取消 / 风险等级 / 异常转协议错误）。绑定表见 SECURITY.md。
-- §5.2.5 调度器（`app/core/scheduler.py`）：监督式派发，Semaphore 钳制并发；
+- §5.2.5 调度器（`src/agent_workbench/core/scheduler.py`）：监督式派发，Semaphore 钳制并发；
   `asyncio.TaskGroup` 保证任一子任务失败即取消兄弟（P0 REL-02）。
-- §5.2.6 LLM 双通道（`app/llm/openai_compat.py`）：native tool_calls / json 文本解析，
+- §5.2.6 LLM 双通道（`src/agent_workbench/llm/openai_compat.py`）：native tool_calls / json 文本解析，
   由 `AW_TOOL_PROTOCOL` 切换。json 通道的结构校验加固属 FUNC-07（P1）。
-- §5.3 MockProvider（`app/llm/mock.py`）：脚本化响应序列；`by_role` 按 system prompt 首行
+- §5.3 MockProvider（`src/agent_workbench/llm/mock.py`）：脚本化响应序列；`by_role` 按 system prompt 首行
   `[role:x]` 路由；记录每次请求供 record/replay 与测试断言。
-- §5.4 Supervisor 工作流（`app/agents/supervisor.py`）：规划 → 派发 → 汇总 → 评审循环 → 定稿。
+- §5.4 Supervisor 工作流（`src/agent_workbench/agents/supervisor.py`）：规划 → 派发 → 汇总 → 评审循环 → 定稿。
   计划契约：1–12 个子任务、id 唯一、assignee 必须是已注册 worker（researcher/coder）；
   校验失败把错误回喂模型重试最多 2 次（P0 FUNC-03）。评审与报告是工作流相位，不是子任务。
-- §5.5 State（`app/core/state.py`）：共享执行上下文只含协议数据，运行时句柄不进 State；
+- §5.5 State（`src/agent_workbench/core/state.py`）：共享执行上下文只含协议数据，运行时句柄不进 State；
   checkpoint 见 §10。
 
 ## 7. 接口与协议
 
-- §7 HTTP + SSE 面（`app/api/main.py`）：完整目录见 API.md。
-- §7.3 协议模型（`app/core/models.py`）：Message / ToolCall / AgentEvent / Task / SubTask /
+- §7 HTTP + SSE 面（`src/agent_workbench/api/main.py`）：完整目录见 API.md。
+- §7.3 协议模型（`src/agent_workbench/core/models.py`）：Message / ToolCall / AgentEvent / Task / SubTask /
   Plan / Result / Citation / ReviewVerdict / ApprovalRequest，一次定形；协议层不依赖 LLM SDK 类型。
 
 ## 8. Agent 角色
 
-- §8.1 ContextProjector（`app/memory/context.py`）：State 持全量，角色视图在入口裁剪；
+- §8.1 ContextProjector（`src/agent_workbench/memory/context.py`）：State 持全量，角色视图在入口裁剪；
   worker 消息史是局部视图，不写回 State.messages。
-- §8.3 WorkerAgent（`app/agents/base.py`）：子任务级工具循环 → Result；引用从
+- §8.3 WorkerAgent（`src/agent_workbench/agents/base.py`）：子任务级工具循环 → Result；引用从
   `browser.fetch_page` 的工具结果采集。四个角色：supervisor / researcher / coder / reviewer。
 
 ## 9. 安全
 
 - §9 六层防线 L1–L6 与威胁模型：见 SECURITY.md。
-- §9.2 关键实现：L2 只读浏览器 + 统一 URL 策略（`app/security/url_policy.py`，P0 SEC-01/02：
+- §9.2 关键实现：L2 只读浏览器 + 统一 URL 策略（`src/agent_workbench/security/url_policy.py`，P0 SEC-01/02：
   http/https only、DNS 后拒内网/保留地址、CDP Fetch 逐请求拦截含重定向链）；
-  L3 fail-closed 审批（`app/security/policy.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
-  L6 每任务沙箱（`app/tools/sandbox/runner.py`，task_id 32 位十六进制校验，P0 SEC-03）。
+  L3 fail-closed 审批（`src/agent_workbench/security/policy.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
+  L6 每任务沙箱（`src/agent_workbench/tools/sandbox/runner.py`，task_id 32 位十六进制校验，P0 SEC-03）。
 - §9.3 安全回归：INJ-01~05 离线用例（`backend/tests/test_security.py` 等）；INJ-06 属 SEC-10（P1）。
 
 ## 10. 产物与持久化
 
 - artifacts/ 为运行时产物根：`{task_id}/trace.jsonl`、`{task_id}/sandbox/`、报告与 checkpoint 数据库。
-- checkpoint（`app/memory/checkpoint.py`）：SQLite WAL + busy_timeout，编排循环独占写。
+- checkpoint（`src/agent_workbench/memory/checkpoint.py`）：SQLite WAL + busy_timeout，编排循环独占写。
   **现状：只写不读**；启动加载、`interrupted` 状态与 `resume` 接口属 FUNC-04（P1）。
 - 产物治理（保留策略、gc 命令）属 HYG-05（P2）。
 
 ## 11. 可观测性
 
-- structlog 结构化日志（`app/observability/logging.py`）：事件落盘即日志，绑定 task_id / type / seq。
-- 可选 OTel 追踪（`app/observability/tracing.py`）：`AW_OTEL_ENABLED=false` 时零开销 no-op；
+- structlog 结构化日志（`src/agent_workbench/observability/logging.py`）：事件落盘即日志，绑定 task_id / type / seq。
+- 可选 OTel 追踪（`src/agent_workbench/observability/tracing.py`）：`AW_OTEL_ENABLED=false` 时零开销 no-op；
   **现状仅控制台导出**；OTLP 导出器与 /metrics 属 OBS-01（P1）。
 - 日志关联 ID（request id / trace id 绑定）属 OBS-02（P1）。
 
 ## 12. 评测与回放
 
-- §12.1 record/replay（`app/llm/replay.py`）：录制 provider 请求/响应，回放时归一化 task_id。
-- §12.2 效果评测（`app/eval/`）：golden set（MVF 裁剪为 3 任务）+ judge + 引用回访 + 成本 + 诚实口径；
-  `python -m app.eval [--nightly]`；离线版 fixture 网页伺服保证可复现。
+- §12.1 record/replay（`src/agent_workbench/llm/replay.py`）：录制 provider 请求/响应，回放时归一化 task_id。
+- §12.2 效果评测（`src/agent_workbench/eval/`）：golden set（MVF 裁剪为 3 任务）+ judge + 引用回访 + 成本 + 诚实口径；
+  `python -m agent_workbench.eval [--nightly]`；离线版 fixture 网页伺服保证可复现。
 
 ## 15. 已知限制与降级
 

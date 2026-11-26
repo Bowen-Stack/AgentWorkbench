@@ -11,7 +11,7 @@ install:
 	cd frontend && npm ci
 
 dev:
-	$(PY) -m uvicorn app.api.main:app --reload &
+	$(PY) -m uvicorn --factory agent_workbench.api.main:create_app --reload &
 	cd frontend && npm run dev
 
 test:
@@ -19,16 +19,16 @@ test:
 	cd frontend && npm test
 
 lint:
-	$(PY) -m ruff check backend
-	$(PY) -m ruff format --check backend
+	$(PY) -m ruff check src backend/tests
+	$(PY) -m ruff format --check src backend/tests
 	cd frontend && npm run lint && npm run format:check
 
 format:
-	$(PY) -m ruff format backend
+	$(PY) -m ruff format src backend/tests
 	cd frontend && npm run format
 
 typecheck:
-	$(PY) -m mypy --strict backend/app/core backend/app/llm
+	$(PY) -m mypy --strict src/agent_workbench/core src/agent_workbench/llm
 	cd frontend && npm run typecheck
 
 coverage:
@@ -48,7 +48,7 @@ image:
 	docker build -t agent-workbench .
 
 eval:
-	$(PY) -m app.eval
+	$(PY) -m agent_workbench.eval
 
 probes:
 	$(PY) docs/audit/probes.py

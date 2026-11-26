@@ -10,9 +10,9 @@ import asyncio
 import json
 from pathlib import Path
 
-from app.config import Settings
-from app.core.bus import MessageBus
-from app.core.models import (
+from agent_workbench.config import Settings
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.models import (
     AgentStats,
     Citation,
     EventType,
@@ -23,10 +23,9 @@ from app.core.models import (
     Task,
     TaskStatus,
 )
-from app.core.run_context import RunContext
-from app.core.state import State
-from app.llm.mock import MockProvider, research_script
-
+from agent_workbench.core.run_context import RunContext
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider, research_script
 from tests.test_workflow import _stack
 
 TREND_URL = "https://example.com/llm-trends"

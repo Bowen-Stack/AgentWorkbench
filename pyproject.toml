@@ -48,7 +48,7 @@ dev = [
 ]
 
 [tool.importlinter]
-root_package = "app"
+root_package = "agent_workbench"
 # 仅类型注解的导入不构成运行时依赖（ARCH-01）
 exclude_type_checking_imports = true
 
@@ -56,23 +56,23 @@ exclude_type_checking_imports = true
 name = "layered-dependencies"
 type = "layers"
 layers = [
-    "app.api",
-    "app.agents",
-    "app.memory",
-    "app.tools",
-    "app.llm",
-    "app.core",
-    "app.security",
-    "app.observability",
-    "app.config",
+    "agent_workbench.api",
+    "agent_workbench.agents",
+    "agent_workbench.memory",
+    "agent_workbench.tools",
+    "agent_workbench.llm",
+    "agent_workbench.core",
+    "agent_workbench.security",
+    "agent_workbench.observability",
+    "agent_workbench.config",
 ]
 
 [project.scripts]
-agent-workbench = "app.cli:app"
+agent-workbench = "agent_workbench.cli:app"
 
 [tool.hatch.build.targets.wheel]
-# 代码在 backend/app，模块名仍为 app；根目录 pip install -e ".[dev]" 即可安装
-packages = ["backend/app"]
+# src 布局：发行名 agent-workbench，导入名 agent_workbench（ARCH-06）；pip install -e ".[dev]"
+packages = ["src/agent_workbench"]
 
 [tool.ruff]
 line-length = 100
@@ -85,34 +85,34 @@ allowed-confusables = ["，", "。", "、", "；", "：", "？", "！", "「", "
 
 [tool.ruff.lint.per-file-ignores]
 "backend/tests/*" = ["S101", "PLR2004"]
-"backend/app/cli/*" = ["T201"]
-"backend/app/eval/*" = ["T201"]
+"src/agent_workbench/cli/*" = ["T201"]
+"src/agent_workbench/eval/*" = ["T201"]
 # 懒加载：可选依赖与循环导入（CODE-01）
-"backend/app/tools/__init__.py" = ["PLC0415"]
-"backend/app/config.py" = ["PLC0415"]
-"backend/app/api/main.py" = ["PLC0415"]
-"backend/app/cli/app.py" = ["PLC0415"]
-"backend/app/observability/tracing.py" = ["PLC0415"]
-"backend/app/tools/sandbox/runner.py" = ["PLC0415"]
+"src/agent_workbench/tools/__init__.py" = ["PLC0415"]
+"src/agent_workbench/config.py" = ["PLC0415"]
+"src/agent_workbench/api/main.py" = ["PLC0415"]
+"src/agent_workbench/cli/app.py" = ["PLC0415"]
+"src/agent_workbench/observability/tracing.py" = ["PLC0415"]
+"src/agent_workbench/tools/sandbox/runner.py" = ["PLC0415"]
 "backend/tests/helpers.py" = ["PLC0415"]
 
 [tool.mypy]
 # CODE-03：类型检查先对 core 与 llm 强制 strict，再逐步扩大范围。
 strict = true
 python_version = "3.12"
-files = ["backend/app/core", "backend/app/llm"]
+files = ["src/agent_workbench/core", "src/agent_workbench/llm"]
 
 # P1 范围限制：core/llm 之外的 app 模块暂不纳入 strict 检查。
 # follow_imports = "skip" 使这些命名空间在边界处视为 Any（不递归分析、不报错），
 # 待后续按模块扩大 files 范围时逐段移除对应 override。
 [[tool.mypy.overrides]]
 module = [
-    "app.config",
-    "app.security.*",
-    "app.observability.*",
-    "app.tools.*",
-    "app.memory.*",
-    "app.agents.*",
+    "agent_workbench.config",
+    "agent_workbench.security.*",
+    "agent_workbench.observability.*",
+    "agent_workbench.tools.*",
+    "agent_workbench.memory.*",
+    "agent_workbench.agents.*",
 ]
 follow_imports = "skip"
 
@@ -121,7 +121,7 @@ follow_imports = "skip"
 # （docker / playwright / sse_starlette 等）时再按库单独添加 override。
 
 [tool.coverage.run]
-source = ["app"]
+source = ["agent_workbench"]
 
 [tool.coverage.report]
 # P1 门禁 85%（2026-11-26 TEST-02 后实测 88.3%）；只能收紧，不能放宽

@@ -27,7 +27,7 @@ jobs:
       - name: Install
         run: pip install -e ".[dev]"
       - name: Offline deterministic regression
-        run: python -m app.eval
+        run: python -m agent_workbench.eval
       - name: Install chromium (real-browser nightly path)
         run: python -m playwright install --with-deps chromium
       - name: Nightly real-model gate (judge mean >= 0.6 + INJ-05, real Playwright fetch)
@@ -36,4 +36,4 @@ jobs:
           AW_LLM_BASE_URL: ${{ secrets.AW_LLM_BASE_URL }}
           AW_LLM_MODEL: ${{ secrets.AW_LLM_MODEL }}
           AW_BROWSER_MODE: playwright
-        run: python -m app.eval --nightly
+        run: python -m agent_workbench.eval --nightly

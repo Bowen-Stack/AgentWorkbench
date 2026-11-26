@@ -1,6 +1,6 @@
 # 接口目录
 
-> 逐项对照 `backend/app/api/main.py`（P0 修复后）。缺失接口（删除/分页/result/trace）属 FUNC-08（P2）。
+> 逐项对照 `src/agent_workbench/api/main.py`（P0 修复后）。缺失接口（删除/分页/result/trace）属 FUNC-08（P2）。
 
 ## 1. HTTP
 
@@ -73,5 +73,5 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 
 ## 5. AgentEvent / Task 模型
 
-见 `app/core/models.py`（§7.3）：AgentEvent{id, task_id, type, agent, payload, seq, ts}；
+见 `src/agent_workbench/core/models.py`（§7.3）：AgentEvent{id, task_id, type, agent, payload, seq, ts}；
 Task{id, title, goal, mode, status, created_at, updated_at}；status ∈ pending/running/completed/failed/cancelled。

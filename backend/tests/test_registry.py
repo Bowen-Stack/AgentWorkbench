@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 
-from app.core.models import ToolCall
-from app.core.registry import ToolRegistry
-from app.core.tool import Tool
 from pydantic import BaseModel
+
+from agent_workbench.core.models import ToolCall
+from agent_workbench.core.registry import ToolRegistry
+from agent_workbench.core.tool import Tool
 
 
 class EchoArgs(BaseModel):

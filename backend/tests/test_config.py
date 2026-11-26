@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from app.config import Settings
 from pydantic import ValidationError
+
+from agent_workbench.config import Settings
 
 
 @pytest.mark.parametrize(

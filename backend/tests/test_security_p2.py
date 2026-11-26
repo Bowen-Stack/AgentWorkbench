@@ -10,15 +10,20 @@ from pathlib import Path
 
 import httpx
 import pytest
-from app.api.main import create_app
-from app.config import Settings
-from app.core import approval
-from app.core.models import EventType
-from app.security.http import REPORT_CSP, ReportCSPMiddleware
-from app.security.redact import redact_event_payload, redact_payload
-from app.security.retention import DEFAULT_RETENTION_DAYS, purge_expired_traces, retention_days
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from agent_workbench.api.main import create_app
+from agent_workbench.config import Settings
+from agent_workbench.core import approval
+from agent_workbench.core.models import EventType
+from agent_workbench.security.http import REPORT_CSP, ReportCSPMiddleware
+from agent_workbench.security.redact import redact_event_payload, redact_payload
+from agent_workbench.security.retention import (
+    DEFAULT_RETENTION_DAYS,
+    purge_expired_traces,
+    retention_days,
+)
 
 DIGEST = hashlib.sha256(b"p2").hexdigest()
 

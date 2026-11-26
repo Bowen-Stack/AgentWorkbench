@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.config import Settings
-from app.core.approval import ApprovalGate
-from app.core.bus import MessageBus
-from app.core.loop import Orchestrator
-from app.core.models import EventType, LLMResponse, Task, TaskStatus, ToolCall
-from app.core.state import State
-from app.llm.mock import MockProvider
-from app.tools import default_registry
+from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.loop import Orchestrator
+from agent_workbench.core.models import EventType, LLMResponse, Task, TaskStatus, ToolCall
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider
+from agent_workbench.tools import default_registry
 
 
 def _settings(tmp_path: Path, **overrides) -> Settings:
