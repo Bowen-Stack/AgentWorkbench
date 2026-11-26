@@ -35,7 +35,7 @@ from app.tools import build_registry
 
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    goal: str = Field(min_length=1)
+    goal: str = Field(min_length=1, max_length=32_768)
     mode: Literal["run", "research"] = "run"
 
 
