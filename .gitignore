@@ -39,3 +39,4 @@ logs/
 .vscode/
 .DS_Store
 coverage.json
+.coverage
