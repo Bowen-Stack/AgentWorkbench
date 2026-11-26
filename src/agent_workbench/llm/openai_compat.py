@@ -84,10 +84,18 @@ class OpenAICompatibleProvider(LLMProvider):
     ) -> LLMResponse:
         sdk_messages = _to_sdk_messages(messages)
         kwargs: dict[str, Any] = {"model": self._model, "messages": sdk_messages}
-        if tools and self._protocol == "native":
-            kwargs["tools"] = tools
-        elif tools and self._protocol == "json":
-            schema_text = json.dumps(tools, ensure_ascii=False)
+        # 端点要求工具名匹配 ^[a-zA-Z0-9_-]+$：内部点号名 ↔ 线上 underscores 名双向映射
+        wire_to_internal: dict[str, str] = {}
+        wired_tools: list[dict[str, Any]] = []
+        for tool in tools or []:
+            function = tool["function"]
+            wire = function["name"].replace(".", "_")
+            wire_to_internal[wire] = function["name"]
+            wired_tools.append({**tool, "function": {**function, "name": wire}})
+        if wired_tools and self._protocol == "native":
+            kwargs["tools"] = wired_tools
+        elif wired_tools and self._protocol == "json":
+            schema_text = json.dumps(wired_tools, ensure_ascii=False)
             sdk_messages.insert(
                 0, {"role": "system", "content": _JSON_CHANNEL_PROMPT + schema_text}
             )
@@ -106,7 +114,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     tool_calls.append(
                         ToolCall(
                             id=call.id,
-                            name=call.function.name,
+                            name=wire_to_internal.get(call.function.name, call.function.name),
                             arguments={},
                             error=f"invalid arguments: {exc}",
                             error_code=ToolErrorCode.INVALID_ARGUMENTS,
@@ -114,13 +122,18 @@ class OpenAICompatibleProvider(LLMProvider):
                     )
                     continue
                 tool_calls.append(
-                    ToolCall(id=call.id, name=call.function.name, arguments=arguments)
+                    ToolCall(
+                        id=call.id,
+                        name=wire_to_internal.get(call.function.name, call.function.name),
+                        arguments=arguments,
+                    )
                 )
         elif self._protocol == "json" and choice.content:
-            known = frozenset(t["function"]["name"] for t in tools or [])
             try:
-                tool_calls = parse_json_tool_calls(choice.content, known)
+                tool_calls = parse_json_tool_calls(choice.content, frozenset(wire_to_internal))
             except (json.JSONDecodeError, KeyError, TypeError):
                 tool_calls = []
+            for call in tool_calls:
+                call.name = wire_to_internal.get(call.name, call.name)
 
         return LLMResponse(content=choice.content, tool_calls=tool_calls, tokens=tokens)

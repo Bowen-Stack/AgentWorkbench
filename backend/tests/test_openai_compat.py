@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 import openai
@@ -31,7 +32,7 @@ def _completion(content=None, tool_calls=None, usage=True):
     return body
 
 
-def _tool_call(name="browser.fetch_page", arguments='{"url": "https://x.example"}'):
+def _tool_call(name="browser_fetch_page", arguments='{"url": "https://x.example"}'):
     return {"id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}
 
 
@@ -60,7 +61,7 @@ async def test_native_tool_calls_and_request_wiring() -> None:
 
     body = json.loads(route.calls.last.request.content)
     assert body["model"] == "m"
-    assert body["tools"][0]["function"]["name"] == "browser.fetch_page"
+    assert body["tools"][0]["function"]["name"] == "browser_fetch_page"
     assert body["messages"][2]["tool_calls"][0]["function"]["arguments"] == "{}"
     assert body["messages"][3]["tool_call_id"] == "c0"
     assert route.calls.last.request.headers["authorization"] == "Bearer k"
@@ -82,7 +83,7 @@ async def test_json_channel_injects_schema_and_parses_call() -> None:
     route = respx.post(f"{BASE}/chat/completions").mock(
         return_value=httpx.Response(
             200,
-            json=_completion(content='{"name": "browser.fetch_page", "arguments": {"url": "u"}}'),
+            json=_completion(content='{"name": "browser_fetch_page", "arguments": {"url": "u"}}'),
         )
     )
     provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE, protocol="json")
@@ -94,7 +95,7 @@ async def test_json_channel_injects_schema_and_parses_call() -> None:
     body = json.loads(route.calls.last.request.content)
     assert "tools" not in body
     assert body["messages"][0]["role"] == "system"
-    assert "browser.fetch_page" in body["messages"][0]["content"]
+    assert "browser_fetch_page" in body["messages"][0]["content"]
 
 
 @respx.mock
@@ -126,3 +127,27 @@ async def test_auth_error_propagates() -> None:
     provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
     with pytest.raises(openai.AuthenticationError):
         await provider.generate([Message(role="user", content="g")])
+
+
+@respx.mock
+async def test_wire_tool_names_match_endpoint_pattern() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json=_completion(
+                tool_calls=[_tool_call(name="sandbox_run_python", arguments='{"code": "print(1)"}')]
+            ),
+        )
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate(
+        [],
+        tools=[
+            {"type": "function", "function": {"name": "sandbox.run_python"}},
+            {"type": "function", "function": {"name": "builtin.read_artifact"}},
+        ],
+    )
+    body = json.loads(route.calls.last.request.content)
+    for tool in body["tools"]:
+        assert re.fullmatch(r"[a-zA-Z0-9_-]+", tool["function"]["name"])
+    assert response.tool_calls[0].name == "sandbox.run_python"
