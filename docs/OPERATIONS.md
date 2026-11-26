@@ -7,7 +7,8 @@
 
 - Python ≥3.12（本机验证 3.14；CI 3.12）；Node ≥22.12（Vite 8 要求；本机验证 24）。
 - 可选：Docker daemon（禁网沙箱）、Playwright Chromium（`playwright install chromium`，真实浏览器模式）。
-- 缺少可选项时自动降级：无 daemon → docker 用例 skip（CI 有 daemon 且预拉镜像）；无 chromium → 浏览器用例 skip。
+- 缺少可选项时自动降级：无 daemon → docker 用例 skip（CI 有 daemon、预拉镜像且固定 digest）；
+  本机无 chromium → 浏览器用例 skip（CI 安装 chromium，安全用例实际执行）。
 
 ## 2. 本地跑通
 
@@ -18,8 +19,12 @@ cp ops/env/local.env.example ops/env/local.env   # 填 key 后走真实模型；
 agent-workbench serve              # 或 python -m uvicorn app.api.main:app
 cd frontend && npm ci && npm run dev
 agent-workbench research "调研目标"  # thin client，自动探活/拉起 API
+agent-workbench list               # 任务列表（含 interrupted，可 resume）
+agent-workbench cancel <task_id>   # 取消运行中任务
+agent-workbench approve <task_id> [--reject] [--approval-id ID]  # 人工签字（FUNC-13）
 python -m app.eval                 # 离线评测；--nightly 需真实 key
 python docs/audit/probes.py        # 体检探针复跑
+python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 ```
 
 启动日志会声明运行模式：`llm mode: real model`（带模型名与 base_url，**绝不打印 key**）
