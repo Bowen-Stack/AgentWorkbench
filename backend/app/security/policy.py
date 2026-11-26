@@ -42,10 +42,19 @@ class ApprovalGate:
         self._bus = bus
         self._timeout_s = timeout_s
         self._pending: dict[str, tuple[ApprovalRequest, asyncio.Future[bool]]] = {}
+        self._pending_events: dict[str, asyncio.Event] = {}
 
     def pending_request(self, task_id: str) -> ApprovalRequest | None:
         entry = self._pending.get(task_id)
         return entry[0] if entry else None
+
+    async def wait_pending(self, task_id: str, timeout: float = 5.0) -> ApprovalRequest:
+        event = self._pending_events.setdefault(task_id, asyncio.Event())
+        await asyncio.wait_for(event.wait(), timeout)
+        request = self.pending_request(task_id)
+        if request is None:
+            raise RuntimeError(f"no pending approval for {task_id}")
+        return request
 
     async def request(self, state: State, call: ToolCall, agent: str) -> ApprovalStatus:
         task_id = state.task.id
@@ -54,6 +63,7 @@ class ApprovalGate:
         request = ApprovalRequest(task_id=task_id, tool_call=call)
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._pending[task_id] = (request, future)
+        self._pending_events.setdefault(task_id, asyncio.Event()).set()
 
         if state.phase is AgentPhase.RUNNING:
             await self._transition(state, AgentPhase.WAITING_APPROVAL)
@@ -97,6 +107,7 @@ class ApprovalGate:
             entry = self._pending.get(task_id)
             if entry is not None and entry[0].id == request.id:
                 del self._pending[task_id]
+                self._pending_events.get(task_id, asyncio.Event()).clear()
 
         call.approval = status
         if (
@@ -120,6 +131,7 @@ class ApprovalGate:
         entry = self._pending.pop(task_id, None)
         if entry is not None and not entry[1].done():
             entry[1].set_result(False)
+        self._pending_events.get(task_id, asyncio.Event()).clear()
 
     async def _transition(self, state: State, target: AgentPhase) -> None:
         machine = StateMachine(state.phase)

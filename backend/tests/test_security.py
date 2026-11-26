@@ -148,9 +148,7 @@ async def test_approval_gate_approve_and_reject(tmp_path: Path) -> None:
             state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
             call = ToolCall(name="builtin.write_report", risk_level="high")
             request_task = asyncio.create_task(gate.request(state, call, "supervisor"))
-            while gate.pending_request(state.task.id) is None:
-                await asyncio.sleep(0.01)
-            request = gate.pending_request(state.task.id)
+            request = await gate.wait_pending(state.task.id)
             assert gate.decide(state.task.id, request.id, approved)
             status = await request_task
             assert status == expected
@@ -187,9 +185,7 @@ async def test_approval_payload_carries_arguments_and_risk(tmp_path: Path) -> No
         )
         state = State(task=Task(title="t", goal="g"))
         runner = asyncio.create_task(orchestrator.run(state))
-        while gate.pending_request(state.task.id) is None:
-            await asyncio.sleep(0.01)
-        request = gate.pending_request(state.task.id)
+        request = await gate.wait_pending(state.task.id)
         assert gate.decide(state.task.id, request.id, True)
         await runner
 
@@ -217,9 +213,8 @@ async def test_approval_arguments_redact_secrets(tmp_path: Path) -> None:
             arguments={"api_key": "sk-live-very-secret", "path": "t/report.md"},
         )
         request_task = asyncio.create_task(gate.request(state, call, "supervisor"))
-        while gate.pending_request(state.task.id) is None:
-            await asyncio.sleep(0.01)
-        gate.decide(state.task.id, gate.pending_request(state.task.id).id, False)
+        request = await gate.wait_pending(state.task.id)
+        gate.decide(state.task.id, request.id, False)
         await request_task
         required = next(
             e for e in bus.history(state.task.id) if e.type is EventType.APPROVAL_REQUIRED
@@ -240,14 +235,12 @@ async def test_approval_gate_single_pending_supersedes(tmp_path: Path) -> None:
         first = asyncio.create_task(
             gate.request(state, ToolCall(name="builtin.write_report"), "supervisor")
         )
-        while gate.pending_request(state.task.id) is None:
-            await asyncio.sleep(0.01)
+        await gate.wait_pending(state.task.id)
         second_call = ToolCall(name="builtin.write_report")
         second = asyncio.create_task(gate.request(state, second_call, "supervisor"))
         assert await first == "rejected"
-        while gate.pending_request(state.task.id) is None:
-            await asyncio.sleep(0.01)
-        gate.decide(state.task.id, gate.pending_request(state.task.id).id, True)
+        request = await gate.wait_pending(state.task.id)
+        gate.decide(state.task.id, request.id, True)
         assert await second == "approved"
     finally:
         await bus.stop()

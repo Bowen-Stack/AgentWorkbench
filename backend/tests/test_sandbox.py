@@ -113,9 +113,7 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
         )
         state = State(task=Task(title="t", goal="g"))
         runner = asyncio.create_task(orchestrator.run(state))
-        while gate.pending_request(state.task.id) is None:
-            await asyncio.sleep(0.01)
-        request = gate.pending_request(state.task.id)
+        request = await gate.wait_pending(state.task.id)
         assert gate.decide(state.task.id, request.id, True)
         await runner
 
@@ -132,6 +130,13 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not docker_available(), reason="Docker daemon unavailable")
 async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
+    import docker
+
+    client = docker.from_env()
+    try:
+        client.images.get("python:3.12-slim")
+    except docker.errors.ImageNotFound:
+        client.images.pull("python:3.12-slim")
     tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=90)
     code = (
         "import socket\n"
