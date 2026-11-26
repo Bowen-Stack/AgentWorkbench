@@ -12,6 +12,7 @@ import json
 from app.agents.prompts import ROLE_PROMPTS, SUPERVISOR_SYSTEM
 from app.core.models import Message, SubTask
 from app.core.state import State
+from app.security.sanitize import frame_untrusted
 
 
 class ContextProjector:
@@ -35,7 +36,12 @@ class ContextProjector:
             if result.citations:
                 urls = [c.url for c in result.citations]
                 text += f"\n引用：{json.dumps(urls, ensure_ascii=False)}"
-            messages.append(Message(role="user", content=text))
+            messages.append(
+                Message(
+                    role="user",
+                    content=frame_untrusted(f"agent://{result.agent}/{result.subtask_id}", text),
+                )
+            )
         return messages
 
     @staticmethod
@@ -53,7 +59,11 @@ class ContextProjector:
                 for result in state.results
             ]
             messages.append(
-                Message(role="user", content="输入数据集描述：\n" + ("\n".join(inputs) or "(无)"))
+                Message(
+                    role="user",
+                    content="输入数据集描述：\n"
+                    + frame_untrusted("agent://upstream", "\n".join(inputs) or "(无)"),
+                )
             )
         return messages
 
@@ -63,9 +73,12 @@ class ContextProjector:
         return [
             Message(role="system", content=ROLE_PROMPTS["reviewer"]),
             Message(role="user", content=f"任务目标：{state.task.goal}"),
-            Message(role="user", content=f"报告草稿：\n{draft}"),
+            Message(
+                role="user", content="报告草稿：\n" + frame_untrusted("agent://supervisor", draft)
+            ),
             Message(
                 role="user",
-                content="引用列表（供回访校验）：" + json.dumps(citations, ensure_ascii=False),
+                content="引用列表（供回访校验）："
+                + frame_untrusted("agent://citations", json.dumps(citations, ensure_ascii=False)),
             ),
         ]
