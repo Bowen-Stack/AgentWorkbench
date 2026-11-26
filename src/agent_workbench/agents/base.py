@@ -72,12 +72,19 @@ class WorkerAgent:
     @staticmethod
     def _collect_citations(messages: list[Message]) -> list[Citation]:
         tool_results = {m.tool_call_id: m.content for m in messages if m.role == "tool"}
-        return [
-            Citation(
-                url=str(call.arguments.get("url", "")),
-                excerpt=WorkerAgent._unwrap_frame(tool_results.get(call.id, ""))[:200],
-            )
-            for message in messages
-            for call in message.tool_calls or []
-            if call.name in {"browser.fetch_page", "browser.extract"} and call.result is not None
-        ]
+        citations: list[Citation] = []
+        seen: set[tuple[str, str]] = set()
+        for message in messages:
+            for call in message.tool_calls or []:
+                if call.name not in {"browser.fetch_page", "browser.extract"}:
+                    continue
+                if call.result is None:
+                    continue
+                excerpt = WorkerAgent._unwrap_frame(tool_results.get(call.id, ""))[:200]
+                url = str(call.arguments.get("url", ""))
+                # 无摘录=无证据，不构成引用；同页重复抓取不重复计源
+                if not excerpt.strip() or (url, excerpt) in seen:
+                    continue
+                seen.add((url, excerpt))
+                citations.append(Citation(url=url, excerpt=excerpt))
+        return citations
