@@ -1,4 +1,4 @@
-"""Researcher：浏览器研究员（只读白名单，M2 用 fake 浏览器，M3 接 Playwright）."""
+"""Researcher：浏览器研究员（只读白名单；fake/playwright 由配置切换）."""
 
 from __future__ import annotations
 

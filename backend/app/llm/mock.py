@@ -1,6 +1,6 @@
 """MockProvider（§5.3）：脚本化响应序列，离线跑通全部链路.
 
-- script：单一响应序列（M1 单 Agent）
+- script：单一响应序列（单 Agent run 模式）
 - by_role：按 system prompt 首行 [role:x] 标记路由（多 Agent 并发下仍确定）
 记录每次请求（messages + tools），供 record/replay（§12.1）与测试断言。
 """
@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.core.models import Message, ToolCall
-from app.llm.provider import LLMProvider, LLMResponse
+from app.core.models import LLMResponse, Message, ToolCall
+from app.llm.provider import LLMProvider
 
 _ROLE_TAG = re.compile(r"\[role:(\w+)\]")
 

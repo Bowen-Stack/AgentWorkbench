@@ -12,14 +12,13 @@ from app.agents.researcher import Researcher
 from app.agents.reviewer import Reviewer
 from app.agents.supervisor import Supervisor
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
-from app.core.models import EventType, Plan, Result, SubTask, Task, TaskStatus
+from app.core.models import EventType, LLMResponse, Plan, Result, SubTask, Task, TaskStatus
 from app.core.scheduler import Scheduler
 from app.core.state import State
 from app.llm.mock import MockProvider, research_script
-from app.llm.provider import LLMResponse
 from app.memory.checkpoint import CheckpointStore
-from app.security.policy import ApprovalGate
 from app.tools import default_registry
 
 

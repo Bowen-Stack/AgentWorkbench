@@ -1,4 +1,4 @@
-"""Coder：离线数据分析（禁网沙箱在 M3 接入，M2 只做离线汇总）."""
+"""Coder：离线数据分析（每任务禁网沙箱执行代码，高风险需审批）."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 """FastAPI 入口（§7）：唯一常驻业务进程，编排核心只活在这里.
 
-M1：任务内存表 + SSE 事件流；SQLite checkpoint / 审批回调在 M2 叠加。
+任务内存表 + SSE 事件流；checkpoint 持久化与 resume 属 FUNC-04（P1）。
 """
 
 from __future__ import annotations
@@ -23,16 +23,17 @@ from app.agents.coder import Coder
 from app.agents.researcher import Researcher
 from app.agents.reviewer import Reviewer
 from app.agents.supervisor import Supervisor
-from app.config import Settings, build_provider, get_settings
+from app.config import Settings, get_settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
 from app.core.loop import Orchestrator
 from app.core.models import TERMINAL_EVENT_TYPES, AgentEvent, EventType, Task, TaskStatus
 from app.core.scheduler import Scheduler
 from app.core.state import State
+from app.llm.factory import build_provider
 from app.memory.checkpoint import CheckpointStore
 from app.observability.logging import configure_logging
 from app.observability.tracing import configure_tracing
-from app.security.policy import ApprovalGate
 from app.tools import build_registry
 
 
@@ -91,9 +92,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 --
     states: dict[str, State] = {}
     runners: dict[str, asyncio.Task[State]] = {}
     started_at = time.monotonic()
+    shared_provider = build_provider(settings, "run") if settings.llm_api_key is not None else None
 
     def _build_stack(mode: str):
-        provider = build_provider(settings, mode)
+        provider = shared_provider or build_provider(settings, mode)
         if mode == "research":
             workers = {
                 "researcher": Researcher(provider, registry, bus, settings, gate),
@@ -120,6 +122,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915 --
         await bus.stop()
         if browser is not None:
             await browser.close()
+        if shared_provider is not None:
+            await shared_provider.aclose()
 
     app = FastAPI(title="AgentWorkbench", version="0.1.0", lifespan=lifespan)
     app.state.bus = bus

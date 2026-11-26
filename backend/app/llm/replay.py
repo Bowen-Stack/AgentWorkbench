@@ -12,8 +12,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from app.core.models import Message
-from app.llm.provider import LLMProvider, LLMResponse
+from app.core.models import LLMResponse, Message
+from app.llm.provider import LLMProvider
 
 _ROLE_TAG = re.compile(r"\[role:(\w+)\]")
 

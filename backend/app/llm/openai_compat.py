@@ -10,8 +10,8 @@ from typing import Any, Literal
 
 from openai import AsyncOpenAI
 
-from app.core.models import Message, ToolCall
-from app.llm.provider import LLMProvider, LLMResponse, parse_json_tool_calls
+from app.core.models import LLMResponse, Message, ToolCall
+from app.llm.provider import LLMProvider, parse_json_tool_calls
 from app.observability.tracing import span
 
 _JSON_CHANNEL_PROMPT = (
@@ -55,6 +55,9 @@ class OpenAICompatibleProvider(LLMProvider):
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self._model = model
         self._protocol = protocol
+
+    async def aclose(self) -> None:
+        await self._client.close()
 
     async def generate(
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None

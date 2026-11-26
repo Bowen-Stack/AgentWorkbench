@@ -72,20 +72,3 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     override = os.environ.get("AW_ENV_FILE")
     return Settings(_env_file=override) if override else Settings()
-
-
-def build_provider(settings: Settings, mode: str = "run"):
-    """未配置 LLM 时走 MockProvider（离线跑通全部链路）."""
-    from app.llm.mock import MockProvider, demo_script, research_script
-    from app.llm.openai_compat import OpenAICompatibleProvider
-
-    if settings.llm_api_key is not None:
-        return OpenAICompatibleProvider(
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key.get_secret_value(),
-            model=settings.llm_model,
-            protocol=settings.tool_protocol,
-        )
-    if mode == "research":
-        return MockProvider(by_role=research_script())
-    return MockProvider(script=demo_script())

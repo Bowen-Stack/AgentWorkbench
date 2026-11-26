@@ -1,4 +1,4 @@
-"""Fake 浏览器抓取（M2）：fixture 伺服网页，出口一律净化 + data framing.
+"""Fake 浏览器抓取：fixture 伺服网页，出口一律净化 + data framing.
 
 M3 替换为 Playwright 实现，工具名与白名单不变。
 """
@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from app.core.tool import Tool
 from app.security.sanitize import frame_untrusted, sanitize_html
-from app.tools.base import Tool
 
 DEFAULT_PAGES = {
     "https://example.com/llm-trends": (

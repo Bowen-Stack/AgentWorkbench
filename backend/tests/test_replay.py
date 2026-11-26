@@ -10,6 +10,7 @@ from app.agents.researcher import Researcher
 from app.agents.reviewer import Reviewer
 from app.agents.supervisor import Supervisor
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
 from app.core.models import Message, Task
 from app.core.scheduler import Scheduler
@@ -17,7 +18,6 @@ from app.core.state import State
 from app.llm.mock import MockProvider, research_script
 from app.llm.provider import LLMProvider
 from app.llm.replay import RecordingProvider, ReplayMissError, ReplayProvider
-from app.security.policy import ApprovalGate
 from app.tools import default_registry
 
 

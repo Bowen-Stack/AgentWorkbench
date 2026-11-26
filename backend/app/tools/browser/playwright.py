@@ -18,9 +18,9 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field
 
+from app.core.tool import Tool
 from app.security.sanitize import frame_untrusted, sanitize_html
 from app.security.url_policy import UrlBlockedError, ensure_url_allowed
-from app.tools.base import Tool
 
 logger = structlog.get_logger()
 

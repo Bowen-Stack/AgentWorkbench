@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 
-from app.agents.base import WorkerAgent
 from app.core.models import Result, SubTask
 from app.core.state import State
+
+if TYPE_CHECKING:
+    from app.agents.base import WorkerAgent
 
 
 class Scheduler:

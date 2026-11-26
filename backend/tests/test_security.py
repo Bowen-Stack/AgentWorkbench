@@ -10,11 +10,13 @@ from pathlib import Path
 
 from app.agents.researcher import Researcher
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
 from app.core.loop import Orchestrator
 from app.core.models import (
     AgentPhase,
     EventType,
+    LLMResponse,
     SubTask,
     Task,
     TaskStatus,
@@ -22,8 +24,6 @@ from app.core.models import (
 )
 from app.core.state import State
 from app.llm.mock import MockProvider
-from app.llm.provider import LLMResponse
-from app.security.policy import ApprovalGate
 from app.security.sanitize import frame_untrusted, sanitize_html
 from app.tools import build_registry, default_registry
 

@@ -26,6 +26,8 @@ jobs:
         run: ruff format --check backend
       - name: Type check
         run: mypy --strict backend/app/core backend/app/llm
+      - name: Layering
+        run: lint-imports
       - name: Pull sandbox image
         if: runner.os == 'Linux'
         run: docker pull python:3.12-slim
@@ -61,6 +63,9 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npm run build
+      - name: Bundle size budget
+        working-directory: frontend
+        run: npm run size
 
   e2e:
     runs-on: ubuntu-latest

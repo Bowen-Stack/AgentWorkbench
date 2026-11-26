@@ -5,13 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
 from app.core.loop import Orchestrator
-from app.core.models import EventType, Task, TaskStatus, ToolCall
+from app.core.models import EventType, LLMResponse, Task, TaskStatus, ToolCall
 from app.core.state import State
 from app.llm.mock import MockProvider
-from app.llm.provider import LLMResponse
-from app.security.policy import ApprovalGate
 from app.tools import default_registry
 
 

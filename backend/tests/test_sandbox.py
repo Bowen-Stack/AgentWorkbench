@@ -12,14 +12,14 @@ from pathlib import Path
 import docker
 import pytest
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
 from app.core.loop import Orchestrator
-from app.core.models import EventType, Task, TaskStatus, ToolCall
+from app.core.models import EventType, LLMResponse, Task, TaskStatus, ToolCall, ToolErrorCode
+from app.core.registry import ToolContext
 from app.core.state import State
 from app.llm.mock import MockProvider
-from app.llm.provider import LLMResponse
-from app.security.policy import ApprovalGate
-from app.tools import build_registry
+from app.tools import build_registry, default_registry
 from app.tools.sandbox.runner import SandboxRunPythonTool
 
 from tests.helpers import docker_available
@@ -44,6 +44,41 @@ async def test_sandbox_rejects_traversal_task_id(tmp_path: Path) -> None:
     assert not (tmp_path.parent / "outside").exists()
     entries = await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
     assert entries == []
+
+
+async def test_sandbox_task_id_injected_from_context(tmp_path: Path) -> None:
+    settings = Settings(artifacts_dir=tmp_path, llm_api_key=None, sandbox_mode="local")
+    registry = build_registry(settings)
+    schema = next(
+        s for s in registry.schemas_for("coder") if s["function"]["name"] == "sandbox.run_python"
+    )
+    assert "task_id" not in schema["function"]["parameters"]["properties"]
+
+    call = ToolCall(
+        name="sandbox.run_python",
+        arguments={"code": "print(1)", "task_id": "../evil"},
+    )
+    result = await registry.call("coder", call, ToolContext(task_id="6" * 32, role="coder"))
+    assert result.error is None
+    assert (tmp_path / ("6" * 32) / "sandbox" / "code.py").is_file()
+    assert not (tmp_path.parent / "evil").exists()
+
+
+async def test_tool_error_codes(tmp_path: Path) -> None:
+    registry = default_registry(tmp_path)
+    denied = await registry.call(
+        "researcher", ToolCall(name="sandbox.run_python", arguments={"code": "x"})
+    )
+    assert denied.error_code is ToolErrorCode.NOT_PERMITTED
+
+    tool = SandboxRunPythonTool(tmp_path, mode="local", timeout_s=1)
+    registry.register(tool)
+    timed_out = await registry.call(
+        "coder",
+        ToolCall(name="sandbox.run_python", arguments={"code": "import time; time.sleep(5)"}),
+        ToolContext(task_id="7" * 32, role="coder"),
+    )
+    assert timed_out.error_code is ToolErrorCode.TIMEOUT
 
 
 async def test_local_sandbox_timeout_kill(tmp_path: Path) -> None:

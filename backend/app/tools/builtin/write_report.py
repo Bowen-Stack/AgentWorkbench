@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.tools.base import Tool
+from app.core.tool import Tool
 from app.tools.builtin.artifacts import resolve_safe
 
 

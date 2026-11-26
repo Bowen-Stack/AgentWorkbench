@@ -7,13 +7,12 @@ from pathlib import Path
 import pytest
 from app.agents.researcher import Researcher
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
-from app.core.models import AgentPhase, SubTask, Task, ToolCall
+from app.core.models import AgentPhase, LLMResponse, SubTask, Task, ToolCall
 from app.core.registry import ToolRegistry
 from app.core.state import State
 from app.llm.mock import MockProvider
-from app.llm.provider import LLMResponse
-from app.security.policy import ApprovalGate
 from app.security.url_policy import UrlBlockedError
 from app.tools.browser.playwright import (
     PlaywrightBrowser,

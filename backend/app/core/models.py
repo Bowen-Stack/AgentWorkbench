@@ -17,6 +17,18 @@ RiskLevel = Literal["low", "high"]
 ApprovalStatus = Literal["pending", "approved", "rejected", "timeout"]
 
 
+class ToolErrorCode(StrEnum):
+    """工具治理失败的机器可读原因（ARCH-05）：事件按原因拆分，不再字符串匹配."""
+
+    NOT_PERMITTED = "not_permitted"
+    INVALID_ARGUMENTS = "invalid_arguments"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    EXECUTION = "execution"
+    EGRESS_BLOCKED = "egress_blocked"
+    APPROVAL_REJECTED = "approval_rejected"
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -31,6 +43,7 @@ class ToolCall(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     result: str | None = None
     error: str | None = None
+    error_code: ToolErrorCode | None = None
     risk_level: RiskLevel | None = None
     approval: ApprovalStatus | None = None
     duration_ms: int | None = None
@@ -42,6 +55,12 @@ class Message(BaseModel):
     content: str = ""
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
+
+
+class LLMResponse(BaseModel):
+    content: str | None = None
+    tool_calls: list[ToolCall] = []
+    tokens: int = 0
 
 
 class EventType(StrEnum):

@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from app.core.models import ToolCall
-from app.llm.provider import LLMResponse
+from app.core.models import LLMResponse, ToolCall
 
 
 class GoldenTask(BaseModel):

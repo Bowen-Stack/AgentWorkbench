@@ -6,7 +6,7 @@ import asyncio
 
 from app.core.models import ToolCall
 from app.core.registry import ToolRegistry
-from app.tools.base import Tool
+from app.core.tool import Tool
 from pydantic import BaseModel
 
 

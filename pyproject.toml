@@ -40,6 +40,27 @@ dev = [
     "respx>=0.21",
     "ruff>=0.5",
     "mypy>=2.4,<3",
+    "import-linter>=2.0",
+]
+
+[tool.importlinter]
+root_package = "app"
+# 仅类型注解的导入不构成运行时依赖（ARCH-01）
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "layered-dependencies"
+type = "layers"
+layers = [
+    "app.api",
+    "app.agents",
+    "app.memory",
+    "app.tools",
+    "app.llm",
+    "app.core",
+    "app.security",
+    "app.observability",
+    "app.config",
 ]
 
 [project.scripts]

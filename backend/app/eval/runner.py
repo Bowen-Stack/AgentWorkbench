@@ -11,6 +11,7 @@ from app.agents.researcher import Researcher
 from app.agents.reviewer import Reviewer
 from app.agents.supervisor import Supervisor
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
 from app.core.models import Task, TaskStatus
 from app.core.scheduler import Scheduler
@@ -19,7 +20,6 @@ from app.eval.golden import GOLDEN_SET, GoldenTask, make_script
 from app.eval.judge import JudgeScore, LLMJudge, OfflineJudge, cost_metrics, verify_citations
 from app.llm.mock import MockProvider
 from app.llm.provider import LLMProvider
-from app.security.policy import ApprovalGate
 from app.tools import default_registry
 
 

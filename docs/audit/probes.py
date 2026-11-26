@@ -59,9 +59,10 @@ async def main() -> None:
     from app.core.scheduler import Scheduler
     from app.core.state import State
     from app.llm.mock import MockProvider, research_script
-    from app.llm.provider import LLMProvider, LLMResponse, parse_json_tool_calls
+    from app.core.models import LLMResponse
+    from app.llm.provider import LLMProvider, parse_json_tool_calls
     from app.security.egress import egress_check
-    from app.security.policy import ApprovalGate
+    from app.core.approval import ApprovalGate
     from app.security.sanitize import sanitize_html
     from app.tools import default_registry
     from app.tools.builtin.artifacts import resolve_safe

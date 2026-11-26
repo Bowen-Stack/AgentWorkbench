@@ -8,13 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.core.models import Message, ToolCall
-
-
-class LLMResponse(BaseModel):
-    content: str | None = None
-    tool_calls: list[ToolCall] = []
-    tokens: int = 0
+from app.core.models import LLMResponse, Message, ToolCall
 
 
 class LLMProvider(ABC):
@@ -23,6 +17,9 @@ class LLMProvider(ABC):
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
     ) -> LLMResponse:
         """单轮生成；tools 为 OpenAI function-calling JSON Schema 列表."""
+
+    async def aclose(self) -> None:  # noqa: B027 -- 可选生命周期钩子，默认 no-op
+        """释放客户端资源（ARCH-08）；lifespan 关闭时调用."""
 
     async def generate_structured(
         self, messages: list[Message], schema: type[BaseModel]

@@ -15,14 +15,13 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.tools.base import Tool
+from app.core.tool import Tool
 from app.tools.builtin.artifacts import resolve_safe
 
 _TASK_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
 class RunPythonArgs(BaseModel):
-    task_id: str = Field(description="任务 ID（决定专属沙箱工作目录）")
     code: str = Field(description="要执行的 Python 代码")
 
 
@@ -32,6 +31,7 @@ class SandboxRunPythonTool(Tool):
     args_model = RunPythonArgs
     risk = "high"
     allowed_roles = frozenset({"coder"})
+    context_fields = frozenset({"task_id"})
 
     def __init__(
         self,

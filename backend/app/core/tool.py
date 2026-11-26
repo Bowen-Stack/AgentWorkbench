@@ -17,6 +17,7 @@ class Tool(ABC):
     risk: ClassVar[RiskLevel] = "low"
     allowed_roles: ClassVar[frozenset[str]] = frozenset()
     timeout_s: ClassVar[float] = 30.0
+    context_fields: ClassVar[frozenset[str]] = frozenset()
 
     @classmethod
     def schema(cls) -> dict[str, Any]:

@@ -8,15 +8,15 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from app.agents.context import ContextProjector
 from app.config import Settings
+from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
 from app.core.loop import AgentRunner
 from app.core.models import Citation, EventType, Message, Result, SubTask
 from app.core.registry import ToolRegistry
 from app.core.state import State
 from app.llm.provider import LLMProvider
-from app.memory.context import ContextProjector
-from app.security.policy import ApprovalGate
 
 
 class WorkerAgent:

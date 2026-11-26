@@ -11,11 +11,12 @@ import asyncio
 import sys
 from pathlib import Path
 
-from app.config import build_provider, get_settings
+from app.config import get_settings
 from app.eval.golden import GOLDEN_SET
 from app.eval.judge import LLMJudge
 from app.eval.runner import CaseReport, gate, run_case, run_offline
 from app.eval.safety import run_inj05
+from app.llm.factory import build_provider
 
 
 def _print_table(reports: list[CaseReport]) -> None:
