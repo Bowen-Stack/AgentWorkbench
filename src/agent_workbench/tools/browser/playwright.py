@@ -24,6 +24,8 @@ from agent_workbench.security.url_policy import UrlBlockedError, ensure_url_allo
 
 logger = structlog.get_logger()
 
+_HTTP_ERROR_MIN = 400
+
 
 class PlaywrightBrowser:
     """进程级浏览器管理器：懒启动，API lifespan 负责关闭.
@@ -84,10 +86,18 @@ class PlaywrightBrowser:
         )
         return page
 
+    @staticmethod
+    async def _goto(page, url: str, timeout_ms: int) -> None:
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        # 404/5xx 错误页不是来源：当作工具错误，避免错误页正文被当作证据引用
+        if response is None or response.status >= _HTTP_ERROR_MIN:
+            status = response.status if response is not None else "no response"
+            raise ValueError(f"HTTP {status} for {url}")
+
     async def fetch_html(self, url: str, timeout_ms: int = 20_000) -> str:
         page = await self._new_page(url)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            await self._goto(page, url, timeout_ms)
             return await page.content()
         finally:
             await page.close()
@@ -99,7 +109,7 @@ class PlaywrightBrowser:
         """
         page = await self._new_page(url)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            await self._goto(page, url, timeout_ms)
             return await page.inner_text("body")
         finally:
             await page.close()
@@ -107,7 +117,7 @@ class PlaywrightBrowser:
     async def extract_texts(self, url: str, selector: str, timeout_ms: int = 20_000) -> list[str]:
         page = await self._new_page(url)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            await self._goto(page, url, timeout_ms)
             elements = await page.query_selector_all(selector)
             texts = [(await el.text_content()) or "" for el in elements]
             return [t.strip() for t in texts if t.strip()]

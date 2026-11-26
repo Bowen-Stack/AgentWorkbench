@@ -240,3 +240,20 @@ async def test_allowlist_blocks_redirect_target(tmp_path: Path) -> None:
                 assert "REDIRECT-TARGET-SECRET" not in (call.result or "")
             finally:
                 await browser.close()
+
+
+async def test_http_error_page_is_tool_error_not_source(tmp_path: Path) -> None:
+    with fixture_server({"/page": "<p>ok</p>"}) as base:
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+        try:
+            registry = ToolRegistry()
+            registry.register(PlaywrightFetchPageTool(browser, 20_000))
+            call = await registry.call(
+                "researcher",
+                ToolCall(name="browser.fetch_page", arguments={"url": f"{base}/missing"}),
+            )
+            assert call.error is not None
+            assert "HTTP 404" in call.error
+            assert call.result is None
+        finally:
+            await browser.close()

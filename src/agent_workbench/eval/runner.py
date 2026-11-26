@@ -79,7 +79,13 @@ async def run_case(
         score = await judge.score(task.goal, report)
     else:
         score = judge.score(task, report)
-    verified, total = verify_citations(task, state.results)
+    cited = [c for r in state.results for c in r.citations]
+    if cited and all(c.verified is not None for c in cited):
+        # 真浏览器模式：以 supervisor 程序化回访标记为准（字典查不到带 query 的 URL）
+        verified = sum(1 for c in cited if c.verified)
+        total = len(cited)
+    else:
+        verified, total = verify_citations(task, state.results)
     return CaseReport(
         task_id=task.id,
         completed=state.task.status is TaskStatus.COMPLETED,
