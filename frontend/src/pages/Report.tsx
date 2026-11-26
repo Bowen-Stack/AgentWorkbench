@@ -34,7 +34,20 @@ export function Report() {
         <Reveal delay={0.08}>
           <HudPanel index="R1" title="任务报告" scan>
             <article className="text-[14px] leading-7 text-ink/75 [&_a]:text-brand [&_a]:underline-offset-4 [&_code]:font-mono [&_code]:text-[12px] [&_code]:text-warning-text [&_h1]:mb-4 [&_h1]:font-tech [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:text-ink [&_h2]:mb-2 [&_h2]:mt-6 [&_h2]:font-tech [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-brand/90 [&_hr]:my-6 [&_hr]:border-hud [&_li]:ml-5 [&_li]:list-disc [&_p]:mb-3">
-              <ReactMarkdown>{report.data.markdown}</ReactMarkdown>
+              <ReactMarkdown
+                components={{
+                  img: (props) => (
+                    <img
+                      {...props}
+                      alt={props.alt ?? ''}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                    />
+                  ),
+                }}
+              >
+                {report.data.markdown}
+              </ReactMarkdown>
             </article>
           </HudPanel>
         </Reveal>

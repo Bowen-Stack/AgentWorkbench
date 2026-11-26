@@ -20,8 +20,14 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import __version__
 from app.api.container import AppContainer
-from app.api.routes import register_event_routes, register_misc_routes, register_task_routes
+from app.api.routes import (
+    register_event_routes,
+    register_misc_routes,
+    register_output_routes,
+    register_task_routes,
+)
 from app.config import Settings, get_settings
 from app.observability.logging import configure_logging
 from app.observability.tracing import configure_tracing
@@ -65,7 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await container.shutdown()
 
-    app = FastAPI(title="AgentWorkbench", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="AgentWorkbench", version=__version__, lifespan=lifespan)
     app.state.container = container
     app.state.service = service
     app.state.bus = container.bus
@@ -106,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_misc_routes(app, service)
     register_task_routes(app, service)
+    register_output_routes(app, service)
     register_event_routes(app, service, container.bus)
 
     dist_candidates = [

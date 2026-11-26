@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -108,6 +108,8 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return {"status": "cancelling"}
 
+
+def register_output_routes(app: FastAPI, service: TaskService) -> None:
     @app.get("/api/v1/tasks/{task_id}/report")
     async def get_report(task_id: str) -> dict[str, str]:
         try:
@@ -115,6 +117,23 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
         except TaskNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         return {"task_id": task_id, "markdown": markdown}
+
+    @app.get("/api/v1/tasks/{task_id}/result")
+    async def get_result(task_id: str) -> dict[str, Any]:
+        try:
+            return service.result(task_id)
+        except TaskNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+
+    @app.get("/api/v1/tasks/{task_id}/trace")
+    async def get_trace(task_id: str) -> FileResponse:
+        try:
+            path = service.trace(task_id)
+        except TaskNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        return FileResponse(
+            path, media_type="application/x-ndjson", filename=f"{task_id}-trace.jsonl"
+        )
 
 
 def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -> None:

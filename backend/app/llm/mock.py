@@ -35,7 +35,7 @@ class MockProvider(LLMProvider):
             role = self._detect_role(messages)
             script = self._by_role.get(role, [])
         if script:
-            return script.pop(0)
+            return script.pop(0).model_copy(deep=True)
         return LLMResponse(content="(mock) 任务完成。", tokens=10)
 
     @staticmethod

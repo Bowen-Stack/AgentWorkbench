@@ -13,6 +13,10 @@ from typing import Any
 from app.security.egress import mask_secrets
 
 _SECRET_KEY_RE = re.compile(r"key|token|secret|password|credential", re.IGNORECASE)
+# 落盘口径用词边界匹配，避免误掩 tokens_used / tool_call_id 等非秘密键
+_STORAGE_SECRET_KEY_RE = re.compile(
+    r"(?:^|_)(?:api_key|key|token|secret|password|credential)(?:$|_)", re.IGNORECASE
+)
 _MAX_ARG_CHARS = 4000
 _REDACTED = "***redacted***"
 
@@ -48,4 +52,18 @@ def redact_event_payload(value: Any) -> Any:
         return [redact_event_payload(item) for item in value]
     if isinstance(value, str):
         return _truncate(mask_secrets(value))
+    return value
+
+
+def redact_storage_payload(value: Any) -> Any:
+    """落盘口径：键名掩码 + 秘密材料掩码，**不截断**（报告/最终输出需完整持久化）."""
+    if isinstance(value, dict):
+        return {
+            k: _REDACTED if _STORAGE_SECRET_KEY_RE.search(str(k)) else redact_storage_payload(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_storage_payload(item) for item in value]
+    if isinstance(value, str):
+        return mask_secrets(value)
     return value

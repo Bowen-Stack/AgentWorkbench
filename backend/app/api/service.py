@@ -14,6 +14,7 @@ import re
 import shutil
 import time
 from datetime import timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
@@ -136,6 +137,26 @@ class TaskService:
         if state.final_output is None:
             raise TaskNotFound("report not ready")
         return state.final_output
+
+    def result(self, task_id: str) -> dict[str, Any]:
+        """FUNC-08：报告 + 评审记录 + 子任务结果（含引用）+ 产物清单一次取回."""
+        state = self.get(task_id)
+        return {
+            "task_id": task_id,
+            "status": state.task.status.value,
+            "markdown": state.final_output,
+            "review": state.review.model_dump() if state.review is not None else None,
+            "results": [r.model_dump() for r in state.results],
+            "artifacts": state.artifacts,
+        }
+
+    def trace(self, task_id: str) -> Path:
+        """FUNC-08：审计轨迹下载入口（脱敏后的落盘版本）."""
+        self.get(task_id)
+        path = self._c.settings.artifacts_dir / task_id / "trace.jsonl"
+        if not path.is_file():
+            raise TaskNotFound("trace not found")
+        return path
 
     async def replay(self, task_id: str, after_seq: int) -> list[AgentEvent]:
         """REL-03：SSE 回放——内存窗口足够走内存，否则读 EventStore（全量来源）.

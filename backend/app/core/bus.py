@@ -22,6 +22,7 @@ from typing import Any, Protocol
 import structlog
 
 from app.core.models import TERMINAL_EVENT_TYPES, AgentEvent, EventType
+from app.security.redact import redact_storage_payload
 
 logger = structlog.get_logger()
 
@@ -283,14 +284,16 @@ class MessageBus:
             try:
                 if event is None:
                     return
+                # SEC-13：落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
+                stored = event.model_copy(update={"payload": redact_storage_payload(event.payload)})
                 # trace 与 EventStore 各自兜底：一路失败不拖累另一路，writer 永不静默退出
                 try:
-                    await asyncio.to_thread(self._append_trace, event)
+                    await asyncio.to_thread(self._append_trace, stored)
                 except Exception as exc:  # noqa: BLE001 -- REL-06：落盘失败必须记录并继续
                     self._record_write_failure(event, exc)
                 if self._event_sink is not None:
                     try:
-                        await self._event_sink.append(event)
+                        await self._event_sink.append(stored)
                     except Exception as exc:  # noqa: BLE001 -- REL-06：落库失败必须记录并继续
                         self._record_write_failure(event, exc)
             finally:

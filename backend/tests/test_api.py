@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import httpx
@@ -216,3 +217,46 @@ async def test_livez_and_readyz(tmp_path: Path) -> None:
             assert not_ready.status_code == 503
             assert not_ready.json()["checks"]["bus_writer"]["alive"] is False
             assert (await client.get("/livez")).status_code == 200
+
+
+async def test_result_and_trace_endpoints(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            created = await client.post(
+                "/api/v1/tasks", json={"title": "t", "goal": "g", "mode": "research"}
+            )
+            task_id = created.json()["id"]
+            await client.post(f"/api/v1/tasks/{task_id}/start")
+            state = app.state.states[task_id]
+            for _ in range(200):
+                if state.task.status in (
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            assert state.task.status is TaskStatus.COMPLETED
+
+            result = await client.get(f"/api/v1/tasks/{task_id}/result")
+            assert result.status_code == 200
+            body = result.json()
+            assert body["markdown"]
+            assert len(body["results"]) == 2
+            assert body["review"] is not None
+            assert isinstance(body["artifacts"], list)
+
+            await app.state.bus.flush()
+            trace = await client.get(f"/api/v1/tasks/{task_id}/trace")
+            assert trace.status_code == 200
+            assert trace.headers["content-type"].startswith("application/x-ndjson")
+            lines = [json.loads(line) for line in trace.text.splitlines()]
+            assert lines[-1]["type"] == "task.completed"
+            assert any("tokens_used" in e["payload"] for e in lines)
+
+            missing = await client.get("/api/v1/tasks/missing/result")
+            assert missing.status_code == 404

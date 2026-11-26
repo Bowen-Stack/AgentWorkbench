@@ -77,7 +77,8 @@ def test_ensure_server_autospawns_uvicorn(monkeypatch: pytest.MonkeyPatch) -> No
     cli_mod._ensure_server(API)
     assert len(calls) == 1
     assert "uvicorn" in calls[0]
-    assert "app.api.main:app" in calls[0]
+    assert "app.api.main:create_app" in calls[0]
+    assert "--factory" in calls[0]
 
 
 def test_render_event_failure_detail(capsys: pytest.CaptureFixture) -> None:

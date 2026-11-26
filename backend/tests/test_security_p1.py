@@ -11,6 +11,7 @@ from app.api.main import create_app
 from app.config import Settings
 from app.core.models import ToolCall
 from app.core.registry import ToolContext, ToolRegistry
+from app.security.redact import redact_storage_payload
 from app.tools.builtin.artifacts import ListArtifactsTool, ReadArtifactTool
 from app.tools.builtin.write_report import WriteReportTool
 from app.tools.sandbox.runner import SandboxRunPythonTool
@@ -155,3 +156,11 @@ async def test_api_key_middleware(tmp_path: Path) -> None:
                 "/api/v1/tasks", headers={"Authorization": "Bearer secret-key"}
             )
             assert bearer.status_code == 200
+
+
+def test_storage_redaction_masks_secrets_not_counters() -> None:
+    payload = {"api_key": "sk-x", "tokens_used": 5, "content": "x" * 9000}
+    out = redact_storage_payload(payload)
+    assert out["api_key"] == "***redacted***"
+    assert out["tokens_used"] == 5
+    assert len(out["content"]) == 9000

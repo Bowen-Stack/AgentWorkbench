@@ -35,10 +35,12 @@ class Scheduler:
         return frozenset(self._workers)
 
     async def execute(self, state: State, subtasks: list[SubTask]) -> list[Result]:
+        unknown = sorted({st.assignee for st in subtasks} - self._workers.keys())
+        if unknown:
+            raise ValueError(f"no worker registered for assignee(s): {', '.join(unknown)}")
+
         async def run_one(subtask: SubTask) -> Result:
-            worker = self._workers.get(subtask.assignee)
-            if worker is None:
-                raise ValueError(f"no worker registered for assignee '{subtask.assignee}'")
+            worker = self._workers[subtask.assignee]
             async with self._semaphore:
                 # WorkerAgent 位于 strict 范围外（follow_imports=skip，边界为 Any）；
                 # 用显式注解把返回值收口为协议类型 Result。

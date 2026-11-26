@@ -77,7 +77,8 @@ def _ensure_server(base_url: str) -> None:
             sys.executable,
             "-m",
             "uvicorn",
-            "app.api.main:app",
+            "--factory",
+            "app.api.main:create_app",
             "--host",
             settings.api_host,
             "--port",
@@ -123,7 +124,12 @@ def serve(
     import uvicorn
 
     settings = get_settings()
-    uvicorn.run("app.api.main:app", host=host or settings.api_host, port=port or settings.api_port)
+    uvicorn.run(
+        "app.api.main:create_app",
+        factory=True,
+        host=host or settings.api_host,
+        port=port or settings.api_port,
+    )
 
 
 @app.command()
