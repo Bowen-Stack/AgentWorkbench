@@ -24,6 +24,8 @@ jobs:
         run: ruff check backend
       - name: Format check
         run: ruff format --check backend
+      - name: Type check
+        run: mypy --strict backend/app/core backend/app/llm
       - name: Pull sandbox image
         if: runner.os == 'Linux'
         run: docker pull python:3.12-slim

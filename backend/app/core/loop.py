@@ -12,10 +12,10 @@ import structlog
 
 from app.config import Settings
 from app.core.bus import MessageBus
-from app.core.models import AgentPhase, EventType, Message, TaskStatus
+from app.core.models import AgentPhase, EventType, Message, TaskStatus, ToolCall
 from app.core.registry import ToolRegistry
 from app.core.state import State, StateMachine
-from app.llm.provider import LLMProvider
+from app.llm.provider import LLMProvider, LLMResponse
 from app.security.egress import check_arguments
 from app.security.policy import ApprovalGate
 
@@ -143,7 +143,7 @@ class AgentRunner:
                     )
                 )
 
-    async def account(self, state: State, response, agent: str) -> None:
+    async def account(self, state: State, response: LLMResponse, agent: str) -> None:
         state.steps += 1
         state.tokens_used += response.tokens
         if state.tokens_used >= self._settings.budget_tokens:
@@ -155,7 +155,7 @@ class AgentRunner:
             )
             raise BudgetExceededError("token budget exceeded")
 
-    async def _publish_tool_outcome(self, state: State, call, agent: str) -> None:
+    async def _publish_tool_outcome(self, state: State, call: ToolCall, agent: str) -> None:
         event_type = EventType.TOOL_FAILED if call.error else EventType.TOOL_RESULT
         await self._bus.publish(
             state.task.id,

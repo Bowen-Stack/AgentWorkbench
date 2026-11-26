@@ -24,7 +24,10 @@ class Scheduler:
             if worker is None:
                 raise ValueError(f"no worker registered for assignee '{subtask.assignee}'")
             async with self._semaphore:
-                return await worker.run_subtask(state, subtask)
+                # WorkerAgent 位于 strict 范围外（follow_imports=skip，边界为 Any）；
+                # 用显式注解把返回值收口为协议类型 Result。
+                result: Result = await worker.run_subtask(state, subtask)
+                return result
 
         try:
             async with asyncio.TaskGroup() as tg:

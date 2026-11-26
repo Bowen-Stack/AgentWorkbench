@@ -39,6 +39,7 @@ dev = [
     "pytest-cov>=5",
     "respx>=0.21",
     "ruff>=0.5",
+    "mypy>=2.4,<3",
 ]
 
 [project.scripts]
@@ -69,6 +70,30 @@ allowed-confusables = ["，", "。", "、", "；", "：", "？", "！", "「", "
 "backend/app/observability/tracing.py" = ["PLC0415"]
 "backend/app/tools/sandbox/runner.py" = ["PLC0415"]
 "backend/tests/helpers.py" = ["PLC0415"]
+
+[tool.mypy]
+# CODE-03：类型检查先对 core 与 llm 强制 strict，再逐步扩大范围。
+strict = true
+python_version = "3.12"
+files = ["backend/app/core", "backend/app/llm"]
+
+# P1 范围限制：core/llm 之外的 app 模块暂不纳入 strict 检查。
+# follow_imports = "skip" 使这些命名空间在边界处视为 Any（不递归分析、不报错），
+# 待后续按模块扩大 files 范围时逐段移除对应 override。
+[[tool.mypy.overrides]]
+module = [
+    "app.config",
+    "app.security.*",
+    "app.observability.*",
+    "app.tools.*",
+    "app.memory.*",
+    "app.agents.*",
+]
+follow_imports = "skip"
+
+# core/llm 直接依赖的第三方库（pydantic / openai / structlog）均自带类型
+# （py.typed），无需 ignore_missing_imports；后续扩大范围遇到无存根库
+# （docker / playwright / sse_starlette 等）时再按库单独添加 override。
 
 [tool.coverage.run]
 source = ["app"]
