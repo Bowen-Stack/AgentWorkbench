@@ -22,18 +22,23 @@
 |---|---|---|
 | openai | >=1.40,<2 | OpenAI 兼容端点适配 |
 | pydantic / pydantic-settings | >=2.7,<3 / >=2.3,<3 | 协议模型与配置校验 |
-| fastapi / uvicorn[standard] / sse-starlette | >=0.111,<1 / >=0.30,<1 / >=2.1,<3 | HTTP + SSE |
-| playwright | >=1.45,<2 | 只读无头浏览器 |
-| docker | >=7,<8 | 禁网沙箱 |
+| fastapi / uvicorn / sse-starlette | >=0.111,<1 / >=0.30,<1 / >=2.1,<3 | HTTP + SSE |
+| beautifulsoup4 / lxml | >=4.12,<5 / >=5.2,<7 | HTML 净化真解析器（SEC-12） |
 | typer / rich / httpx | >=0.12,<1 / >=13.7,<16 / >=0.27,<1 | CLI |
 | structlog | >=24.1,<27 | 结构化日志 |
-| aiosqlite | >=0.20,<1 | checkpoint |
-| opentelemetry-api/sdk | >=1.25,<2 | 可选追踪 |
-| pytest / pytest-asyncio / ruff（dev） | 无上限（DEP-02 待修） | 测试与 lint |
+| aiosqlite | >=0.20,<1 | checkpoint / 任务仓库 |
+| playwright（extra `browser`） | >=1.45,<2 | 只读无头浏览器 |
+| docker（extra `sandbox`） | >=7,<8 | 禁网沙箱 |
+| opentelemetry-api/sdk/otlp-http（extra `otel`） | >=1.25,<2 | 可选追踪与 OTLP 导出 |
+| dev（含上界） | pytest<10 / pytest-asyncio<2 / pytest-cov<8 / respx<1 / ruff<1 / mypy<3 / import-linter<3 | 测试与门禁 |
+
+**可复现性（DEP-02）**：`uv.lock` 为唯一解析来源；CI 与镜像用 `uv export --frozen` 导出安装。
+**按需安装（DEP-03）**：`pip install -e ".[dev]"` 含全部 extras；最小安装仅核心依赖，
+启动时按配置检查缺失并提示 `pip install 'agent-workbench[browser|sandbox|otel]'`。
 
 前端：React 18 + Vite 8 + Tailwind 3 + TanStack Query 5 + Zustand 4 + react-router-dom 7 +
-recharts 3 + framer-motion 11 + three/@react-three/fiber（hero 视觉）。
-测试：Vitest + Testing Library（P0 建立，TEST-03 在 P1 扩展）。
+recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已作为死依赖清除）。
+测试：Vitest + Testing Library + Playwright e2e + axe 无障碍扫描。
 
 ## 5. 编排核心
 

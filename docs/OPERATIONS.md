@@ -13,8 +13,9 @@
 ## 2. 本地跑通
 
 ```bash
-pip install -e ".[dev]"
-playwright install chromium        # 可选
+pip install -e ".[dev]"          # 含 browser/sandbox/otel extras；最小安装见下
+playwright install chromium        # 仅 playwright 模式需要
+# 最小安装：pip install -e . ；按需 pip install -e ".[browser]" / ".[sandbox]" / ".[otel]"
 cp ops/env/local.env.example ops/env/local.env   # 填 key 后走真实模型；不填走 mock
 agent-workbench serve              # 或 python -m uvicorn agent_workbench.api.main:create_app
 cd frontend && npm ci && npm run dev

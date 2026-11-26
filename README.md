@@ -186,23 +186,22 @@ artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺�
 
 ```
 AgentWorkbench/
-├── backend/
-│   ├── app/
-│   │   ├── agents/        # 四角色、提示词、ContextProjector（不可信框架）
-│   │   ├── api/           # FastAPI 入口：任务、SSE、审批、/metrics
-│   │   ├── cli/           # Typer thin client
-│   │   ├── core/          # 协议模型、状态机、总线、注册表、RunContext、Scheduler、审批门
-│   │   ├── eval/          # golden set / judge / 离线与 nightly 门禁
-│   │   ├── llm/           # Provider 抽象、OpenAI 兼容、Mock、replay、工厂
-│   │   ├── memory/        # SQLite checkpoint
-│   │   ├── observability/ # structlog、OTel（OTLP 可选）
-│   │   ├── security/      # URL 策略、出网检测、净化与数据框架
-│   │   └── tools/         # builtin / browser / sandbox 工具
-│   └── tests/
+├── src/agent_workbench/   # 发行名 agent-workbench，导入名 agent_workbench（src 布局）
+│   ├── agents/            # 四角色、提示词、ContextProjector（不可信框架）
+│   ├── api/               # 薄路由 + TaskService + AppContainer
+│   ├── cli/               # Typer thin client（run/research/list/cancel/approve）
+│   ├── core/              # 协议模型、状态机、总线、注册表、RunContext、Scheduler、审批门
+│   ├── eval/              # golden set / judge / 离线与 nightly 门禁
+│   ├── llm/               # Provider 抽象、OpenAI 兼容、Mock、replay、工厂
+│   ├── memory/            # SQLite checkpoint + 任务仓库/事件存储
+│   ├── observability/     # structlog、OTel（OTLP 可选）、LLM 指标
+│   ├── security/          # URL 策略、出网检测、净化、脱敏与保留期
+│   └── tools/             # builtin / browser / sandbox 工具
+├── backend/tests/         # pytest 回归（含安全/持久化/压力门禁用例）
 ├── frontend/              # React 看板（Vite 8 + Tailwind）+ e2e
-├── ops/                   # docker-compose、env 示例、覆盖率门禁脚本
+├── ops/                   # docker-compose、env 示例、覆盖率/压力门禁脚本
 ├── docs/                  # 设计、架构、安全、API、运维、体检、路线图
-├── .github/workflows/     # ci.yml、eval-nightly.yml、image.yml
+├── .github/workflows/     # ci.yml、eval-nightly.yml、image.yml、codeql.yml
 ├── Dockerfile / Makefile / .nvmrc
 └── pyproject.toml
 ```

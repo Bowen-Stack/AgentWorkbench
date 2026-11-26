@@ -60,7 +60,7 @@
 |---|---|---|
 | ~~`LICENSE`~~ | 已添加：MIT，Copyright (c) 2026 袁博文（P0 关闭） | [AUDIT HYG-02](AUDIT.md#hyg-02) |
 | ~~`CHANGELOG.md`~~ | 已建立，含 P0 复检记录；每阶段结束续记 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
-| 行为准则、`.editorconfig`、pre-commit、issue / PR 模板、`dependabot.yml` | 社区与质量基础设施 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
+| ~~行为准则、`.editorconfig`、pre-commit、issue / PR 模板、`dependabot.yml`~~ | 已交付（P2 HYG-04）；dependabot 更新 PR 待评审 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
 | 漏洞报告的联系方式 | [SECURITY.md](SECURITY.md) 第 1 节目前是占位 | 待您提供 |
 | 计划书原文 | 体检后丢失的六份文档已按 P0 后代码重建；如果您手头还有原件，请用它替换 [PLAN.md](PLAN.md) 的重建版 | — |
 | 主分支保护 | 私有仓库在 GitHub Free 下不可用；转公开或升级后启用 | [AUDIT HYG-01](AUDIT.md#hyg-01) |

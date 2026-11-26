@@ -183,11 +183,12 @@ SEC-01 与 SEC-02 共用同一个 URL 策略和 `page.route` 处理器，放在�
 
 **P2 出口门禁**：
 
-- [ ] 压力测试：连续运行设定数量的任务之后，内存回落到稳定水平；统计接口的 P95 延迟低于设定阈值（REL-03）
-- [ ] API 文档中列出的每个接口都有对应的测试（FUNC-08）
-- [ ] 导入名与发行名一致；CI 从锁文件安装（ARCH-06、DEP-02）
-- [ ] CI 具备 `concurrency`、`timeout-minutes`、最小 `permissions`、固定到提交 SHA 的 action、依赖审计（TEST-06、SEC-15）
-- [ ] 自动化无障碍扫描 0 个 serious / critical；前端体积预算在 CI 中强制执行（FE-01、FE-03 的延续）
+- [x] 压力测试：连续运行设定数量的任务之后，内存回落到稳定水平；统计接口的 P95 延迟低于设定阈值（REL-03）
+      —— 2026-11-26 实测 30 任务：warmup 后内存增长 819KB（阈 2048KB），stats P95 4.0ms（阈 50ms），`ops/stress_check.py`
+- [x] API 文档中列出的每个接口都有对应的测试（FUNC-08）
+- [x] 导入名与发行名一致；CI 从锁文件安装（ARCH-06、DEP-02）
+- [x] CI 具备 `concurrency`、`timeout-minutes`、最小 `permissions`、固定到提交 SHA 的 action、依赖审计（TEST-06、SEC-15）
+- [x] 自动化无障碍扫描 0 个 serious / critical；前端体积预算在 CI 中强制执行（FE-01、FE-03 的延续）
 
 ## 6. P3 · 产品化
 
