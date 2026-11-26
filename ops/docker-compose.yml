@@ -3,10 +3,28 @@
 # 本 compose 仅用于提前拉取基础镜像，避免首次执行等待下载：
 #   docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
 services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - aw-artifacts:/app/artifacts
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      AW_SANDBOX_MODE: docker
+      AW_ARTIFACTS_DIR: /app/artifacts
+      AW_CHECKPOINT_DB: /app/artifacts/checkpoints.db
+    restart: unless-stopped
+
   sandbox-image:
     image: python:3.12-slim
     command: ["python", "-c", "print('sandbox image ready')"]
     profiles: ["warmup"]
+
+volumes:
+  aw-artifacts:
 
   # 可选：后续把 SQLite checkpoint 升级为 Postgres 时启用（对齐 AgentFlow/DocQA 的 PG 经验）
   # postgres:
