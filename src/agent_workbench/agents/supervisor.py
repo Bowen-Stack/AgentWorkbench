@@ -151,7 +151,13 @@ class Supervisor:
         """
         for result in state.results:
             for citation in result.citations:
-                call = ToolCall(name="browser.fetch_page", arguments={"url": citation.url})
+                if citation.selector:
+                    call = ToolCall(
+                        name="browser.extract",
+                        arguments={"url": citation.url, "selector": citation.selector},
+                    )
+                else:
+                    call = ToolCall(name="browser.fetch_page", arguments={"url": citation.url})
                 outcome = await self._registry.call(
                     "reviewer", call, ToolContext(task_id=state.task.id, role="reviewer")
                 )

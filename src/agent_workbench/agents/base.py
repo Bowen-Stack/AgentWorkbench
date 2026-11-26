@@ -86,5 +86,10 @@ class WorkerAgent:
                 if not excerpt.strip() or (url, excerpt) in seen:
                     continue
                 seen.add((url, excerpt))
-                citations.append(Citation(url=url, excerpt=excerpt))
+                selector = (
+                    str(call.arguments.get("selector"))
+                    if call.name == "browser.extract" and call.arguments.get("selector")
+                    else None
+                )
+                citations.append(Citation(url=url, excerpt=excerpt, selector=selector))
         return citations

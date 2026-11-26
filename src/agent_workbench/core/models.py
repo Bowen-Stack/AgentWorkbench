@@ -180,6 +180,7 @@ class Citation(BaseModel):
     url: str
     excerpt: str = ""
     verified: bool | None = None
+    selector: str | None = None
 
 
 class Result(BaseModel):
