@@ -167,44 +167,50 @@ interface SceneProps {
   pulseRef: MutableRefObject<number>
 }
 
+type Shapes = { a: Float32Array; b: Float32Array; c: Float32Array }
+
+// 随机粒子几何在模块级构建（同 buildShapes），渲染期只做一次性 memo，保证重渲染稳定。
+function buildParticleGeometry(shapes: Shapes): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(shapes.a, 3))
+  geometry.setAttribute('aA', new THREE.BufferAttribute(shapes.a, 3))
+  geometry.setAttribute('aB', new THREE.BufferAttribute(shapes.b, 3))
+  geometry.setAttribute('aC', new THREE.BufferAttribute(shapes.c, 3))
+  const sizes = new Float32Array(COUNT)
+  const rands = new Float32Array(COUNT)
+  for (let i = 0; i < COUNT; i++) {
+    sizes[i] = 0.5 + Math.random() * 0.9
+    rands[i] = Math.random()
+  }
+  geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1))
+  geometry.setAttribute('aRand', new THREE.BufferAttribute(rands, 1))
+  return geometry
+}
+
+function buildStarGeometry(): THREE.BufferGeometry {
+  const count = 900
+  const positions = new Float32Array(count * 3)
+  for (let i = 0; i < count; i++) {
+    const r = 18 + Math.random() * 18
+    const theta = Math.random() * Math.PI * 2
+    const phi = Math.acos(2 * Math.random() - 1)
+    positions[i * 3] = r * Math.sin(phi) * Math.cos(theta)
+    positions[i * 3 + 1] = r * Math.cos(phi) * 0.6
+    positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta)
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  return g
+}
+
 function Scene({ morphRef, pulseRef }: SceneProps) {
   const material = useRef<THREE.ShaderMaterial>(null)
   const water = useRef<THREE.ShaderMaterial>(null)
   const stars = useRef<THREE.Points>(null)
   const shapes = useMemo(() => buildShapes(), [])
   const texture = useMemo(() => dotTexture(), [])
-  const geometry = useMemo(() => {
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(shapes.a, 3))
-    geometry.setAttribute('aA', new THREE.BufferAttribute(shapes.a, 3))
-    geometry.setAttribute('aB', new THREE.BufferAttribute(shapes.b, 3))
-    geometry.setAttribute('aC', new THREE.BufferAttribute(shapes.c, 3))
-    const sizes = new Float32Array(COUNT)
-    const rands = new Float32Array(COUNT)
-    for (let i = 0; i < COUNT; i++) {
-      sizes[i] = 0.5 + Math.random() * 0.9
-      rands[i] = Math.random()
-    }
-    geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1))
-    geometry.setAttribute('aRand', new THREE.BufferAttribute(rands, 1))
-    return geometry
-  }, [shapes])
-
-  const starGeometry = useMemo(() => {
-    const count = 900
-    const positions = new Float32Array(count * 3)
-    for (let i = 0; i < count; i++) {
-      const r = 18 + Math.random() * 18
-      const theta = Math.random() * Math.PI * 2
-      const phi = Math.acos(2 * Math.random() - 1)
-      positions[i * 3] = r * Math.sin(phi) * Math.cos(theta)
-      positions[i * 3 + 1] = r * Math.cos(phi) * 0.6
-      positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta)
-    }
-    const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-    return g
-  }, [])
+  const geometry = useMemo(() => buildParticleGeometry(shapes), [shapes])
+  const starGeometry = useMemo(() => buildStarGeometry(), [])
 
   const dpr = useThree((state) => state.gl.getPixelRatio())
   const uniforms = useMemo(
@@ -236,8 +242,16 @@ function Scene({ morphRef, pulseRef }: SceneProps) {
     if (stars.current) stars.current.rotation.y += delta * 0.008
     const morph = material.current?.uniforms.uMorph.value ?? 0
     state.camera.position.z = THREE.MathUtils.lerp(state.camera.position.z, 6.6 - morph * 0.5, 0.05)
-    state.camera.position.y = THREE.MathUtils.lerp(state.camera.position.y, 0.85 - morph * 0.35, 0.05)
-    state.camera.position.x = THREE.MathUtils.lerp(state.camera.position.x, state.pointer.x * 0.5, 0.03)
+    state.camera.position.y = THREE.MathUtils.lerp(
+      state.camera.position.y,
+      0.85 - morph * 0.35,
+      0.05,
+    )
+    state.camera.position.x = THREE.MathUtils.lerp(
+      state.camera.position.x,
+      state.pointer.x * 0.5,
+      0.03,
+    )
     state.camera.lookAt(0, 0.45 - morph * 0.175, 0)
   })
 
@@ -281,7 +295,11 @@ function Scene({ morphRef, pulseRef }: SceneProps) {
 
 export function ParticleCore({ morphRef, pulseRef }: SceneProps) {
   return (
-    <Canvas camera={{ position: [0, 0.5, 6.6], fov: 42 }} dpr={[1, 1.5]} gl={{ alpha: true, antialias: true }}>
+    <Canvas
+      camera={{ position: [0, 0.5, 6.6], fov: 42 }}
+      dpr={[1, 1.5]}
+      gl={{ alpha: true, antialias: true }}
+    >
       <Scene morphRef={morphRef} pulseRef={pulseRef} />
     </Canvas>
   )

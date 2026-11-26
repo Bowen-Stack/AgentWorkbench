@@ -60,8 +60,8 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
       <Corners className="border-amber/60" />
       <p className="font-mono text-[11px] leading-5 text-frost/80">
         <span className="text-amber">APPROVAL REQUIRED</span> · {name} ·{' '}
-        <span className={risk === 'high' ? 'text-rose' : 'text-frost/60'}>risk={risk}</span> ·
-        超时 fail-closed 拒绝
+        <span className={risk === 'high' ? 'text-rose' : 'text-frost/60'}>risk={risk}</span> · 超时
+        fail-closed 拒绝
       </p>
       <pre
         data-testid="approval-arguments"
@@ -69,9 +69,7 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
       >
         {JSON.stringify(args, null, 2)}
       </pre>
-      {error && (
-        <p className="mt-2 font-mono text-[11px] text-rose">approve failed: {error}</p>
-      )}
+      {error && <p className="mt-2 font-mono text-[11px] text-rose">approve failed: {error}</p>}
       <div className="mt-2.5 flex gap-2">
         <button disabled={busy} onClick={() => decide('approve')} className="btn-hud">
           {armed ? 'CONFIRM APPROVE' : 'APPROVE'}

@@ -110,11 +110,7 @@ export function TaskList() {
     title: task.title,
     sub: `${task.mode} · ${task.status} · ${new Date(task.created_at).toLocaleDateString()}`,
     cat:
-      task.status === 'completed'
-        ? 'Reports'
-        : task.mode === 'research'
-          ? 'Researcher'
-          : 'Coder',
+      task.status === 'completed' ? 'Reports' : task.mode === 'research' ? 'Researcher' : 'Coder',
     color: '#4f46e5',
     grad: 'linear-gradient(135deg,#e0e7ff,#cffafe)',
     ink: '#312e81',
@@ -180,7 +176,10 @@ export function TaskList() {
                   监督式多 Agent 协作，把「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」变成一条
                   <b className="text-ink">可见、可追溯、可回放</b>的流水线。真实遥测驱动，不是装饰。
                 </p>
-                <div className="mt-[22px] flex flex-wrap gap-2.5" style={{ animation: 'fadeUp .9s .4s both' }}>
+                <div
+                  className="mt-[22px] flex flex-wrap gap-2.5"
+                  style={{ animation: 'fadeUp .9s .4s both' }}
+                >
                   <Magnetic>
                     <a href="#console" className="btn">
                       开始一个新任务 ↗
@@ -193,7 +192,10 @@ export function TaskList() {
                   </Magnetic>
                 </div>
               </div>
-              <div className="ml-auto flex items-center gap-3.5" style={{ animation: 'fadeUp .9s .5s both' }}>
+              <div
+                className="ml-auto flex items-center gap-3.5"
+                style={{ animation: 'fadeUp .9s .5s both' }}
+              >
                 <div className="flex">
                   {AGENT_ORDER.map((agent, index) => (
                     <i
@@ -223,7 +225,10 @@ export function TaskList() {
         </div>
 
         {/* 玻璃应用预览 */}
-        <div className="showcase relative mt-9 grid grid-cols-1 gap-5 lg:grid-cols-[1.25fr_.75fr]" data-rv>
+        <div
+          className="showcase relative mt-9 grid grid-cols-1 gap-5 lg:grid-cols-[1.25fr_.75fr]"
+          data-rv
+        >
           <TiltCard className="glass" rx={4} ry={3}>
             <div className="p-[18px]">
               <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3.5">
@@ -333,15 +338,15 @@ export function TaskList() {
           </p>
         </div>
 
-        <div className="hud-panel mb-5 grid grid-cols-3 divide-x divide-[var(--line)] lg:grid-cols-6" data-rv>
+        <div
+          className="hud-panel mb-5 grid grid-cols-3 divide-x divide-[var(--line)] lg:grid-cols-6"
+          data-rv
+        >
           {telemetry.map((cell) => (
             <div key={cell.label} className="px-4 py-3.5">
               <div className="flex items-center gap-2">
                 {cell.led && <Led color={cell.led} on={(cell.value ?? 0) > 0} />}
-                <CountUp
-                  value={cell.value}
-                  className="display text-xl font-semibold text-ink"
-                />
+                <CountUp value={cell.value} className="display text-xl font-semibold text-ink" />
               </div>
               <p className="micro mt-1">{cell.label}</p>
             </div>
@@ -350,7 +355,12 @@ export function TaskList() {
 
         <div className="grid gap-4 lg:grid-cols-12">
           <Reveal className="lg:col-span-7" delay={0.05}>
-            <HudPanel index="01" title="Launch task" right={<span className="micro">offline mock ready</span>} className="h-full">
+            <HudPanel
+              index="01"
+              title="Launch task"
+              right={<span className="micro">offline mock ready</span>}
+              className="h-full"
+            >
               <textarea
                 value={goal}
                 onChange={(event) => setGoal(event.target.value)}
@@ -378,7 +388,9 @@ export function TaskList() {
                 </Magnetic>
               </div>
               {create.isError && (
-                <p className="mt-2 font-mono text-[11px] text-danger">{(create.error as Error).message}</p>
+                <p className="mt-2 font-mono text-[11px] text-danger">
+                  {(create.error as Error).message}
+                </p>
               )}
             </HudPanel>
           </Reveal>
@@ -393,11 +405,7 @@ export function TaskList() {
                   }))}
                 />
                 <div className="space-y-4">
-                  <Gauge
-                    value={s?.tokens ?? 0}
-                    max={s?.budget_tokens ?? 0}
-                    label="token budget"
-                  />
+                  <Gauge value={s?.tokens ?? 0} max={s?.budget_tokens ?? 0} label="token budget" />
                   <div className="flex items-center gap-3">
                     <span className="micro whitespace-nowrap">tool trace</span>
                     <div className="flex-1">
@@ -409,9 +417,15 @@ export function TaskList() {
             </HudPanel>
           </Reveal>
           <Reveal className="lg:col-span-12" delay={0.1}>
-            <HudPanel index="03" title="Live feed" right={<span className="micro">uptime {s?.uptime_s ?? 0}s</span>}>
+            <HudPanel
+              index="03"
+              title="Live feed"
+              right={<span className="micro">uptime {s?.uptime_s ?? 0}s</span>}
+            >
               {(s?.recent ?? []).length === 0 ? (
-                <p className="py-3 text-center font-mono text-[10px] text-mut">awaiting telemetry…</p>
+                <p className="py-3 text-center font-mono text-[10px] text-mut">
+                  awaiting telemetry…
+                </p>
               ) : (
                 <div className="grid gap-x-6 gap-y-1.5 md:grid-cols-2">
                   {(s?.recent ?? []).map((event) => (
@@ -462,7 +476,10 @@ export function TaskList() {
           {galleryItems.map((item) => {
             const content = (
               <>
-                <div className="relative grid h-[150px] place-items-center overflow-hidden" style={{ background: item.grad }}>
+                <div
+                  className="relative grid h-[150px] place-items-center overflow-hidden"
+                  style={{ background: item.grad }}
+                >
                   <span className="label" style={{ color: item.ink }}>
                     {item.cat.toUpperCase()}
                   </span>
@@ -576,7 +593,8 @@ export function TaskList() {
             <span className="num micro text-electric">05 / TELEMETRY</span>
             <h3 className="display mt-3.5 text-[19px] tracking-tight">真实遥测驱动</h3>
             <p className="mt-2 text-[13px] leading-[1.8] text-ink2">
-              所有仪表接 GET /api/v1/stats 与 SSE；断线指数退避重连，CLI 与看板同屏，绝不展示装饰性假数据。
+              所有仪表接 GET /api/v1/stats 与 SSE；断线指数退避重连，CLI
+              与看板同屏，绝不展示装饰性假数据。
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {['SSE', 'SQLITE WAL', 'LAST-EVENT-ID', 'SEQ DEDUP'].map((step, index) => (
@@ -594,7 +612,10 @@ export function TaskList() {
             <div className="text-[#64748b]">awaiting telemetry… 启动任务后这里显示真实事件</div>
           ) : (
             terminalLines.map((line, index) => (
-              <div key={`${line.time}-${index}`} style={{ animationDelay: `${0.05 + index * 0.15}s` }}>
+              <div
+                key={`${line.time}-${index}`}
+                style={{ animationDelay: `${0.05 + index * 0.15}s` }}
+              >
                 <span className="text-[#64748b]">{line.time}</span>{' '}
                 <span className={TONE_CLASS[line.tone]}>[{line.agent}]</span> {line.text}
               </div>
@@ -606,7 +627,11 @@ export function TaskList() {
       {/* ============ MISSION LOG ============ */}
       <section className="wrap pb-4 pt-14">
         <Reveal>
-          <HudPanel index="04" title="Mission log" right={<span className="micro">{all.length} records</span>}>
+          <HudPanel
+            index="04"
+            title="Mission log"
+            right={<span className="micro">{all.length} records</span>}
+          >
             <div className="overflow-x-auto">
               <table className="w-full text-left font-mono text-[11px]">
                 <thead>
@@ -620,7 +645,10 @@ export function TaskList() {
                 </thead>
                 <tbody>
                   {all.map((task, index) => (
-                    <tr key={task.id} className="border-b border-[var(--line)] transition-colors hover:bg-electric/5">
+                    <tr
+                      key={task.id}
+                      className="border-b border-[var(--line)] transition-colors hover:bg-electric/5"
+                    >
                       <td className="py-2.5 pr-4 text-mut">{String(index + 1).padStart(2, '0')}</td>
                       <td className="max-w-[320px] truncate py-2.5 pr-4">
                         <Link to={`/task/${task.id}`} className="text-ink hover:text-electric">
@@ -628,9 +656,14 @@ export function TaskList() {
                         </Link>
                       </td>
                       <td className="py-2.5 pr-4 text-ink2">{task.mode}</td>
-                      <td className="py-2.5 pr-4 text-ink2">{new Date(task.created_at).toLocaleString()}</td>
+                      <td className="py-2.5 pr-4 text-ink2">
+                        {new Date(task.created_at).toLocaleString()}
+                      </td>
                       <td className="py-2.5">
-                        <span className="flex items-center gap-2" style={{ color: STATUS_COLOR[task.status] }}>
+                        <span
+                          className="flex items-center gap-2"
+                          style={{ color: STATUS_COLOR[task.status] }}
+                        >
                           <Led color={STATUS_COLOR[task.status]} on={task.status === 'running'} />
                           {task.status}
                         </span>

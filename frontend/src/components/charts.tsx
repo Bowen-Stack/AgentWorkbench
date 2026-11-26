@@ -1,4 +1,14 @@
-import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import {
+  Bar,
+  BarChart,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import type { AgentEvent } from '../lib/types'
 import { AGENT_COLORS, AGENT_ORDER } from '../lib/agents'
 
@@ -24,8 +34,20 @@ export function StepsByAgent({ events }: { events: AgentEvent[] }) {
     <div className="h-36">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 4, right: 0, bottom: 0, left: -26 }}>
-          <XAxis dataKey="agent" {...AXIS_STYLE} tick={TICK_STYLE} tickLine={false} axisLine={false} />
-          <YAxis {...AXIS_STYLE} tick={TICK_STYLE} tickLine={false} axisLine={false} allowDecimals={false} />
+          <XAxis
+            dataKey="agent"
+            {...AXIS_STYLE}
+            tick={TICK_STYLE}
+            tickLine={false}
+            axisLine={false}
+          />
+          <YAxis
+            {...AXIS_STYLE}
+            tick={TICK_STYLE}
+            tickLine={false}
+            axisLine={false}
+            allowDecimals={false}
+          />
           <Tooltip
             contentStyle={TOOLTIP_STYLE}
             labelStyle={{ color: '#8a9099' }}

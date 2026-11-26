@@ -14,6 +14,9 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/*.tsbuildinfo
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
 
 # 环境变量与密钥
 .env
@@ -35,3 +38,4 @@ logs/
 .idea/
 .vscode/
 .DS_Store
+coverage.json

@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { AgentEvent } from '../lib/types'
+import { useStreamStore } from './streamStore'
+
+function event(seq: number, type = 'agent.step'): AgentEvent {
+  return {
+    id: `e${seq}`,
+    task_id: 't1',
+    type,
+    agent: 'supervisor',
+    payload: {},
+    seq,
+    ts: '2026-11-26T00:00:00Z',
+  }
+}
+
+const state = () => useStreamStore.getState()
+
+beforeEach(() => {
+  state().reset()
+})
+
+describe('streamStore.append', () => {
+  it('sorts out-of-order events by seq and tracks lastSeq', () => {
+    state().append([event(3), event(1), event(2)])
+    expect(state().events.map((e) => e.seq)).toEqual([1, 2, 3])
+    expect(state().lastSeq).toBe(3)
+  })
+
+  it('deduplicates redelivered seqs', () => {
+    state().append([event(1), event(2)])
+    state().append([event(1), event(2), event(3)])
+    expect(state().events.map((e) => e.seq)).toEqual([1, 2, 3])
+  })
+
+  it('drops stale events at or below lastSeq', () => {
+    state().append([event(5)])
+    const before = state()
+    state().append([event(4), event(5)])
+    expect(state()).toBe(before)
+    expect(state().events).toHaveLength(1)
+  })
+
+  it('keeps state identity when nothing fresh arrives', () => {
+    const before = state()
+    state().append([])
+    expect(state()).toBe(before)
+  })
+
+  it('flags terminal on task.completed and stays terminal', () => {
+    state().append([event(1, 'task.completed')])
+    expect(state().terminal).toBe(true)
+    state().append([event(2)])
+    expect(state().terminal).toBe(true)
+  })
+
+  it.each(['task.failed', 'task.cancelled'])('flags terminal on %s', (type) => {
+    state().append([event(1, type)])
+    expect(state().terminal).toBe(true)
+  })
+
+  it('does not flag terminal for non-terminal events', () => {
+    state().append([event(1, 'agent.completed')])
+    expect(state().terminal).toBe(false)
+  })
+})
+
+describe('streamStore connection lifecycle', () => {
+  it('setConnection updates the connection state', () => {
+    state().setConnection('open')
+    expect(state().connection).toBe('open')
+    state().setConnection('reconnecting')
+    expect(state().connection).toBe('reconnecting')
+  })
+
+  it('reset clears events, seq, terminal and connection', () => {
+    state().append([event(1, 'task.completed')])
+    state().setConnection('closed')
+    state().reset()
+    expect(state()).toMatchObject({
+      connection: 'connecting',
+      events: [],
+      lastSeq: 0,
+      terminal: false,
+    })
+  })
+})

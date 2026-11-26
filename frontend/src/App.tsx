@@ -106,10 +106,7 @@ function App() {
             </Suspense>
           </main>
 
-          <footer
-            id="about"
-            className="mt-16 border-t border-[var(--line)] px-5 py-7 lg:px-8"
-          >
+          <footer id="about" className="mt-16 border-t border-[var(--line)] px-5 py-7 lg:px-8">
             <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-3">
               <span className="micro">agentworkbench · pure-python backend + react console</span>
               <span className="micro">MIT license · built with intentions</span>

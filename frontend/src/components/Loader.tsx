@@ -37,7 +37,15 @@ export function Loader() {
           strokeWidth="1.5"
         />
         <circle cx="24" cy="24" r="5" fill="#0ea5e9" />
-        <circle cx="24" cy="24" r="9" fill="none" stroke="#4f46e5" strokeWidth="0.75" opacity="0.5" />
+        <circle
+          cx="24"
+          cy="24"
+          r="9"
+          fill="none"
+          stroke="#4f46e5"
+          strokeWidth="0.75"
+          opacity="0.5"
+        />
       </svg>
       <p className="mt-5 font-pixel text-2xl text-cyan">{Math.min(100, step * 25)}%</p>
       <div className="mt-4 h-24 space-y-1 font-mono text-[10px] text-slate">

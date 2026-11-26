@@ -73,7 +73,9 @@ export function TaskDetail() {
       <Reveal>
         <header className="hud-panel flex flex-wrap items-center gap-4 px-4 py-3">
           <div className="min-w-0 flex-1">
-            <p className="micro">mission · {task?.mode ?? '—'} · sse {CONNECTION_LABEL[connection]}</p>
+            <p className="micro">
+              mission · {task?.mode ?? '—'} · sse {CONNECTION_LABEL[connection]}
+            </p>
             <h2 className="mt-1 truncate font-tech text-lg font-semibold text-frost">
               {task?.title ?? id?.slice(0, 8)}
             </h2>
@@ -85,7 +87,11 @@ export function TaskDetail() {
             </button>
           )}
           {status === 'running' && (
-            <button disabled={cancel.isPending} onClick={() => cancel.mutate()} className="btn-ghost">
+            <button
+              disabled={cancel.isPending}
+              onClick={() => cancel.mutate()}
+              className="btn-ghost"
+            >
               ABORT
             </button>
           )}

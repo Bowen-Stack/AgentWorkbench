@@ -3,10 +3,18 @@ import type { ReactNode } from 'react'
 export function Corners({ className = 'border-teal/50' }: { className?: string }) {
   return (
     <>
-      <span className={`pointer-events-none absolute left-0 top-0 h-2.5 w-2.5 border-l border-t ${className}`} />
-      <span className={`pointer-events-none absolute right-0 top-0 h-2.5 w-2.5 border-r border-t ${className}`} />
-      <span className={`pointer-events-none absolute bottom-0 left-0 h-2.5 w-2.5 border-b border-l ${className}`} />
-      <span className={`pointer-events-none absolute bottom-0 right-0 h-2.5 w-2.5 border-b border-r ${className}`} />
+      <span
+        className={`pointer-events-none absolute left-0 top-0 h-2.5 w-2.5 border-l border-t ${className}`}
+      />
+      <span
+        className={`pointer-events-none absolute right-0 top-0 h-2.5 w-2.5 border-r border-t ${className}`}
+      />
+      <span
+        className={`pointer-events-none absolute bottom-0 left-0 h-2.5 w-2.5 border-b border-l ${className}`}
+      />
+      <span
+        className={`pointer-events-none absolute bottom-0 right-0 h-2.5 w-2.5 border-b border-r ${className}`}
+      />
     </>
   )
 }
@@ -45,7 +53,11 @@ export function Led({ color, on = true }: { color: string; on?: boolean }) {
   return (
     <span
       className={`inline-block h-1.5 w-1.5 rounded-full ${on ? 'animate-blink' : ''}`}
-      style={{ backgroundColor: color, boxShadow: on ? `0 0 8px ${color}` : 'none', opacity: on ? 1 : 0.3 }}
+      style={{
+        backgroundColor: color,
+        boxShadow: on ? `0 0 8px ${color}` : 'none',
+        opacity: on ? 1 : 0.3,
+      }}
     />
   )
 }

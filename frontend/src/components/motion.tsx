@@ -14,7 +14,11 @@ export function Reveal({
   className?: string
 }) {
   return (
-    <div data-rv className={className} style={delay > 0 ? { animationDelay: `${delay}s` } : undefined}>
+    <div
+      data-rv
+      className={className}
+      style={delay > 0 ? { animationDelay: `${delay}s` } : undefined}
+    >
       {children}
     </div>
   )

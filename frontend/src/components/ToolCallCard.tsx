@@ -19,9 +19,7 @@ export function ToolCallCard({ call }: ToolCallCardProps) {
       <Corners className="border-cyan/40" />
       <div className="flex items-center gap-3 border-b border-hud px-3 py-2">
         <span className="font-mono text-[11px] text-cyan">{call.name}</span>
-        {call.risk_level === 'high' && (
-          <span className="micro text-amber">high risk</span>
-        )}
+        {call.risk_level === 'high' && <span className="micro text-amber">high risk</span>}
         {call.approval && <span className="micro">{APPROVAL_LABEL[call.approval]}</span>}
         {call.duration_ms != null && (
           <span className="ml-auto font-mono text-[10px] text-slate">{call.duration_ms}ms</span>
