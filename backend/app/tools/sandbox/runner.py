@@ -9,12 +9,16 @@ local 模式（AW_SANDBOX_MODE=local，能力降级声明）：subprocess + 超�
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from app.tools.base import Tool
+from app.tools.builtin.artifacts import resolve_safe
+
+_TASK_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
 class RunPythonArgs(BaseModel):
@@ -45,7 +49,9 @@ class SandboxRunPythonTool(Tool):
         self.timeout_s = float(timeout_s + 5)
 
     async def run(self, task_id: str, code: str) -> str:
-        workdir = (self._root / task_id / "sandbox").resolve()
+        if not _TASK_ID_RE.fullmatch(task_id):
+            raise ValueError(f"invalid task_id (expected 32 hex chars): {task_id!r}")
+        workdir = resolve_safe(self._root, f"{task_id}/sandbox")
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "code.py").write_text(code, encoding="utf-8")
         if self._mode == "docker":

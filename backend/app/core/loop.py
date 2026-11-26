@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 
+import structlog
+
 from app.config import Settings
 from app.core.bus import MessageBus
 from app.core.models import AgentPhase, EventType, Message, TaskStatus
@@ -16,6 +18,8 @@ from app.core.state import State, StateMachine
 from app.llm.provider import LLMProvider
 from app.security.egress import check_arguments
 from app.security.policy import ApprovalGate
+
+logger = structlog.get_logger()
 
 GENERIC_SYSTEM_PROMPT = (
     "你是 AgentWorkbench 的执行 Agent。根据用户目标，必要时调用工具收集信息，"
@@ -211,6 +215,9 @@ class Orchestrator:
             raise
         except (BudgetExceededError, MaxStepsError, ApprovalTimeoutError) as exc:
             return await self._fail(state, str(exc))
+        except Exception as exc:  # 编排边界：任何未预期异常都必须落到终态
+            logger.exception("orchestrator run failed", task_id=task_id)
+            return await self._fail(state, f"{type(exc).__name__}: {exc}")
 
     async def _transition(
         self, state: State, machine: StateMachine, target: AgentPhase

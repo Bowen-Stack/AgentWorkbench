@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
+from pathlib import Path
+from typing import Annotated
 
 import httpx
 import typer
@@ -19,6 +22,20 @@ from app.config import get_settings
 
 app = typer.Typer(help="AgentWorkbench · 端到端多 Agent 研究工作台")
 console = Console()
+
+
+@app.callback()
+def _main(
+    env_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--env-file", exists=True, dir_okay=False, help="env 文件（默认 ops/env/local.env 与 .env）"
+        ),
+    ] = None,
+) -> None:
+    if env_file is not None:
+        os.environ["AW_ENV_FILE"] = str(env_file.resolve())
+        get_settings.cache_clear()
 
 _EVENT_STYLE = {
     "agent.started": "bold cyan",

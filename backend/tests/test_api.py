@@ -68,6 +68,32 @@ async def test_task_lifecycle_and_sse_replay(tmp_path: Path) -> None:
             assert stats["budget_tokens"] > 0
 
 
+async def test_invalid_event_cursor_returns_400(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+            task_id = created.json()["id"]
+
+            bad_header = await client.get(
+                f"/api/v1/tasks/{task_id}/events", headers={"Last-Event-ID": "abc"}
+            )
+            assert bad_header.status_code == 400
+
+            negative_after = await client.get(
+                f"/api/v1/tasks/{task_id}/events", params={"after": -1}
+            )
+            assert negative_after.status_code == 400
+
+            negative_header = await client.get(
+                f"/api/v1/tasks/{task_id}/events", headers={"Last-Event-ID": "-3"}
+            )
+            assert negative_header.status_code == 400
+
+
 async def test_research_mode_and_approve_404(tmp_path: Path) -> None:
     app = create_app(
         Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)

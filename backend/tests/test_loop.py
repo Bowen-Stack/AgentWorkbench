@@ -79,6 +79,30 @@ async def test_max_steps_hard_stop(tmp_path: Path) -> None:
     assert state.error == "max steps reached"
 
 
+async def test_orchestrator_unexpected_error_reaches_terminal_state(tmp_path: Path) -> None:
+    class BrokenProvider:
+        async def generate(self, messages, tools=None):
+            raise ConnectionError("simulated network failure")
+
+    settings = _settings(tmp_path)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    gate = ApprovalGate(bus, settings.approval_timeout_s)
+    orchestrator = Orchestrator(
+        BrokenProvider(), default_registry(tmp_path), bus, settings, gate
+    )
+    state = State(task=Task(title="t", goal="验证异常兜底"))
+    try:
+        await orchestrator.run(state)
+    finally:
+        await bus.stop()
+
+    assert state.task.status is TaskStatus.FAILED
+    assert "ConnectionError" in (state.error or "")
+    types = [e.type for e in bus.history(state.task.id)]
+    assert types[-1] is EventType.TASK_FAILED
+
+
 async def test_unpermitted_tool_blocked_but_loop_continues(tmp_path: Path) -> None:
     script = [
         LLMResponse(

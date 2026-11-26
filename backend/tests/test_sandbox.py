@@ -26,18 +26,28 @@ from tests.helpers import docker_available
 
 async def test_local_sandbox_runs_and_writes_artifact(tmp_path: Path) -> None:
     tool = SandboxRunPythonTool(tmp_path, mode="local", timeout_s=10)
+    task_id = "1" * 32
     result = await tool.run(
-        task_id="t1", code="print('hello sandbox')\nopen('out.txt', 'w').write('data')"
+        task_id=task_id, code="print('hello sandbox')\nopen('out.txt', 'w').write('data')"
     )
     assert "hello sandbox" in result
     assert "local 降级模式" in result
-    assert (tmp_path / "t1" / "sandbox" / "out.txt").read_text(encoding="utf-8") == "data"
+    assert (tmp_path / task_id / "sandbox" / "out.txt").read_text(encoding="utf-8") == "data"
+
+
+async def test_sandbox_rejects_traversal_task_id(tmp_path: Path) -> None:
+    tool = SandboxRunPythonTool(tmp_path, mode="local", timeout_s=10)
+    for bad_id in ("../outside", "..", "a" * 31, "A" * 32, str(tmp_path.parent)):
+        with pytest.raises(ValueError, match="invalid task_id"):
+            await tool.run(task_id=bad_id, code="print('pwned')")
+    assert not (tmp_path.parent / "outside").exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 async def test_local_sandbox_timeout_kill(tmp_path: Path) -> None:
     tool = SandboxRunPythonTool(tmp_path, mode="local", timeout_s=1)
     with pytest.raises(TimeoutError):
-        await tool.run(task_id="t2", code="import time; time.sleep(30)")
+        await tool.run(task_id="2" * 32, code="import time; time.sleep(30)")
 
 
 async def test_sandbox_high_risk_forces_approval(tmp_path: Path) -> None:
@@ -53,7 +63,7 @@ async def test_sandbox_high_risk_forces_approval(tmp_path: Path) -> None:
                     tool_calls=[
                         ToolCall(
                             name="sandbox.run_python",
-                            arguments={"task_id": "t3", "code": "print(1)"},
+                            arguments={"task_id": "3" * 32, "code": "print(1)"},
                         )
                     ],
                     tokens=50,
@@ -71,7 +81,7 @@ async def test_sandbox_high_risk_forces_approval(tmp_path: Path) -> None:
         assert "approval timeout" in (state.error or "")
         types = [e.type for e in bus.history(state.task.id)]
         assert EventType.APPROVAL_REQUIRED in types
-        assert not (tmp_path / "t3" / "sandbox" / "code.py").exists()
+        assert not (tmp_path / ("3" * 32) / "sandbox" / "code.py").exists()
     finally:
         await bus.stop()
 
@@ -89,7 +99,7 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
                     tool_calls=[
                         ToolCall(
                             name="sandbox.run_python",
-                            arguments={"task_id": "t4", "code": "print('approved run')"},
+                            arguments={"task_id": "4" * 32, "code": "print('approved run')"},
                         )
                     ],
                     tokens=50,
@@ -129,6 +139,6 @@ async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
         "except OSError:\n"
         "    print('NET_BLOCKED')\n"
     )
-    result = await tool.run(task_id="td", code=code)
+    result = await tool.run(task_id="d" * 32, code=code)
     assert "NET_BLOCKED" in result
     assert "network=none" in result

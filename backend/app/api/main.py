@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
+import structlog
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
@@ -47,10 +48,32 @@ def _sse_event(event: AgentEvent) -> dict[str, str]:
     return {"event": event.type.value, "id": str(event.seq), "data": event.model_dump_json()}
 
 
+logger = structlog.get_logger()
+
+
+def _log_runner_outcome(task_id: str, runner: asyncio.Task) -> None:
+    if runner.cancelled():
+        return
+    exc = runner.exception()
+    if exc is not None:
+        logger.error("task runner escaped without terminal state", task_id=task_id, error=str(exc))
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     configure_tracing(settings.otel_enabled)
+    if settings.llm_api_key is not None:
+        logger.info(
+            "llm mode: real model", model=settings.llm_model, base_url=settings.llm_base_url
+        )
+    else:
+        logger.info("llm mode: mock (offline; set AW_LLM_API_KEY + AW_LLM_BASE_URL to go live)")
+    if settings.sandbox_mode == "local":
+        logger.warning(
+            "SANDBOX DEGRADED: local mode has no network/filesystem isolation; "
+            "model-generated code runs with the current user's privileges"
+        )
     bus = MessageBus(settings.artifacts_dir)
     browser = None
     if settings.browser_mode == "playwright":
@@ -186,7 +209,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="task already started")
         state.set_status(TaskStatus.RUNNING)
         stack = _build_stack(state.task.mode)
-        runners[task_id] = asyncio.create_task(stack.run(state))
+        runner = asyncio.create_task(stack.run(state))
+        runner.add_done_callback(lambda t, tid=task_id: _log_runner_outcome(tid, t))
+        runners[task_id] = runner
         return state.task
 
     @app.post("/api/v1/tasks/{task_id}/approve")
@@ -219,7 +244,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> EventSourceResponse:
         _state_or_404(task_id)
         last_event_id = request.headers.get("last-event-id")
-        start_seq = after if after is not None else int(last_event_id or 0)
+        if after is not None:
+            start_seq = after
+        elif last_event_id is not None:
+            try:
+                start_seq = int(last_event_id)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400, detail="Last-Event-ID header must be an integer"
+                ) from None
+        else:
+            start_seq = 0
+        if start_seq < 0:
+            raise HTTPException(status_code=400, detail="event sequence must be non-negative")
         queue = bus.subscribe(task_id)
 
         async def generator() -> AsyncIterator[dict[str, str]]:
