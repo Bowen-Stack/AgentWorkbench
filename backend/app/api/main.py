@@ -79,7 +79,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings.browser_mode == "playwright":
         from app.tools.browser.playwright import PlaywrightBrowser
 
-        browser = PlaywrightBrowser(settings.browser_headless)
+        browser = PlaywrightBrowser(
+            settings.browser_headless, allowlist=settings.browser_domain_allowlist
+        )
     registry = build_registry(settings, browser)
     gate = ApprovalGate(bus, settings.approval_timeout_s)
     checkpoint = CheckpointStore(settings.checkpoint_db)

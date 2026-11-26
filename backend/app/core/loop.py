@@ -111,6 +111,7 @@ class AgentRunner:
                     continue
 
                 tool = self._registry.get(call.name)
+                call.risk_level = tool.risk if tool else None
                 if tool is not None and tool.risk == "high" and self._role in tool.allowed_roles:
                     status = await self._gate.request(state, call, agent)
                     if status == "timeout":

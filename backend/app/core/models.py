@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 Role = Literal["system", "user", "assistant", "tool"]
 RiskLevel = Literal["low", "high"]
@@ -55,6 +55,7 @@ class EventType(str, Enum):
     STATE_TRANSITION = "state.transition"
     BUDGET_EXCEEDED = "budget.exceeded"
     APPROVAL_REQUIRED = "approval.required"
+    APPROVAL_DECIDED = "approval.decided"
     APPROVAL_TIMEOUT = "approval.timeout"
     INJECTION_BLOCKED = "injection.blocked"
     TASK_COMPLETED = "task.completed"
@@ -102,9 +103,22 @@ class SubTask(BaseModel):
     assignee: Literal["researcher", "coder", "reviewer"]
 
 
+MAX_SUBTASKS = 12
+
+
 class Plan(BaseModel):
     subtasks: list[SubTask]
     termination_criterion: str
+
+    @field_validator("subtasks")
+    @classmethod
+    def _check_subtasks(cls, subtasks: list[SubTask]) -> list[SubTask]:
+        if not 1 <= len(subtasks) <= MAX_SUBTASKS:
+            raise ValueError(f"subtasks must contain 1..{MAX_SUBTASKS} items")
+        ids = [st.id for st in subtasks]
+        if len(set(ids)) != len(ids):
+            raise ValueError("subtask ids must be unique")
+        return subtasks
 
 
 class Citation(BaseModel):

@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import re
+from typing import Any
 
 from app.core.bus import MessageBus
 from app.core.models import (
@@ -17,6 +19,22 @@ from app.core.models import (
     ToolCall,
 )
 from app.core.state import State, StateMachine
+
+_SECRET_KEY_RE = re.compile(r"key|token|secret|password|credential", re.IGNORECASE)
+_MAX_ARG_CHARS = 4000
+
+
+def _redact(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: "***redacted***" if _SECRET_KEY_RE.search(str(k)) else _redact(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, str) and len(value) > _MAX_ARG_CHARS:
+        return value[:_MAX_ARG_CHARS] + f"…[truncated, total {len(value)} chars]"
+    return value
 
 
 class ApprovalGate:
@@ -49,12 +67,24 @@ class ApprovalGate:
                 "tool_call_id": call.id,
                 "name": call.name,
                 "risk_level": call.risk_level,
+                "arguments": _redact(call.arguments),
             },
         )
 
         try:
             approved = await asyncio.wait_for(asyncio.shield(future), self._timeout_s)
             status: ApprovalStatus = "approved" if approved else "rejected"
+            await self._bus.publish(
+                task_id,
+                EventType.APPROVAL_DECIDED,
+                agent=agent,
+                payload={
+                    "approval_id": request.id,
+                    "name": call.name,
+                    "decision": status,
+                    "operator": "user",
+                },
+            )
         except TimeoutError:
             status = "timeout"
             await self._bus.publish(

@@ -14,6 +14,10 @@ class Scheduler:
         self._workers = workers
         self._semaphore = asyncio.Semaphore(concurrency)
 
+    @property
+    def workers(self) -> frozenset[str]:
+        return frozenset(self._workers)
+
     async def execute(self, state: State, subtasks: list[SubTask]) -> list[Result]:
         async def run_one(subtask: SubTask) -> Result:
             worker = self._workers.get(subtask.assignee)
@@ -22,4 +26,9 @@ class Scheduler:
             async with self._semaphore:
                 return await worker.run_subtask(state, subtask)
 
-        return list(await asyncio.gather(*(run_one(st) for st in subtasks)))
+        try:
+            async with asyncio.TaskGroup() as tg:
+                tasks = [tg.create_task(run_one(st)) for st in subtasks]
+        except ExceptionGroup as eg:
+            raise eg.exceptions[0] from eg
+        return [task.result() for task in tasks]

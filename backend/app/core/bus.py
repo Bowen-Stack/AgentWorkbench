@@ -13,7 +13,7 @@ from typing import Any
 
 import structlog
 
-from app.core.models import AgentEvent, EventType
+from app.core.models import TERMINAL_EVENT_TYPES, AgentEvent, EventType
 
 logger = structlog.get_logger()
 
@@ -23,6 +23,7 @@ class MessageBus:
         self._artifacts_dir = Path(artifacts_dir)
         self._seq: dict[str, int] = {}
         self._history: dict[str, list[AgentEvent]] = {}
+        self._terminal: set[str] = set()
         self._subscribers: dict[str, list[asyncio.Queue[AgentEvent]]] = {}
         self._write_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
         self._writer_task: asyncio.Task[None] | None = None
@@ -43,10 +44,15 @@ class MessageBus:
         type: EventType,
         agent: str | None = None,
         payload: dict[str, Any] | None = None,
-    ) -> AgentEvent:
+    ) -> AgentEvent | None:
+        if task_id in self._terminal:
+            logger.warning("event after terminal state dropped", task_id=task_id, type=type.value)
+            return None
         seq = self._seq.get(task_id, 0) + 1
         self._seq[task_id] = seq
         event = AgentEvent(task_id=task_id, type=type, agent=agent, payload=payload or {}, seq=seq)
+        if type in TERMINAL_EVENT_TYPES:
+            self._terminal.add(task_id)
         self._history.setdefault(task_id, []).append(event)
         logger.info("event", task_id=task_id, type=type.value, seq=seq, agent=agent)
         await self._write_queue.put(event)

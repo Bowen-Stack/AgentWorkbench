@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 
+from pydantic import ValidationError
+
 from app.agents.prompts import SUPERVISOR_SYSTEM
 from app.agents.reviewer import Reviewer
 from app.config import Settings
@@ -55,7 +57,7 @@ class Supervisor:
             if state.plan is None:
                 view = ContextProjector.supervisor(state)
                 view.append(Message(role="user", content="请输出任务拆解计划 JSON"))
-                state.plan = await self._structured(state, view, Plan)
+                state.plan = await self._plan_with_retries(state, view)
                 await self._save(state)
             if state.phase is not AgentPhase.RUNNING:
                 machine = StateMachine(state.phase)
@@ -95,10 +97,24 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001 -- 工作流边界：规划/评审解析失败一律转任务失败
             return await self._fail(state, f"{type(exc).__name__}: {exc}")
 
-    async def _structured(self, state: State, messages: list[Message], schema):
-        response = await self._provider.generate(messages)
-        await self._account(state, response)
-        return schema.model_validate_json(response.content or "")
+    async def _plan_with_retries(self, state: State, view: list[Message]) -> Plan:
+        allowed = self._scheduler.workers
+        last_error: Exception | None = None
+        for _ in range(3):
+            response = await self._provider.generate(view)
+            await self._account(state, response)
+            try:
+                plan = Plan.model_validate_json(response.content or "")
+                unknown = sorted({st.assignee for st in plan.subtasks} - allowed)
+                if unknown:
+                    raise ValueError(f"no worker registered for assignee(s): {', '.join(unknown)}")
+                return plan
+            except (ValidationError, ValueError) as exc:
+                last_error = exc
+                view.append(
+                    Message(role="user", content=f"计划不合法：{exc}。请重新输出符合契约的计划 JSON。")
+                )
+        raise ValueError(f"plan invalid after 3 attempts: {last_error}")
 
     async def _aggregate(self, state: State) -> str:
         view = ContextProjector.supervisor(state, include_content=True)

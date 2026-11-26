@@ -1,30 +1,44 @@
 """Playwright 只读浏览器工具集（§5.2.4 / §9 L2）.
 
-白名单操作：fetch_page / search / extract，全部只读；click 默认禁用
-（AW_BROWSER_ALLOW_CLICK=false，交互式浏览列入已知限制）。
-可选域白名单 AW_BROWSER_DOMAIN_ALLOWLIST（空=不限）。
+白名单操作：fetch_page / search / extract，全部只读；不提供交互式浏览。
+URL 策略（security/url_policy）：只允许 http/https，DNS 解析后拒绝内网与保留地址；
+page.route 对每个请求（含重定向与子资源）执行同一策略。
+可选域白名单 AW_BROWSER_DOMAIN_ALLOWLIST（空=不限，支持子域后缀匹配）。
 浏览器句柄是运行时资源，不进 checkpoint；出口一律净化 + data framing。
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from urllib.parse import quote, unquote, urlparse
 
+import structlog
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field
 
 from app.security.sanitize import frame_untrusted, sanitize_html
+from app.security.url_policy import UrlBlockedError, ensure_url_allowed
 from app.tools.base import Tool
+
+logger = structlog.get_logger()
 
 
 class PlaywrightBrowser:
-    """进程级浏览器管理器：懒启动，API lifespan 负责关闭."""
+    """进程级浏览器管理器：懒启动，API lifespan 负责关闭.
 
-    def __init__(self, headless: bool = True) -> None:
+    allow_loopback 是显式测试开关（本地 fixture 伺服在回环地址上），生产恒为 False。
+    """
+
+    def __init__(
+        self, headless: bool = True, allowlist: str = "", allow_loopback: bool = False
+    ) -> None:
         self._headless = headless
         self._playwright = None
         self._browser = None
+        self.allowlist = _parse_allowlist(allowlist)
+        self.allow_loopback = allow_loopback
 
     async def _ensure(self):
         if self._browser is None:
@@ -40,9 +54,38 @@ class PlaywrightBrowser:
             await self._playwright.stop()
             self._playwright = None
 
-    async def fetch_html(self, url: str, timeout_ms: int = 20_000) -> str:
+    async def _resolve_paused(self, client, params: dict) -> None:
+        request_id = params["requestId"]
+        try:
+            await ensure_url_allowed(
+                params["request"]["url"], self.allowlist, allow_loopback=self.allow_loopback
+            )
+        except UrlBlockedError:
+            action = {"errorReason": "BlockedByClient"}
+            method = "Fetch.failRequest"
+        else:
+            action = {}
+            method = "Fetch.continueRequest"
+        try:
+            await client.send(method, {"requestId": request_id, **action})
+        except PlaywrightError:
+            logger.debug("cdp request resolution dropped (page closed)", request_id=request_id)
+
+    async def _new_page(self, url: str):
+        await ensure_url_allowed(url, self.allowlist, allow_loopback=self.allow_loopback)
         browser = await self._ensure()
         page = await browser.new_page()
+        # page.route 不拦截服务端重定向链；CDP Fetch 对每个请求（含 302 目标）都暂停校验
+        client = await page.context.new_cdp_session(page)
+        await client.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
+        client.on(
+            "Fetch.requestPaused",
+            lambda params: asyncio.create_task(self._resolve_paused(client, params)),
+        )
+        return page
+
+    async def fetch_html(self, url: str, timeout_ms: int = 20_000) -> str:
+        page = await self._new_page(url)
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             return await page.content()
@@ -50,8 +93,7 @@ class PlaywrightBrowser:
             await page.close()
 
     async def extract_texts(self, url: str, selector: str, timeout_ms: int = 20_000) -> list[str]:
-        browser = await self._ensure()
-        page = await browser.new_page()
+        page = await self._new_page(url)
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             elements = await page.query_selector_all(selector)
@@ -59,14 +101,6 @@ class PlaywrightBrowser:
             return [t.strip() for t in texts if t.strip()]
         finally:
             await page.close()
-
-
-def _check_domain(url: str, allowlist: frozenset[str]) -> None:
-    if not allowlist:
-        return
-    host = urlparse(url).hostname or ""
-    if host not in allowlist:
-        raise ValueError(f"domain not in allowlist: {host}")
 
 
 def _parse_allowlist(raw: str) -> frozenset[str]:
@@ -100,7 +134,9 @@ class PlaywrightFetchPageTool(Tool):
         self._allowlist = _parse_allowlist(allowlist)
 
     async def run(self, url: str) -> str:
-        _check_domain(url, self._allowlist)
+        await ensure_url_allowed(
+            url, self._allowlist, allow_loopback=self._browser.allow_loopback
+        )
         html = await self._browser.fetch_html(url)
         return frame_untrusted(url, sanitize_html(html, self._max_chars))
 
@@ -141,7 +177,9 @@ class PlaywrightExtractTool(Tool):
         self._allowlist = _parse_allowlist(allowlist)
 
     async def run(self, url: str, selector: str) -> str:
-        _check_domain(url, self._allowlist)
+        await ensure_url_allowed(
+            url, self._allowlist, allow_loopback=self._browser.allow_loopback
+        )
         texts = await self._browser.extract_texts(url, selector)
         joined = "\n".join(texts)[: self._max_chars]
         return frame_untrusted(url, sanitize_html(joined, self._max_chars))

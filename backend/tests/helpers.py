@@ -10,9 +10,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 @contextmanager
-def fixture_server(pages: dict[str, str]) -> Iterator[str]:
+def fixture_server(
+    pages: dict[str, str], redirects: dict[str, str] | None = None
+) -> Iterator[str]:
+    redirects = redirects or {}
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path in redirects:
+                self.send_response(302)
+                self.send_header("Location", redirects[self.path])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             body = pages.get(self.path)
             if body is None:
                 self.send_error(404)

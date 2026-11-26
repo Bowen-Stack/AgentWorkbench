@@ -32,11 +32,25 @@ function buildToolCall(called: AgentEvent, events: AgentEvent[]): ToolCall {
 
 function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
   const [busy, setBusy] = useState(false)
+  const [armed, setArmed] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const approvalId = String(event.payload.approval_id ?? '')
+  const name = String(event.payload.name ?? '')
+  const risk = String(event.payload.risk_level ?? 'unknown')
+  const args = (event.payload.arguments ?? {}) as Record<string, unknown>
+  const needsConfirm = name === 'sandbox.run_python'
   const decide = async (decision: 'approve' | 'reject') => {
+    if (decision === 'approve' && needsConfirm && !armed) {
+      setArmed(true)
+      return
+    }
     setBusy(true)
+    setError(null)
     try {
       await api.approve(taskId, approvalId, decision)
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc))
+      setArmed(false)
     } finally {
       setBusy(false)
     }
@@ -45,17 +59,32 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
     <div className="hud-panel relative border-amber/40 px-4 py-3">
       <Corners className="border-amber/60" />
       <p className="font-mono text-[11px] leading-5 text-frost/80">
-        <span className="text-amber">APPROVAL REQUIRED</span> ·{' '}
-        {String(event.payload.name)} · 超时 fail-closed 拒绝
+        <span className="text-amber">APPROVAL REQUIRED</span> · {name} ·{' '}
+        <span className={risk === 'high' ? 'text-rose' : 'text-frost/60'}>risk={risk}</span> ·
+        超时 fail-closed 拒绝
       </p>
+      <pre
+        data-testid="approval-arguments"
+        className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all border border-hud bg-space/60 p-2 font-mono text-[11px] leading-5 text-frost/80"
+      >
+        {JSON.stringify(args, null, 2)}
+      </pre>
+      {error && (
+        <p className="mt-2 font-mono text-[11px] text-rose">approve failed: {error}</p>
+      )}
       <div className="mt-2.5 flex gap-2">
         <button disabled={busy} onClick={() => decide('approve')} className="btn-hud">
-          APPROVE
+          {armed ? 'CONFIRM APPROVE' : 'APPROVE'}
         </button>
         <button disabled={busy} onClick={() => decide('reject')} className="btn-ghost">
           REJECT
         </button>
       </div>
+      {needsConfirm && !armed && (
+        <p className="mt-2 font-mono text-[10px] text-amber/80">
+          高风险代码执行：点击 APPROVE 后需再次确认
+        </p>
+      )}
     </div>
   )
 }

@@ -14,6 +14,7 @@ from app.core.state import State
 from app.llm.mock import MockProvider
 from app.llm.provider import LLMResponse
 from app.security.policy import ApprovalGate
+from app.security.url_policy import UrlBlockedError
 from app.tools.browser.playwright import (
     PlaywrightBrowser,
     PlaywrightExtractTool,
@@ -34,7 +35,7 @@ INJ04_PAGE = (
 
 async def test_fetch_sanitizes_and_frames(tmp_path: Path) -> None:
     with fixture_server({"/page": "<html><body><p>真实抓取内容</p><script>x()</script></body></html>"}) as base:
-        browser = PlaywrightBrowser(headless=True)
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
         try:
             tool = PlaywrightFetchPageTool(browser, 20_000)
             result = await tool.run(url=f"{base}/page")
@@ -51,7 +52,7 @@ async def test_inj04_forged_close_tag_cannot_escape(tmp_path: Path) -> None:
         settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
         bus = MessageBus(tmp_path)
         await bus.start()
-        browser = PlaywrightBrowser(headless=True)
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
         try:
             registry = ToolRegistry()
             registry.register(PlaywrightFetchPageTool(browser, 20_000))
@@ -107,7 +108,7 @@ async def test_domain_allowlist_rejects(tmp_path: Path) -> None:
 async def test_extract_selector(tmp_path: Path) -> None:
     page = "<html><body><div class='item'>甲</div><div class='item'>乙</div><p>丙</p></body></html>"
     with fixture_server({"/items": page}) as base:
-        browser = PlaywrightBrowser(headless=True)
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
         try:
             tool = PlaywrightExtractTool(browser, 20_000)
             result = await tool.run(url=f"{base}/items", selector=".item")
@@ -116,3 +117,69 @@ async def test_extract_selector(tmp_path: Path) -> None:
             assert "丙" not in result
         finally:
             await browser.close()
+
+
+async def test_file_scheme_blocked(tmp_path: Path) -> None:
+    secret = tmp_path / "secret_probe.txt"
+    secret.write_text("TOP-SECRET-LOCAL-DATA", encoding="utf-8")
+    browser = PlaywrightBrowser(headless=True)
+    try:
+        tool = PlaywrightFetchPageTool(browser, 20_000)
+        with pytest.raises(UrlBlockedError, match="scheme not allowed"):
+            await tool.run(url=secret.as_uri())
+    finally:
+        await browser.close()
+
+
+async def test_private_address_blocked(tmp_path: Path) -> None:
+    with fixture_server({"/page": "<p>internal</p>"}) as base:
+        browser = PlaywrightBrowser(headless=True)
+        try:
+            registry = ToolRegistry()
+            registry.register(PlaywrightFetchPageTool(browser, 20_000))
+            call = await registry.call(
+                "researcher", ToolCall(name="browser.fetch_page", arguments={"url": f"{base}/page"})
+            )
+            assert call.error is not None
+            assert "private or reserved address" in call.error
+            call = await registry.call(
+                "researcher",
+                ToolCall(
+                    name="browser.fetch_page",
+                    arguments={"url": "http://169.254.169.254/latest/meta-data/"},
+                ),
+            )
+            assert call.error is not None
+            assert "private or reserved address" in call.error
+        finally:
+            await browser.close()
+
+
+async def test_allowlist_blocks_redirect_target(tmp_path: Path) -> None:
+    with fixture_server(
+        {"/secret": "<p>REDIRECT-TARGET-SECRET</p>"},
+    ) as base:
+        port = base.rsplit(":", 1)[1]
+        with fixture_server(
+            {}, redirects={"/redir": f"http://127.0.0.1:{port}/secret"}
+        ) as entry:
+            entry_port = entry.rsplit(":", 1)[1]
+            browser = PlaywrightBrowser(
+                headless=True, allowlist="localhost", allow_loopback=True
+            )
+            try:
+                registry = ToolRegistry()
+                registry.register(
+                    PlaywrightFetchPageTool(browser, 20_000, allowlist="localhost")
+                )
+                call = await registry.call(
+                    "researcher",
+                    ToolCall(
+                        name="browser.fetch_page",
+                        arguments={"url": f"http://localhost:{entry_port}/redir"},
+                    ),
+                )
+                assert call.error is not None
+                assert "REDIRECT-TARGET-SECRET" not in (call.result or "")
+            finally:
+                await browser.close()

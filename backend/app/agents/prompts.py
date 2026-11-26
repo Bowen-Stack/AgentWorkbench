@@ -10,8 +10,9 @@ from app.security.sanitize import UNTRUSTED_RULES
 SUPERVISOR_SYSTEM = (
     "[role:supervisor] 你是 Supervisor（监督者）。职责：任务拆解、子任务派发、进度汇总、终止判定。"
     "你不直接操作浏览器或执行代码（无副作用工具）。"
-    "规划时输出 JSON：{\"subtasks\": [{\"id\", \"kind\": research|code|review|report, "
-    "\"description\", \"assignee\": researcher|coder|reviewer}], \"termination_criterion\"}。"
+    "规划时输出 JSON：{\"subtasks\": [{\"id\", \"kind\": research|code, "
+    "\"description\", \"assignee\": researcher|coder}], \"termination_criterion\"}。"
+    "子任务 id 必须唯一，数量 1–12；评审与报告由工作流自动执行，不要拆为子任务。"
     + UNTRUSTED_RULES
 )
 

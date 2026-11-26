@@ -48,6 +48,7 @@ _EVENT_STYLE = {
     "state.transition": "dim",
     "budget.exceeded": "bold red",
     "approval.required": "bold yellow",
+    "approval.decided": "green",
     "approval.timeout": "bold red",
     "injection.blocked": "bold red",
     "task.completed": "bold green",
