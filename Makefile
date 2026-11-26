@@ -32,7 +32,7 @@ typecheck:
 	cd frontend && npm run typecheck
 
 coverage:
-	$(PY) -m pytest backend/tests -q --cov=app --cov-report=json:coverage.json --cov-fail-under=85
+	$(PY) -m pytest backend/tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85
 	$(PY) ops/check_coverage.py coverage.json
 
 e2e:
