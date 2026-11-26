@@ -1,0 +1,85 @@
+# 运行与配置
+
+> 逐项对照 `backend/app/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
+> PLAN.md 附录 A 与 `ops/env/local.env.example`。
+
+## 1. 环境要求
+
+- Python ≥3.12（本机验证 3.14；CI 3.12）；Node ≥22.12（Vite 8 要求；本机验证 24）。
+- 可选：Docker daemon（禁网沙箱）、Playwright Chromium（`playwright install chromium`，真实浏览器模式）。
+- 缺少可选项时自动降级：无 daemon → docker 用例 skip（CI 有 daemon 且预拉镜像）；无 chromium → 浏览器用例 skip。
+
+## 2. 本地跑通
+
+```bash
+pip install -e ".[dev]"
+playwright install chromium        # 可选
+cp ops/env/local.env.example ops/env/local.env   # 填 key 后走真实模型；不填走 mock
+agent-workbench serve              # 或 python -m uvicorn app.api.main:app
+cd frontend && npm ci && npm run dev
+agent-workbench research "调研目标"  # thin client，自动探活/拉起 API
+python -m app.eval                 # 离线评测；--nightly 需真实 key
+python docs/audit/probes.py        # 体检探针复跑
+```
+
+启动日志会声明运行模式：`llm mode: real model`（带模型名与 base_url，**绝不打印 key**）
+或 `llm mode: mock (offline…)`；local 沙箱模式另有醒目降级警告。
+
+## 3. 配置链路（P0 FUNC-06/REL-05）
+
+- 加载顺序：OS 环境变量 > `ops/env/local.env` > `.env`（pydantic-settings，`AW_` 前缀）。
+- **空值视为未设置**（示例文件里的 `AW_LLM_MODEL=` 不会把模型名变成空串）。
+- **未知 `AW_*` 变量拒绝启动**（extra=forbid）；拼错变量名会立刻报错而不是静默忽略。
+- 字段约束启动即校验：concurrency≥1、max_steps≥1、budget_tokens>0、端口 1–65535 等。
+- 配置了 `AW_LLM_API_KEY` 则 `AW_LLM_BASE_URL` 必须非空；key 以 SecretStr 存储，日志/repr 不泄露。
+- 真实 key + `AW_SANDBOX_MODE=local` → 启动拒绝，除非 `AW_ALLOW_INSECURE_SANDBOX=true`。
+- CLI `--env-file <path>` 覆盖 env 文件（经 `AW_ENV_FILE` 传递给自动拉起的 uvicorn 子进程）。
+
+## 4. 环境变量全表
+
+| 变量 | 默认 | 约束/取值 | 说明 |
+|---|---|---|---|
+| AW_LLM_BASE_URL | None | 配 key 时必填非空 | OpenAI 兼容端点 |
+| AW_LLM_API_KEY | None | SecretStr | 配置后走真实模型 |
+| AW_LLM_MODEL | gpt-4o-mini | | 模型名 |
+| AW_TOOL_PROTOCOL | native | native\|json | 工具调用双通道 |
+| AW_MAX_STEPS | 20 | ≥1 | 单 runner 步数上限 |
+| AW_BUDGET_TOKENS | 200000 | >0 | token 预算 |
+| AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
+| AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
+| AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
+| AW_BROWSER_MAX_CONTENT_CHARS | 20000 | >0 | 抓取正文截断 |
+| AW_BROWSER_MODE | fake | fake\|playwright | 浏览器实现 |
+| AW_BROWSER_HEADLESS | true | bool | 无头 |
+| AW_BROWSER_DOMAIN_ALLOWLIST | "" | 逗号分隔域 | 空=不限；子域后缀匹配 |
+| AW_SANDBOX_MODE | docker | docker\|local | local 无隔离（见 SECURITY） |
+| AW_SANDBOX_MEM_LIMIT | 512m | | docker 内存上限 |
+| AW_SANDBOX_TIMEOUT_S | 120 | ≥1 | 沙箱超时 |
+| AW_SANDBOX_IMAGE | python:3.12-slim | | 沙箱镜像 |
+| AW_ALLOW_INSECURE_SANDBOX | false | bool | 显式豁免真实 key+local 拒绝 |
+| AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根（相对工作目录，REL-10 待修） |
+| AW_CHECKPOINT_DB | artifacts/checkpoints.db | 路径 | checkpoint 数据库 |
+| AW_API_HOST | 127.0.0.1 | | 绑定地址（SEC-09 待收口） |
+| AW_API_PORT | 8000 | 1–65535 | |
+| AW_LOG_LEVEL | INFO | | 日志级别 |
+| AW_OTEL_ENABLED | false | bool | OTel 追踪（仅控制台导出，OBS-01 待修） |
+| AW_ENV_FILE | — | 路径（meta） | CLI --env-file 内部使用，非 Settings 字段 |
+
+已删除的死配置：`AW_BROWSER_ALLOW_CLICK`、`AW_LLMFUSE_ENABLED`（P0 FUNC-06；能力本身属 P3 决策）。
+
+## 5. 部署现状
+
+仅开发机双进程。单镜像（多阶段 Dockerfile + FastAPI StaticFiles 托管前端 + compose 编排）
+属 HYG-03（P1）。`ops/docker-compose.yml` 目前只预热沙箱镜像。
+
+## 6. 排障
+
+| 现象 | 原因与处置 |
+|---|---|
+| 填了 key 仍走 mock | P0 前 env 文件不加载；现在确认文件在 `ops/env/local.env` 或 `.env`，看启动日志模式声明 |
+| 启动报 extra_forbidden | env 文件里有未知 `AW_*` 变量（拼错或已删除的死配置） |
+| 启动报 local sandbox refused | 真实 key + local 沙箱被拒；改 docker 或显式豁免 |
+| SSE 返回 400 | Last-Event-ID / after 非法（非整数或负数） |
+| 任务一直 running（旧版本） | P0 前 REL-01 缺陷；现在任何异常都落终态，看 task.failed 的 error |
+| CI docker 用例 ImageNotFound | runner 需预拉 `python:3.12-slim`（ci.yml 已含 pull 步骤） |
+| 浏览器工具报 UrlBlockedError | URL 策略拦截：非 http/https、内网/保留地址、或不在白名单；见 SECURITY.md L2 |

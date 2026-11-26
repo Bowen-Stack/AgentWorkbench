@@ -1,0 +1,90 @@
+# 架构
+
+> 按 P0 修复完成后的代码现状描述。重大决策记为 ADR（第 7 节）。
+> 分层违规与循环依赖的收口（import-linter 契约）属 ARCH-01（P1），本文的依赖方向是**目标**兼现状描述。
+
+## 1. 系统组成
+
+单常驻进程（FastAPI）+  thin client（CLI / React 看板）+ 按需子进程（Docker 沙箱容器、无头 Chromium）。
+
+```
+frontend (React 18 / Vite 8)  ──HTTP/SSE──┐
+cli (Typer / Rich)            ──HTTP/SSE──┤
+                                          ▼
+                              app/api/main.py (FastAPI, lifespan)
+                                          │
+                 ┌────────────┬───────────┼────────────┬─────────────┐
+                 ▼            ▼           ▼            ▼             ▼
+            agents/       core/       security/     tools/        llm/
+         supervisor    loop/bus     policy/url    browser/      mock/openai/
+         researcher    scheduler    sanitize/     sandbox/      replay
+         coder         registry     egress        builtin/
+         reviewer      state
+                 │            │           │            │             │
+                 └────────────┴───────────┴────────────┴─────────────┘
+                                          │
+                              memory/ (checkpoint, context)
+                              observability/ (logging, tracing)
+                              eval/ (golden, judge, runner, safety)
+                                          │
+                                          ▼
+                              artifacts/ (trace.jsonl, sandbox/, checkpoints.db)
+```
+
+## 2. 模块职责
+
+| 模块 | 职责 | 关键约束 |
+|---|---|---|
+| `app/api` | HTTP/SSE 面、任务内存表、runner 生命周期 | 不含编排逻辑；上帝函数拆分属 ARCH-02（P1） |
+| `app/core` | 编排循环、状态机、总线、注册表、调度器、协议模型 | 协议层不依赖 LLM SDK |
+| `app/agents` | 四角色 + 提示词 + Supervisor 工作流 | worker 消息史局部视图 |
+| `app/llm` | Provider 抽象、mock、OpenAI 兼容适配、replay | SDK 只做序列化↔协议适配 |
+| `app/security` | 审批门、URL 策略、净化、出网启发式 | fail-closed |
+| `app/tools` | builtin / browser / sandbox 工具 | 白名单先于执行；异常转协议错误 |
+| `app/memory` | checkpoint（SQLite WAL）、上下文投影 | 编排循环独占写 |
+| `app/observability` | structlog、可选 OTel | 关闭时零开销 |
+| `app/eval` | golden set、judge、nightly 门禁 | 离线确定性 |
+| `frontend/src` | pages / components / hooks / stores / lib | 类型手抄漂移属 ARCH-09（P2） |
+
+## 3. 运行时数据流（research 模式）
+
+1. `POST /tasks` 建任务（内存表）→ `POST /tasks/{id}/start` 创建 runner task。
+2. Supervisor 规划（Plan 校验 + 回喂重试）→ checkpoint。
+3. Scheduler 以 TaskGroup 派发子任务（Semaphore 钳制并发）；worker 走 AgentRunner 工具循环。
+4. 工具调用：白名单 → 出网启发式 → 高风险审批（fail-closed）→ 执行（超时/取消治理）→ 事件写回。
+5. 汇总 → 评审循环（最多 `AW_REVIEW_MAX_ROUNDS` 轮）→ 定稿 → `task.completed`。
+6. 总线单消费者把每个事件 append 到 `artifacts/{task_id}/trace.jsonl`；SSE 订阅者只读广播队列。
+
+**不变量**：seq 按 task 单调递增；终态事件是最后一个事件；任何未预期异常到达终态；
+重启恢复**尚未实现**（FUNC-04，P1）。
+
+## 4. 前端结构
+
+- `pages/`：TaskList（看板）、TaskDetail（事件流 + 成本遥测）、Report（报告页）。
+- `components/`：hud（Gauge/Radar/Sparkline/Led）、EventStream（含审批条）、charts、interaction、motion、Prism3D。
+- `hooks/useSSE.ts`：SSE 订阅与重连；`stores/`：Zustand；`lib/api.ts`：fetch 封装。
+- 看板**只渲染真实遥测或明确空状态**（P0 FUNC-09，有 Vitest 守护）。
+
+## 5. 部署现状
+
+开发机双进程（uvicorn + vite dev，vite 代理 /api）。单镜像部署（多阶段 Dockerfile +
+StaticFiles 托管前端 + compose）属 HYG-03（P1）。`ops/docker-compose.yml` 目前仅预热沙箱镜像。
+
+## 6. 演进方向
+
+P1：服务层与容器（ARCH-02）、任务仓库与事件存储（FUNC-04）、分层契约（ARCH-01）、
+数据交接与依赖图（FUNC-01/02）。P2：包改名 `agent_workbench` + src 布局（ARCH-06）、
+内存治理（REL-03）、前端类型生成（ARCH-09）。详见 ROADMAP.md。
+
+## 7. 决策记录（ADR）
+
+| 编号 | 决策 | 理由 | 状态 |
+|---|---|---|---|
+| ADR-0001 | 单进程 + 进程内总线，不引消息队列 | 单机单用户规模下最简；SSE 天然适配 | 生效 |
+| ADR-0002 | 协议模型与 LLM SDK 解耦，双通道适配 | 可 mock / 可回放 / 可换端点 | 生效 |
+| ADR-0003 | checkpoint 用 SQLite WAL，编排循环独占写 | 单写者避免锁竞争 | 生效（读路径待 FUNC-04） |
+| ADR-0004 | 浏览器拦截用 Chromium CDP `Fetch.requestPaused`，不用 `page.route` | 实测 `page.route` 不拦截服务端重定向链，302 可绕过白名单（P0 SEC-02 回归证实） | 生效（P0） |
+| ADR-0005 | 子任务并发用 `asyncio.TaskGroup`，失败即取消兄弟 | `gather` 留孤儿 worker，破坏终态不变量（P0 REL-02） | 生效（P0） |
+| ADR-0006 | URL 策略集中在 `security/url_policy`，入口 + 逐请求双重执行 | 单一策略源；DNS 后拒内网/保留地址；测试回环开关显式化 | 生效（P0） |
+| ADR-0007 | 配置 fail-fast：字段约束 + SecretStr + 未知变量拒绝 + 真实 key 拒 local 沙箱 | 离谱配置与危险组合在启动时被拒绝（P0 REL-05/SEC-07/FUNC-06） | 生效（P0） |
+| ADR-0008 | 产品形态暂定单机单用户（ROADMAP D1 建议①） | 决定 SEC-09 深度与持久化选型；出现第二个真实使用者时重评 | 待正式拍板（POS-03） |

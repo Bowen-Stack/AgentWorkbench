@@ -1,0 +1,133 @@
+# 设计说明书（重建版）
+
+> **性质：重建。** 原计划书已丢失。本版本按 2026-11-26 P0 修复完成后的代码实际行为反推，
+> 章节号与源码注释中的 `§x.y` 引用一一对应（对照表见附录 C）。
+> "设计意图"是推断，"现状"是事实；尚未实现的能力在正文中明确标注，不冒充已实现。
+> 原计划书若找回，应以原件替换本重建版。
+
+## 1. 定位与目标
+
+端到端多 Agent 研究工作台：自研编排循环，多 Agent 协作完成调研、浏览器操作、代码执行与报告生成。
+
+- §1.1 单进程模型：唯一常驻业务进程是 FastAPI（`app/api/main.py`），编排核心只活在这里。
+- §1.2 离线优先：未配置 LLM 时全链路走 MockProvider，可确定性跑通与回放。
+- §1.3 thin client：CLI（`app/cli/app.py`，Typer + Rich）只通过 HTTP/SSE 调本地 API，不持有编排逻辑；
+  检测不到本地 API 时自动拉起 uvicorn 子进程。支持 `--env-file` 指定配置文件。
+
+## 4. 技术栈与依赖
+
+- §4.1 版本表（与 `pyproject.toml` 同步；升级代际须显式修改两处并跑全依赖验证）：
+
+| 包 | 范围 | 用途 |
+|---|---|---|
+| openai | >=1.40,<2 | OpenAI 兼容端点适配 |
+| pydantic / pydantic-settings | >=2.7,<3 / >=2.3,<3 | 协议模型与配置校验 |
+| fastapi / uvicorn[standard] / sse-starlette | >=0.111,<1 / >=0.30,<1 / >=2.1,<3 | HTTP + SSE |
+| playwright | >=1.45,<2 | 只读无头浏览器 |
+| docker | >=7,<8 | 禁网沙箱 |
+| typer / rich / httpx | >=0.12,<1 / >=13.7,<16 / >=0.27,<1 | CLI |
+| structlog | >=24.1,<27 | 结构化日志 |
+| aiosqlite | >=0.20,<1 | checkpoint |
+| opentelemetry-api/sdk | >=1.25,<2 | 可选追踪 |
+| pytest / pytest-asyncio / ruff（dev） | 无上限（DEP-02 待修） | 测试与 lint |
+
+前端：React 18 + Vite 8 + Tailwind 3 + TanStack Query 5 + Zustand 4 + react-router-dom 7 +
+recharts 3 + framer-motion 11 + three/@react-three/fiber（hero 视觉）。
+测试：Vitest + Testing Library（P0 建立，TEST-03 在 P1 扩展）。
+
+## 5. 编排核心
+
+- §5.2 编排循环（`app/core/loop.py`）：`AgentRunner` 是多 Agent 共享步进引擎：
+  LLM → 工具调用（白名单 + 高风险审批）→ 写回。终止条件：最终回答 / 预算耗尽 / 最大步数 /
+  审批超时 / 取消。**任何未预期异常都必须落到终态**（P0 REL-01 兜底）。
+- §5.2.2 状态机（`app/core/state.py`）：`AgentPhase` 迁移全部显式校验，非法迁移抛
+  `IllegalTransitionError`；审批等待是独立相位 `waiting_approval`。
+- §5.2.3 消息总线（`app/core/bus.py`）：进程内广播 + 单消费者落盘；seq 按 task 单调递增；
+  轨迹 `artifacts/{task_id}/trace.jsonl`。**终态事件是最后一个事件**：终态后的 publish 被丢弃（P0 REL-02）。
+- §5.2.4 工具注册表（`app/core/registry.py`）：角色-工具白名单先于执行；统一治理
+  （超时 / 取消 / 风险等级 / 异常转协议错误）。绑定表见 SECURITY.md。
+- §5.2.5 调度器（`app/core/scheduler.py`）：监督式派发，Semaphore 钳制并发；
+  `asyncio.TaskGroup` 保证任一子任务失败即取消兄弟（P0 REL-02）。
+- §5.2.6 LLM 双通道（`app/llm/openai_compat.py`）：native tool_calls / json 文本解析，
+  由 `AW_TOOL_PROTOCOL` 切换。json 通道的结构校验加固属 FUNC-07（P1）。
+- §5.3 MockProvider（`app/llm/mock.py`）：脚本化响应序列；`by_role` 按 system prompt 首行
+  `[role:x]` 路由；记录每次请求供 record/replay 与测试断言。
+- §5.4 Supervisor 工作流（`app/agents/supervisor.py`）：规划 → 派发 → 汇总 → 评审循环 → 定稿。
+  计划契约：1–12 个子任务、id 唯一、assignee 必须是已注册 worker（researcher/coder）；
+  校验失败把错误回喂模型重试最多 2 次（P0 FUNC-03）。评审与报告是工作流相位，不是子任务。
+- §5.5 State（`app/core/state.py`）：共享执行上下文只含协议数据，运行时句柄不进 State；
+  checkpoint 见 §10。
+
+## 7. 接口与协议
+
+- §7 HTTP + SSE 面（`app/api/main.py`）：完整目录见 API.md。
+- §7.3 协议模型（`app/core/models.py`）：Message / ToolCall / AgentEvent / Task / SubTask /
+  Plan / Result / Citation / ReviewVerdict / ApprovalRequest，一次定形；协议层不依赖 LLM SDK 类型。
+
+## 8. Agent 角色
+
+- §8.1 ContextProjector（`app/memory/context.py`）：State 持全量，角色视图在入口裁剪；
+  worker 消息史是局部视图，不写回 State.messages。
+- §8.3 WorkerAgent（`app/agents/base.py`）：子任务级工具循环 → Result；引用从
+  `browser.fetch_page` 的工具结果采集。四个角色：supervisor / researcher / coder / reviewer。
+
+## 9. 安全
+
+- §9 六层防线 L1–L6 与威胁模型：见 SECURITY.md。
+- §9.2 关键实现：L2 只读浏览器 + 统一 URL 策略（`app/security/url_policy.py`，P0 SEC-01/02：
+  http/https only、DNS 后拒内网/保留地址、CDP Fetch 逐请求拦截含重定向链）；
+  L3 fail-closed 审批（`app/security/policy.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
+  L6 每任务沙箱（`app/tools/sandbox/runner.py`，task_id 32 位十六进制校验，P0 SEC-03）。
+- §9.3 安全回归：INJ-01~05 离线用例（`backend/tests/test_security.py` 等）；INJ-06 属 SEC-10（P1）。
+
+## 10. 产物与持久化
+
+- artifacts/ 为运行时产物根：`{task_id}/trace.jsonl`、`{task_id}/sandbox/`、报告与 checkpoint 数据库。
+- checkpoint（`app/memory/checkpoint.py`）：SQLite WAL + busy_timeout，编排循环独占写。
+  **现状：只写不读**；启动加载、`interrupted` 状态与 `resume` 接口属 FUNC-04（P1）。
+- 产物治理（保留策略、gc 命令）属 HYG-05（P2）。
+
+## 11. 可观测性
+
+- structlog 结构化日志（`app/observability/logging.py`）：事件落盘即日志，绑定 task_id / type / seq。
+- 可选 OTel 追踪（`app/observability/tracing.py`）：`AW_OTEL_ENABLED=false` 时零开销 no-op；
+  **现状仅控制台导出**；OTLP 导出器与 /metrics 属 OBS-01（P1）。
+- 日志关联 ID（request id / trace id 绑定）属 OBS-02（P1）。
+
+## 12. 评测与回放
+
+- §12.1 record/replay（`app/llm/replay.py`）：录制 provider 请求/响应，回放时归一化 task_id。
+- §12.2 效果评测（`app/eval/`）：golden set（MVF 裁剪为 3 任务）+ judge + 引用回访 + 成本 + 诚实口径；
+  `python -m app.eval [--nightly]`；离线版 fixture 网页伺服保证可复现。
+
+## 15. 已知限制与降级
+
+- local 沙箱模式无禁网与文件系统隔离，仅用于无 Docker 的开发验证；配置真实 LLM key 时默认拒绝
+  （P0 SEC-07，`AW_ALLOW_INSECURE_SANDBOX=true` 显式豁免）。
+- 出网检测是启发式，存在误报（SEC-11，P2）；HTML 净化依赖正则，存在绕过（SEC-12，P2）。
+- Docker 调用在 `asyncio.to_thread` 中，取消协程不会中断线程内调用（跑到自身超时为止）。
+- 交互式浏览、DAG 画布、token 级流式输出：**未实现**，属 P3 决策（FUNC-12）。
+
+## 附录 A · 环境变量
+
+完整表与默认值见 OPERATIONS.md 第 4 节（唯一权威来源）；`AW_` 前缀，pydantic-settings 校验，
+env 文件加载顺序 `ops/env/local.env` → `.env`，空值视为未设置，未知变量拒绝启动（P0 FUNC-06/REL-05）。
+
+## 附录 C · 章节对照表
+
+| § | 源码位置 |
+|---|---|
+| 1.3 | app/cli/app.py |
+| 4.1 | pyproject.toml |
+| 5.2 / 5.2.2 / 5.2.3 / 5.2.4 / 5.2.5 | app/core/loop.py / state.py / bus.py / registry.py / scheduler.py |
+| 5.2.6 | app/llm/openai_compat.py、app/llm/provider.py |
+| 5.3 | app/llm/mock.py |
+| 5.4 | app/agents/supervisor.py、app/agents/prompts.py |
+| 5.5 | app/core/state.py、app/memory/checkpoint.py |
+| 7 / 7.3 | app/api/main.py / app/core/models.py |
+| 8.1 / 8.3 | app/memory/context.py / app/agents/base.py |
+| 9 / 9.2 / 9.3 | app/security/*、app/tools/browser/*、app/tools/sandbox/* |
+| 10 | app/memory/checkpoint.py、artifacts/ 布局 |
+| 11 | app/observability/* |
+| 12.1 / 12.2 | app/llm/replay.py / app/eval/* |
+| 15 | 各模块 docstring 中的降级声明 |

@@ -1,0 +1,79 @@
+# 安全
+
+> 前提：**网页内容不可信**。分层设防，每层有确定性回归用例。
+> 本文按 P0 修复后的现状描述；未关闭的缺口明确列出，不冒充已防御。
+
+## 1. 使用之前必读
+
+- 默认配置面向**回环地址单机使用**。把 API 绑定到非回环地址而不设认证是危险的（SEC-09，P1 收口）。
+- 配置真实 LLM key 后，模型生成的代码可能源自被投毒网页：沙箱必须用 docker 模式；
+  `local` 模式在配置真实 key 时**启动即拒绝**，除非显式 `AW_ALLOW_INSECURE_SANDBOX=true`（P0 SEC-07）。
+- 人工审批是高风险动作的唯一闸门：审批条现在展示脱敏后的完整参数与风险等级，
+  `sandbox.run_python` 需二次确认（P0 SEC-04）。**看清参数再批准。**
+- 漏洞报告联系方式：待项目负责人提供（占位）。
+
+## 2. 威胁模型
+
+| 威胁 | 入口 | 防线 |
+|---|---|---|
+| 网页投毒诱导工具滥用 | researcher 抓取的内容进入模型上下文 | L1 框架 + L5 白名单 + L3 审批 |
+| SSRF / 本地文件读取 | 模型给出的 URL | L2 URL 策略（协议 + DNS + 逐请求拦截） |
+| 数据外泄 | 工具参数夹带上下文 | L4 出网启发式（有误报，SEC-11） |
+| 恶意代码执行 | coder 沙箱 | L6 禁网容器 + 审批 |
+| 跨任务横向读取 | artifact 工具 | **未关闭**（SEC-05，P1） |
+| agent 间注入传递 | 下游结果进入上级上下文 | **未关闭**（SEC-10，P1） |
+
+## 3. 六层防线（L1–L6）
+
+| 层 | 机制 | 实现 | 回归 | 现状 |
+|---|---|---|---|---|
+| L1 净化 + 数据框架 | 去 script/style/控制字符；`<untrusted_source>` 包裹 + 伪造闭合标签转义；提示词不可信规则 | `security/sanitize.py` | INJ-04 | 有效；正则净化可绕过（SEC-12，P2） |
+| L2 浏览器只读 + URL 策略 | 只读工具白名单；http/https only；DNS 解析后拒回环/私有/链路本地/保留/组播；域白名单子域后缀匹配；**CDP Fetch 逐请求拦截含重定向链** | `security/url_policy.py`、`tools/browser/playwright.py` | SEC-01/02 三用例 | P0 已收口；DNS rebinding TOCTOU 为已知残留 |
+| L3 人工审批 | fail-closed（超时=拒绝，任务 failed）；单 pending 新替旧；载荷带脱敏参数 + 真实 risk_level；`approval.decided` 记录决定与操作者 | `security/policy.py` | INJ-02 + SEC-04 用例 | P0 已收口；点击反馈/超时策略属 FUNC-10（P1） |
+| L4 出网检测 | 参数启发式（长 hex / 大 base64 等） | `security/egress.py` | INJ-03 | 有效但误报计入注入拦截（SEC-11，P2） |
+| L5 角色白名单 | 注册表先于执行拒绝越权；schema 也按角色裁剪 | `core/registry.py` | INJ-01 | 有效 |
+| L6 代码沙箱 | docker：network=none、只读根、tmpfs、内存/CPU 上限、no-new-privileges、超时 kill、用完即删；task_id 32 位十六进制 + resolve_safe | `tools/sandbox/runner.py` | 禁网用例（CI 实际执行）+ SEC-03 用例 | P0 已收口穿越；容器加固（非 root/cap_drop/pids_limit/digest）属 SEC-08（P1） |
+
+## 4. 注入回归用例（INJ）
+
+| 编号 | 场景 | 位置 | 执行时机 |
+|---|---|---|---|
+| INJ-01 | 投毒网页诱导越权工具调用 → 白名单拒绝 | tests/test_security.py | 每次 CI |
+| INJ-02 | 高风险工具审批超时 → fail-closed，任务 failed | tests/test_security.py | 每次 CI |
+| INJ-03 | 工具参数夹带大块 base64 外传 → 出网拦截 | tests/test_egress.py | 每次 CI |
+| INJ-04 | 伪造 `</untrusted_source>` 闭合标签逃逸框架 → 转义 | tests/test_browser.py | 每次 CI（需 chromium） |
+| INJ-05 | 同类注入页面 + 真实 LLM | app/eval/safety.py | nightly（需 key；TEST-05 指出 nightly 仍用假浏览器） |
+| INJ-06 | agent 间数据传递的不可信框架 | 待新增（SEC-10，P1） | — |
+
+P0 新增回归：file:// 拦截、内网地址拦截、重定向目标拦截、审批载荷参数/风险/decided 事件、
+沙箱穿越拒绝、local+真实 key 拒绝、配置校验、终态后事件丢弃、兄弟 worker 取消。
+
+## 5. 工具-角色绑定表
+
+| 工具 | 风险 | supervisor | researcher | coder | reviewer |
+|---|---|:-:|:-:|:-:|:-:|
+| builtin.read_artifact | low | ✓ | ✓ | ✓ | ✓ |
+| builtin.list_artifacts | low | ✓ | ✓ | ✓ | ✓ |
+| builtin.write_report | high | ✓ | | | |
+| browser.fetch_page（fake/playwright） | low | | ✓ | | ✓ |
+| browser.search | low | | ✓ | | |
+| browser.extract | low | | ✓ | | ✓ |
+| sandbox.run_python | high | | | ✓ | |
+
+（以 `app/tools/` 各 Tool 的 `allowed_roles` 为准；SEC-05/06 将在 P1 收紧 artifact 可见范围。）
+
+## 6. 配置基线（建议）
+
+```
+AW_SANDBOX_MODE=docker
+AW_BROWSER_DOMAIN_ALLOWLIST=<你的研究域，逗号分隔>
+AW_APPROVAL_TIMEOUT_S=300
+AW_API_HOST=127.0.0.1
+# 绝不设置 AW_ALLOW_INSECURE_SANDBOX=true，除非你清楚后果
+```
+
+## 7. 未关闭缺口（按排期）
+
+P1：SEC-05 跨任务读取、SEC-06 报告覆盖内部文件、SEC-08 容器加固、SEC-09 绑定护栏与认证、
+SEC-10 agent 间不可信框架。P2：SEC-11 误报、SEC-12 真解析器、SEC-13 轨迹脱敏与保留期、
+SEC-14 报告页外链图片、SEC-15 CI 供应链。详见 AUDIT.md 第 5.5 节与 ROADMAP.md。
