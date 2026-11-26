@@ -6,6 +6,8 @@ LLMJudge：nightly 真模型门禁用。OfflineJudge：程序化代理，仅离�
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel
 
 from app.core.models import AgentEvent, Message, Result
@@ -63,12 +65,17 @@ def verify_citations(
             page = task.pages.get(citation.url)
             if page is None:
                 continue
-            text = sanitize_html(page, max_chars)
+            text = _normalize_ws(sanitize_html(page, max_chars))
             lines = citation.excerpt.split("\n")
             inner = "\n".join(lines[1:-1]) if len(lines) > _FRAME_LINES else citation.excerpt
-            if inner[:60] and inner[:60] in text:
+            # 真实浏览器 inner_text 与解析器 get_text 的块边界空白不同，归一后比较
+            if inner[:60] and _normalize_ws(inner[:60]) in text:
                 verified += 1
     return verified, total
+
+
+def _normalize_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
 
 
 def cost_metrics(events: list[AgentEvent]) -> dict[str, float]:

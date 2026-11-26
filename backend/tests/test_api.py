@@ -142,3 +142,77 @@ async def test_research_mode_and_approve_404(tmp_path: Path) -> None:
                 json={"approvalId": "missing", "decision": "approve"},
             )
             assert rejected.status_code == 404
+
+
+async def test_delete_and_pagination(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            ids = []
+            for index in range(3):
+                created = await client.post(
+                    "/api/v1/tasks", json={"title": f"t{index}", "goal": "g"}
+                )
+                ids.append(created.json()["id"])
+            await client.post(f"/api/v1/tasks/{ids[0]}/start")
+            state = app.state.states[ids[0]]
+            for _ in range(100):
+                if state.task.status is TaskStatus.COMPLETED:
+                    break
+                await asyncio.sleep(0.02)
+            assert state.task.status is TaskStatus.COMPLETED
+
+            # 分页 + 过滤
+            assert len((await client.get("/api/v1/tasks")).json()) == 3
+            page = (await client.get("/api/v1/tasks", params={"limit": 2})).json()
+            assert [t["id"] for t in page] == ids[:2]
+            rest = (await client.get("/api/v1/tasks", params={"limit": 2, "offset": 2})).json()
+            assert [t["id"] for t in rest] == ids[2:]
+            done = (await client.get("/api/v1/tasks", params={"status": "completed"})).json()
+            assert [t["id"] for t in done] == [ids[0]]
+            assert (await client.get("/api/v1/tasks", params={"limit": 0})).status_code == 422
+            assert (await client.get("/api/v1/tasks", params={"offset": -1})).status_code == 422
+
+            # 删除：仅终态；产物保留，DB 行清除
+            assert (await client.delete(f"/api/v1/tasks/{ids[1]}")).status_code == 409
+            deleted = await client.delete(f"/api/v1/tasks/{ids[0]}")
+            assert deleted.status_code == 200
+            assert deleted.json()["status"] == "deleted"
+            assert (await client.get(f"/api/v1/tasks/{ids[0]}")).status_code == 404
+            assert (await client.delete("/api/v1/tasks/missing")).status_code == 404
+            assert (tmp_path / ids[0]).is_dir()  # 审计产物保留在磁盘
+            container = app.state.container
+            assert await container.repository.load(ids[0]) is None
+            assert await container.event_store.load(ids[0]) == []
+            stats = (await client.get("/api/v1/stats")).json()
+            assert stats["tasks"] == 2
+            assert stats["completed"] == 0
+
+
+async def test_livez_and_readyz(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.get("/livez")).json() == {"status": "ok"}
+            ready = await client.get("/readyz")
+            assert ready.status_code == 200
+            body = ready.json()
+            assert body["status"] == "ready"
+            assert body["checks"]["db_writable"] is True
+            assert body["checks"]["bus_writer"]["alive"] is True
+
+            # REL-06 故障注入：writer 死亡 → /readyz 503，/livez 仍存活
+            writer = app.state.bus._writer_task
+            assert writer is not None
+            writer.cancel()
+            await asyncio.sleep(0)
+            not_ready = await client.get("/readyz")
+            assert not_ready.status_code == 503
+            assert not_ready.json()["checks"]["bus_writer"]["alive"] is False
+            assert (await client.get("/livez")).status_code == 200

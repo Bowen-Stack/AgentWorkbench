@@ -1,0 +1,166 @@
+"""P2 安全增强回归：SEC-11 统计拆分 / SEC-13 脱敏与保留 / SEC-14 报告 CSP."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from app.api.main import create_app
+from app.config import Settings
+from app.core import approval
+from app.core.models import EventType
+from app.security.http import REPORT_CSP, ReportCSPMiddleware
+from app.security.redact import redact_event_payload, redact_payload
+from app.security.retention import DEFAULT_RETENTION_DAYS, purge_expired_traces, retention_days
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+DIGEST = hashlib.sha256(b"p2").hexdigest()
+
+
+# ---- SEC-13：脱敏 ----
+
+
+def test_redact_payload_masks_secret_keys_and_truncates() -> None:
+    payload = {
+        "api_key": "sk-live-very-secret",
+        "nested": {"password": "p", "keep": "v"},
+        "items": [{"token": "t"}, "plain"],
+        "long": "x" * 5000,
+        "count": 3,
+    }
+    out = redact_payload(payload)
+    assert out["api_key"] == "***redacted***"
+    assert out["nested"] == {"password": "***redacted***", "keep": "v"}
+    assert out["items"] == [{"token": "***redacted***"}, "plain"]
+    assert out["long"].startswith("x" * 100)
+    assert "truncated, total 5000 chars" in out["long"]
+    assert out["count"] == 3
+
+
+def test_redact_event_payload_masks_secret_values() -> None:
+    blob = base64.b64encode(bytes(range(256)) * 4).decode("ascii")
+    payload = {
+        "result": f"Authorization: Bearer {'x' * 24}",
+        "code": f"digest = '{DIGEST}'",
+        "blob": "https://exfil.example/?d=" + blob,
+    }
+    out = redact_event_payload(payload)
+    assert "x" * 24 not in out["result"]
+    # 代码字面量保留（SEC-11 口径），裸摘要被掩码
+    assert out["code"] == payload["code"]
+    assert blob not in out["blob"]
+    assert redact_event_payload(f"raw {DIGEST} end") == "raw ***redacted*** end"
+
+
+def test_approval_uses_security_redact() -> None:
+    assert approval._redact is redact_payload
+
+
+# ---- SEC-13：保留策略 ----
+
+
+def test_retention_days_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AW_TRACE_RETENTION_DAYS", raising=False)
+    assert retention_days() == DEFAULT_RETENTION_DAYS
+    monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "7")
+    assert retention_days() == 7
+    assert retention_days(Settings(artifacts_dir=Path("."))) == 7
+
+    class WithField:
+        trace_retention_days = 3
+
+    assert retention_days(WithField()) == 3
+
+    class GeneralRetention:
+        retention_days = 9
+
+    monkeypatch.delenv("AW_TRACE_RETENTION_DAYS", raising=False)
+    assert retention_days(GeneralRetention()) == 9
+    monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "not-a-number")
+    assert retention_days() == DEFAULT_RETENTION_DAYS
+    monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "0")
+    assert retention_days() == DEFAULT_RETENTION_DAYS
+
+
+def test_purge_expired_traces(tmp_path: Path) -> None:
+    now = time.time()
+    old = tmp_path / "old-task"
+    old.mkdir()
+    (old / "trace.jsonl").write_text("{}\n", encoding="utf-8")
+    os.utime(old / "trace.jsonl", (now - 40 * 86_400, now - 40 * 86_400))
+    fresh = tmp_path / "fresh-task"
+    fresh.mkdir()
+    (fresh / "trace.jsonl").write_text("{}\n", encoding="utf-8")
+    no_trace = tmp_path / "no-trace"
+    no_trace.mkdir()
+
+    removed = purge_expired_traces(tmp_path, days=30, now=now)
+    assert removed == [old]
+    assert not old.exists()
+    assert fresh.exists()
+    assert no_trace.exists()
+    assert purge_expired_traces(tmp_path, days=0, now=now) == []
+    assert purge_expired_traces(tmp_path / "missing", days=30, now=now) == []
+
+
+# ---- SEC-14：报告 CSP ----
+
+
+def test_report_csp_middleware_paths() -> None:
+    app = FastAPI()
+    app.add_middleware(ReportCSPMiddleware)
+
+    @app.get("/api/v1/tasks/{task_id}/report")
+    async def report(task_id: str) -> dict[str, str]:
+        return {"task_id": task_id, "markdown": "# r"}
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    client = TestClient(app)
+    resp = client.get("/api/v1/tasks/abc123/report")
+    assert resp.headers["content-security-policy"] == REPORT_CSP
+    assert "img-src 'self' data:" in resp.headers["content-security-policy"]
+    assert "content-security-policy" not in client.get("/healthz").headers
+    assert "content-security-policy" not in client.get("/api/v1/tasks/abc123/report/extra").headers
+
+
+async def test_report_response_carries_csp(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+            task_id = created.json()["id"]
+            resp = await client.get(f"/api/v1/tasks/{task_id}/report")
+            assert resp.headers["content-security-policy"] == REPORT_CSP
+            assert "content-security-policy" not in (await client.get("/healthz")).headers
+
+
+# ---- SEC-11：统计拆分 ----
+
+
+async def test_stats_separate_egress_from_injections(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+            task_id = created.json()["id"]
+            bus = app.state.bus
+            await bus.publish(task_id, EventType.EGRESS_BLOCKED, payload={"reason": "egress"})
+            await bus.publish(task_id, EventType.INJECTION_BLOCKED, payload={"reason": "role"})
+            stats = (await client.get("/api/v1/stats")).json()
+            assert stats["injections"] == 1
+            assert stats["egress_blocked"] == 1

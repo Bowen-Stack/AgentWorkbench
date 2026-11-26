@@ -1,6 +1,7 @@
 """HTTP 路由适配（ARCH-02）：薄处理器，业务逻辑全部在 TaskService.
 
 按资源拆分注册函数：任务生命周期 / SSE 事件流 / 统计与健康检查。
+REL-03：任务分页/过滤 + DELETE（仅终态）；OBS-03：/livez 与 /readyz 分离。
 """
 
 from __future__ import annotations
@@ -9,14 +10,14 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.service import TaskConflict, TaskNotFound, TaskService
 from app.core.bus import MessageBus
-from app.core.models import TERMINAL_EVENT_TYPES, AgentEvent, Task
+from app.core.models import TERMINAL_EVENT_TYPES, AgentEvent, Task, TaskStatus
 from app.core.state import State
 
 
@@ -48,12 +49,27 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
         return await service.create(body.title, body.goal, body.mode)
 
     @app.get("/api/v1/tasks", response_model=list[Task])
-    async def list_tasks() -> list[Task]:
-        return await service.list()
+    async def list_tasks(
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        status: TaskStatus | None = None,
+    ) -> list[Task]:
+        return await service.list(limit=limit, offset=offset, status=status)
 
     @app.get("/api/v1/tasks/{task_id}", response_model=Task)
     async def get_task(task_id: str) -> Task:
         return _state_or_404(service, task_id).task
+
+    @app.delete("/api/v1/tasks/{task_id}")
+    async def delete_task(task_id: str) -> dict[str, str]:
+        """REL-03：仅终态任务可删；DB 行 + 内存状态清除，磁盘产物保留（gc 负责超期清理）."""
+        try:
+            await service.delete(task_id)
+        except TaskNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except TaskConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {"status": "deleted", "task_id": task_id}
 
     @app.post("/api/v1/tasks/{task_id}/start", response_model=Task)
     async def start_task(task_id: str) -> Task:
@@ -121,20 +137,26 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
             start_seq = 0
         if start_seq < 0:
             raise HTTPException(status_code=400, detail="event sequence must be non-negative")
-        queue = bus.subscribe(task_id)
 
         async def generator() -> AsyncIterator[dict[str, str]]:
             sent = start_seq
+            # REL-07：订阅放进生成器内部，整个生命周期都在 try/finally 保护下，
+            # 任何时点被取消都保证 unsubscribe。
+            queue = bus.subscribe(task_id)
             try:
-                history = bus.history(task_id)
-                last_seq = history[-1].seq if history else None
-                for event in bus.events_after(task_id, start_seq):
+                # REL-03：回放超出内存保留窗口时由服务层读 EventStore
+                replayed = await service.replay(task_id, start_seq)
+                retained = bus.history(task_id)
+                last_seq = retained[-1].seq if retained else None
+                if replayed and (last_seq is None or replayed[-1].seq > last_seq):
+                    last_seq = replayed[-1].seq
+                for event in replayed:
                     yield _sse_event(event)
                     sent = event.seq
                     # resume 后历史中段可能有旧的终态事件；只有末尾终态才结束回放
                     if event.type in TERMINAL_EVENT_TYPES and event.seq == last_seq:
                         return
-                if history and history[-1].type in TERMINAL_EVENT_TYPES:
+                if retained and retained[-1].type in TERMINAL_EVENT_TYPES:
                     return
                 while True:
                     try:
@@ -162,6 +184,17 @@ def register_misc_routes(app: FastAPI, service: TaskService) -> None:
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/livez")
+    async def livez() -> dict[str, str]:
+        """OBS-03：进程存活探针——能响应即存活，不检查任何依赖."""
+        return {"status": "ok"}
+
+    @app.get("/readyz")
+    async def readyz() -> JSONResponse:
+        """OBS-03：依赖就绪探针——DB 可写 + 总线 writer 存活；失败返回 503."""
+        report = await service.readyz()
+        return JSONResponse(report, status_code=200 if report["status"] == "ready" else 503)
 
     @app.get("/api/v1/stats")
     async def stats() -> dict[str, Any]:

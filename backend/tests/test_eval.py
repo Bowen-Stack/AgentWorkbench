@@ -1,22 +1,39 @@
-"""评测 harness 确定性回归：离线 golden set 门禁 + 引用回访核验."""
+"""评测 harness 确定性回归：离线 golden set 门禁 + 引用回访核验 + TEST-05 卫生."""
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
+import httpx
 from app.core.models import Citation, Result
-from app.eval.golden import GOLDEN_SET
+from app.eval.fixtures import serve_pages
+from app.eval.golden import GOLDEN_SET, make_script
 from app.eval.judge import OfflineJudge, verify_citations
-from app.eval.runner import gate, run_offline
+from app.eval.runner import cleanup_eval_artifacts, gate, localize_task, run_offline
 
 
 async def test_offline_golden_gate(tmp_path: Path) -> None:
     reports = await run_offline(tmp_path)
-    assert len(reports) == len(GOLDEN_SET) == 3
+    assert len(reports) == len(GOLDEN_SET) >= 5
     assert all(r.completed for r in reports)
     assert all(r.judge.score == 1.0 for r in reports)
     assert all(r.citations_total > 0 and r.citations_verified == r.citations_total for r in reports)
     assert gate(reports)
+
+
+def test_golden_set_is_diverse() -> None:
+    """TEST-05：任务形态不再单一——多页依赖链与列表结构化页面必须在场."""
+    assert len({t.goal for t in GOLDEN_SET}) == len(GOLDEN_SET)
+    assert any(len(t.required_citations) > 1 for t in GOLDEN_SET)
+    assert any("<li>" in html for t in GOLDEN_SET for html in t.pages.values())
+    multi = next(t for t in GOLDEN_SET if len(t.required_citations) > 1)
+    script = make_script(multi)
+    fetches = [
+        c for r in script["researcher"] for c in r.tool_calls if c.name == "browser.fetch_page"
+    ]
+    assert [c.arguments["url"] for c in fetches] == multi.required_citations
 
 
 def test_citation_verification_rejects_mismatch() -> None:
@@ -56,7 +73,71 @@ def test_gate_rejects_incomplete() -> None:
     assert not gate(reports)
 
 
+def test_citation_verification_normalizes_rendered_whitespace() -> None:
+    """真实浏览器 inner_text 的换行块边界 vs 解析器空格连接：归一后仍须核验通过."""
+    task = GOLDEN_SET[4]
+    rendered = (
+        "检索召回评测指标\nrecall@k：前 k 条结果覆盖相关文档的比例\n"
+        "precision@k：前 k 条结果中相关文档的占比"
+    )
+    result = Result(
+        subtask_id="s1",
+        agent="researcher",
+        summary="s",
+        content="c",
+        citations=[
+            Citation(
+                url=task.required_citations[0],
+                excerpt=f'<untrusted_source url="x">\n{rendered}\n</untrusted_source>',
+            )
+        ],
+    )
+    assert verify_citations(task, [result]) == (1, 1)
+
+
 def test_offline_judge_partial() -> None:
     task = GOLDEN_SET[0]
     score = OfflineJudge().score(task, "只有 多 Agent 一个词")
     assert score.score == 0.5
+
+
+def test_localize_task_rewrites_urls() -> None:
+    task = GOLDEN_SET[3]
+    local = localize_task(task, "http://127.0.0.1:9999")
+    assert all(u.startswith("http://127.0.0.1:9999/") for u in local.pages)
+    assert local.required_citations == [
+        "http://127.0.0.1:9999/eval-offline",
+        "http://127.0.0.1:9999/eval-online",
+    ]
+    assert (
+        local.pages["http://127.0.0.1:9999/eval-offline"]
+        == task.pages["https://example.com/eval-offline"]
+    )
+
+
+def test_serve_pages_roundtrip() -> None:
+    with serve_pages({"https://example.com/x": "<p>伺服内容</p>"}) as base:
+        resp = httpx.get(f"{base}/x")
+        assert resp.status_code == 200
+        assert "伺服内容" in resp.text
+        assert httpx.get(f"{base}/missing").status_code == 404
+
+
+def test_cleanup_eval_artifacts_retention(tmp_path: Path) -> None:
+    now = time.time()
+    for i in range(7):
+        run = tmp_path / f"eval-2026010{i}-000000"
+        run.mkdir()
+        (run / "trace.jsonl").write_text("{}", encoding="utf-8")
+        age = (7 - i) * 86_400  # 最旧 7 天
+        os.utime(run, (now - age, now - age))
+    other = tmp_path / "not-eval"
+    other.mkdir()
+
+    removed = cleanup_eval_artifacts(tmp_path, keep_last=5, max_age_days=7)
+    # 超出 keep_last 的 2 个 + 超龄的 1 个（与超量重叠）→ 最旧 2 个被清理
+    assert len(removed) == 2
+    assert not (tmp_path / "eval-20260100-000000").exists()
+    assert (tmp_path / "eval-20260106-000000").exists()
+    assert other.exists()
+    assert cleanup_eval_artifacts(tmp_path / "missing") == []

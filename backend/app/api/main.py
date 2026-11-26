@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import structlog
@@ -23,11 +25,19 @@ from app.api.routes import register_event_routes, register_misc_routes, register
 from app.config import Settings, get_settings
 from app.observability.logging import configure_logging
 from app.observability.tracing import configure_tracing
+from app.security.http import ReportCSPMiddleware
 
 logger = structlog.get_logger()
 
 
 def _log_runtime_mode(settings: Settings) -> None:
+    # REL-10：数据目录已在 Settings 中解析为绝对路径（相对仓库根目录），启动时打印
+    logger.info(
+        "data directories",
+        artifacts_dir=str(settings.artifacts_dir),
+        state_db=str(settings.state_db),
+        checkpoint_db=str(settings.checkpoint_db),
+    )
     if settings.llm_api_key is not None:
         logger.info(
             "llm mode: real model", model=settings.llm_model, base_url=settings.llm_base_url
@@ -80,6 +90,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         TrustedHostMiddleware,
         allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", "test", "testserver"],
     )
+    # SEC-14：报告响应禁外链图片（追踪像素）；前端 img 组件治理另行跟进
+    app.add_middleware(ReportCSPMiddleware)
 
     @app.middleware("http")
     async def bind_request_id(request: Request, call_next):
@@ -115,4 +127,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+# REL-09：导入本模块不再有任何副作用（不读配置、不建实例、不配日志）。
+# 推荐入口：`uvicorn --factory app.api.main:create_app`。
+# 兼容旧式 `uvicorn app.api.main:app`：属性首次被访问时才惰性构建（PEP 562）。
+@lru_cache(maxsize=1)
+def _legacy_app() -> FastAPI:
+    return create_app()
+
+
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return _legacy_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -15,6 +15,9 @@ license = { text = "MIT" }
 # 所依据的 API 不一致。上界同时保证本地与 GitHub runner 解析可复现。
 # 升级代际时须显式修改此处 + 同步 §4.1 版本表 + 跑一次全依赖验证。
 dependencies = [
+    # SEC-12：HTML 净化改用真正的解析器（bs4 + lxml），正则净化存在未闭合标签绕过
+    "beautifulsoup4>=4.12,<5",
+    "lxml>=5.2,<7",
     "openai>=1.40,<2",
     "pydantic>=2.7,<3",
     "pydantic-settings>=2.3,<3",

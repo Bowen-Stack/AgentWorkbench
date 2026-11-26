@@ -1,0 +1,403 @@
+"""P2 规模化 / 卫生验收：REL-03/06/07/08/09/10、HYG-05、OBS-03/04、CODE-07.
+
+- 增量统计与旧全量扫描语义等价（REL-03）
+- 有界内存历史下 SSE 从 EventStore 回放（REL-03）
+- writer 故障经 /readyz 暴露（REL-06 / OBS-03）
+- gc 保留期清理（HYG-05）
+- LLM 延迟 / token 明细 / 成本估算（OBS-04）
+- 导入 api.main 无副作用（REL-09）
+- 数据目录相对仓库根解析（REL-10）
+- local 沙箱超时杀进程树并回收管道（REL-08）
+- tests.helpers 从任意 cwd 可导入（CODE-07）
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import sys
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from app.api.container import AppContainer
+from app.api.main import create_app
+from app.api.service import TaskService, TimedProvider
+from app.config import Settings
+from app.core.models import EventType, LLMResponse, ReviewVerdict, TaskStatus, utcnow
+from app.llm.mock import MockProvider
+from app.observability.metrics import LLMMetrics
+from app.tools.sandbox.runner import SandboxRunPythonTool
+from sse_starlette.sse import AppStatus
+
+_BACKEND = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(autouse=True)
+def _reset_sse_exit_event():
+    # sse-starlette 的全局退出事件绑定首个使用它的事件循环；跨用例必须重置
+    AppStatus.should_exit_event = None
+    yield
+    AppStatus.should_exit_event = None
+
+
+def _settings(tmp_path: Path, **overrides: Any) -> Settings:
+    return Settings(
+        artifacts_dir=tmp_path,
+        checkpoint_db=tmp_path / "ck.db",
+        llm_api_key=None,
+        **overrides,
+    )
+
+
+async def _wait_for(check: Callable[[], Awaitable[bool]], timeout_s: float = 8.0) -> None:
+    async with asyncio.timeout(timeout_s):
+        while not await check():  # noqa: ASYNC110 -- 轮询持久化/落盘状态，无事件可订阅
+            await asyncio.sleep(0.02)
+
+
+def _client(app: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def _run_to_completion(service: TaskService, task_id: str) -> None:
+    await service.start(task_id)
+
+    async def _done() -> bool:
+        return service.get(task_id).task.status is TaskStatus.COMPLETED
+
+    await _wait_for(_done)
+    await service.runners[task_id]
+    # 收尾协程异步落盘：等它结束，避免与删除/gc 竞争
+    if service._finalizers:
+        await asyncio.gather(*tuple(service._finalizers), return_exceptions=True)
+
+
+# ---- REL-03：增量统计与旧全量扫描语义等价 ----
+
+
+async def test_stats_incremental_matches_full_scan(tmp_path: Path) -> None:
+    container = AppContainer(_settings(tmp_path))
+    await container.startup()
+    service = container.service
+    try:
+        task = await service.create("t", "跑通循环", "run")
+        await _run_to_completion(service, task.id)
+        stats = service.stats()
+
+        # 旧语义参考实现：全量扫描历史（迁移前的 stats 逻辑）
+        history = container.bus.history(task.id)
+        totals = {
+            "events": len(history),
+            "tool_calls": 0,
+            "injections": 0,
+            "egress_blocked": 0,
+            "approvals": 0,
+        }
+        per_agent: dict[str, dict[str, int]] = {}
+        latencies: list[dict[str, Any]] = []
+        recent: list[dict[str, Any]] = []
+        for event in history:
+            kind = event.type.value
+            if kind == EventType.TOOL_CALLED.value:
+                totals["tool_calls"] += 1
+            elif kind == EventType.INJECTION_BLOCKED.value:
+                totals["injections"] += 1
+            elif kind == EventType.EGRESS_BLOCKED.value:
+                totals["egress_blocked"] += 1
+            elif kind == EventType.APPROVAL_REQUIRED.value:
+                totals["approvals"] += 1
+            if event.agent:
+                slot = per_agent.setdefault(event.agent, {"steps": 0, "tools": 0, "done": 0})
+                if kind == EventType.AGENT_STEP.value:
+                    slot["steps"] += 1
+                elif kind == EventType.TOOL_CALLED.value:
+                    slot["tools"] += 1
+                elif kind == EventType.AGENT_COMPLETED.value:
+                    slot["done"] += 1
+            if kind == EventType.TOOL_RESULT.value and event.payload.get("duration_ms") is not None:
+                latencies.append(
+                    {"name": event.payload.get("name"), "ms": event.payload["duration_ms"]}
+                )
+            recent.append({"task_id": task.id, "type": kind, "seq": event.seq})
+        for key, value in totals.items():
+            assert stats[key] == value, key
+        assert stats["per_agent"] == per_agent
+        assert stats["latencies"] == latencies[-12:]
+        assert [
+            (i["task_id"], i["type"], i["seq"])
+            for i in sorted(stats["recent"], key=lambda i: i["seq"])
+        ] == [
+            (i["task_id"], i["type"], i["seq"]) for i in sorted(recent[:14], key=lambda i: i["seq"])
+        ]
+        states = list(service.states.values())
+        assert stats["tokens"] == sum(s.tokens_used for s in states)
+        assert stats["steps"] == sum(s.steps for s in states)
+        assert f"aw_events {len(history)}" in service.metrics()
+    finally:
+        await container.shutdown()
+
+
+# ---- REL-03：有界内存历史 + SSE 从 EventStore 回放 ----
+
+
+async def test_sse_replay_from_store_beyond_memory(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path, history_limit=2))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+        tid = created.json()["id"]
+        await client.post(f"/api/v1/tasks/{tid}/start")
+
+        async def _completed() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        await app.state.service.runners[tid]
+
+        async def _persisted() -> bool:
+            stored = await app.state.container.event_store.load(tid)
+            return len(stored) == app.state.bus.counters(tid)["events"]
+
+        await _wait_for(_persisted)
+        assert len(app.state.bus.history(tid)) == 2  # 内存只留最近 2 条
+
+        async with client.stream(
+            "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0}
+        ) as response:
+            body = "".join([chunk async for chunk in response.aiter_text()])
+        ids = [int(line[4:]) for line in body.splitlines() if line.startswith("id: ")]
+        assert ids == list(range(1, ids[-1] + 1))  # 全量回放，无缺口
+        assert "event: agent.started" in body
+        assert "event: task.completed" in body
+        assert app.state.bus._subscribers.get(tid, []) == []  # finally 清理
+
+        async with client.stream(
+            "GET", f"/api/v1/tasks/{tid}/events", headers={"Last-Event-ID": "1"}
+        ) as response:
+            body = "".join([chunk async for chunk in response.aiter_text()])
+        ids = [int(line[4:]) for line in body.splitlines() if line.startswith("id: ")]
+        assert ids[0] == 2
+
+
+# ---- REL-06 / OBS-03：writer 故障经 /readyz 暴露 ----
+
+
+async def test_readyz_reports_writer_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        bus = app.state.bus
+
+        def broken(event: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(bus, "_append_trace", broken)
+        await bus.publish("probe", EventType.AGENT_STEP)
+
+        async def _failed() -> bool:
+            return bus.health()["failures"] > 0
+
+        await _wait_for(_failed)
+        resp = await client.get("/readyz")
+        assert resp.status_code == 200  # writer 仍存活（记录并继续）
+        writer = resp.json()["checks"]["bus_writer"]
+        assert writer["alive"] is True
+        assert writer["failures"] >= 1
+        assert "disk full" in writer["last_error"]
+
+
+async def test_readyz_db_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+
+        async def _not_writable() -> bool:
+            return False
+
+        monkeypatch.setattr(app.state.container.repository, "writable", _not_writable)
+        resp = await client.get("/readyz")
+        assert resp.status_code == 503
+        assert resp.json()["status"] == "not_ready"
+        assert resp.json()["checks"]["db_writable"] is False
+
+
+# ---- HYG-05：gc 保留期清理 ----
+
+
+async def test_gc_retention(tmp_path: Path) -> None:
+    container = AppContainer(_settings(tmp_path, retention_days=30))
+    await container.startup()
+    service = container.service
+    try:
+        old = await service.create("old", "g", "run")
+        await _run_to_completion(service, old.id)
+        fresh = await service.create("fresh", "g", "run")
+        await _run_to_completion(service, fresh.id)
+        pending = await service.create("pending", "g", "run")
+
+        aged = utcnow() - timedelta(days=40)
+        service.get(old.id).task.updated_at = aged
+        service.get(pending.id).task.updated_at = aged  # 非终态：永不清理
+        assert (tmp_path / old.id).is_dir()
+
+        report = await service.gc()
+        assert report == {"removed": [old.id], "retention_days": 30}
+        assert not (tmp_path / old.id).exists()  # 产物目录一并清理
+        assert await container.repository.load(old.id) is None
+        assert await container.event_store.load(old.id) == []
+        assert service.get(fresh.id).task.status is TaskStatus.COMPLETED
+        assert service.get(pending.id).task.status is TaskStatus.PENDING
+
+        assert (await service.gc(retention_days=100))["removed"] == []
+    finally:
+        await container.shutdown()
+
+
+# ---- OBS-04：LLM 延迟 / token 明细 / 成本估算 ----
+
+
+async def test_llm_latency_and_cost_in_stats(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path, cost_per_1k_tokens=2.0))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+        tid = created.json()["id"]
+        await client.post(f"/api/v1/tasks/{tid}/start")
+
+        async def _completed() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        await app.state.service.runners[tid]
+
+        stats = (await client.get("/api/v1/stats")).json()
+        assert stats["llm"]["calls"] == 2  # demo_script：一次工具调用 + 一次总结
+        assert stats["llm"]["avg_ms"] >= 0
+        assert stats["llm"]["tokens"] == stats["tokens"]
+        assert len(stats["llm"]["recent"]) == 2
+        assert stats["cost_per_1k_tokens"] == 2.0
+        assert stats["cost_estimate"] == round(stats["tokens"] / 1000 * 2.0, 6)
+
+        steps = [e for e in app.state.bus.history(tid) if e.type is EventType.AGENT_STEP]
+        assert [e.payload["tokens"] for e in steps] == [120, 80]
+        assert all("duration_ms" in e.payload for e in steps)
+        assert "aw_llm_calls 2" in (await client.get("/metrics")).text
+
+
+async def test_timed_provider_records_structured_calls() -> None:
+    metrics = LLMMetrics()
+    inner = MockProvider([LLMResponse(content='{"approved": true, "comments": ""}', tokens=9)])
+    provider = TimedProvider(inner, "t" * 32, metrics)
+    verdict = await provider.generate_structured([], ReviewVerdict)
+    assert isinstance(verdict, ReviewVerdict)
+    assert verdict.approved is True
+    summary = metrics.summary()
+    assert summary["calls"] == 1
+    assert summary["max_ms"] >= 0
+    metrics.forget("t" * 32)
+    assert metrics.summary()["calls"] == 0
+
+
+# ---- REL-09：导入 api.main 无副作用 ----
+
+
+def test_import_main_has_no_side_effects(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    code = (
+        "import pathlib, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import app.api.main as m\n"
+        "assert 'app' not in vars(m), 'eager app instance at import time'\n"
+        "assert not pathlib.Path(sys.argv[2]).exists(), 'import created data dir'\n"
+        "assert m.app.title == 'AgentWorkbench'\n"
+        "assert m.app is m.app\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AW_")}
+    env["AW_ARTIFACTS_DIR"] = str(data_dir)
+    proc = subprocess.run(  # noqa: S603 -- 测试子进程：sys.executable + 固定参数
+        [sys.executable, "-c", code, str(_BACKEND), str(data_dir)],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# ---- REL-10：数据目录相对仓库根解析 ----
+
+
+def test_relative_data_dirs_resolve_to_repo_root(tmp_path: Path) -> None:
+    settings = Settings(artifacts_dir=Path("artifacts"), llm_api_key=None)
+    assert settings.artifacts_dir.is_absolute()
+    assert settings.artifacts_dir == _REPO_ROOT / "artifacts"
+    assert settings.checkpoint_db == _REPO_ROOT / "artifacts" / "checkpoints.db"
+    assert settings.state_db == _REPO_ROOT / "artifacts" / "workbench.db"
+    custom = Settings(artifacts_dir=tmp_path, checkpoint_db=Path("custom/ck.db"), llm_api_key=None)
+    assert custom.checkpoint_db == (_REPO_ROOT / "custom" / "ck.db").resolve()
+    assert custom.state_db == tmp_path / "workbench.db"
+
+
+# ---- REL-08：local 沙箱超时杀进程树并回收管道 ----
+
+
+async def test_local_sandbox_timeout_kills_process_tree(tmp_path: Path) -> None:
+    tid = "a" * 32
+    workdir = tmp_path / tid / "sandbox"
+    workdir.mkdir(parents=True)
+    (workdir / "child.py").write_text(
+        "import pathlib, time\n"
+        "while True:\n"
+        "    pathlib.Path('child.beat').write_text('beat')\n"
+        "    time.sleep(0.05)\n",
+        encoding="utf-8",
+    )
+    tool = SandboxRunPythonTool(tmp_path, mode="local", timeout_s=2)
+    code = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, 'child.py'])\n"
+        "time.sleep(60)\n"
+    )
+    with pytest.raises(TimeoutError):
+        await tool.run(task_id=tid, code=code)
+    beat = workdir / "child.beat"
+    assert beat.is_file()
+    before = beat.stat().st_mtime_ns
+    await asyncio.sleep(0.5)
+    assert beat.stat().st_mtime_ns == before  # 孙进程随进程树被杀，心跳停止
+    # 管道已回收、事件循环健康：后续沙箱调用仍可用
+    result = await tool.run(task_id="b" * 32, code="print('ok')")
+    assert "ok" in result
+
+
+# ---- CODE-07：tests.helpers 从任意 cwd 可导入 ----
+
+
+def test_helpers_importable_from_foreign_cwd(tmp_path: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AW_")}
+    env.pop("PYTHONPATH", None)
+    proc = subprocess.run(  # noqa: S603 -- 测试子进程：sys.executable + 固定参数
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(_BACKEND / "tests" / "test_sandbox.py"),
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+        ],
+        check=False,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr

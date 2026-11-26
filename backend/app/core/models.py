@@ -77,6 +77,7 @@ class EventType(StrEnum):
     APPROVAL_DECIDED = "approval.decided"
     APPROVAL_TIMEOUT = "approval.timeout"
     INJECTION_BLOCKED = "injection.blocked"
+    EGRESS_BLOCKED = "egress.blocked"
     TASK_COMPLETED = "task.completed"
     TASK_FAILED = "task.failed"
     TASK_CANCELLED = "task.cancelled"

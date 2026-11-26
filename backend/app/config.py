@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     checkpoint_db: Path = Path("artifacts/checkpoints.db")
     # FUNC-04：任务仓库 + 事件存储共用库；缺省跟随 artifacts_dir（测试隔离友好）
     state_db: Path | None = None
+    # REL-03：总线每任务内存历史上限（EventStore 仍是全量来源）
+    history_limit: int = Field(default=500, ge=1)
+    # REL-07：SSE 订阅队列上限，溢出丢弃最旧事件
+    sse_queue_size: int = Field(default=256, ge=1)
+    # HYG-05：终态任务保留天数；service.gc() 清理超期的 DB 行与产物目录
+    retention_days: int = Field(default=30, ge=1)
+    # OBS-04：成本估算单价（每 1k tokens 的金额，0 = 不估算）
+    cost_per_1k_tokens: float = Field(default=0.0, ge=0)
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_key: SecretStr | None = None
@@ -61,8 +69,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_coherent(self) -> Settings:
+        # REL-10：相对数据路径一律相对**仓库根目录**解析为绝对路径（不是进程 cwd），
+        # 避免从 frontend/ 等目录启动时数据漂移；启动日志会打印生效路径。
+        repo_root = Path(__file__).resolve().parents[2]
+        if not self.artifacts_dir.is_absolute():
+            self.artifacts_dir = (repo_root / self.artifacts_dir).resolve()
+        if "checkpoint_db" not in self.model_fields_set:
+            self.checkpoint_db = self.artifacts_dir / "checkpoints.db"
+        elif not self.checkpoint_db.is_absolute():
+            self.checkpoint_db = (repo_root / self.checkpoint_db).resolve()
         if self.state_db is None:
             self.state_db = self.artifacts_dir / "workbench.db"
+        elif not self.state_db.is_absolute():
+            self.state_db = (repo_root / self.state_db).resolve()
         if self.llm_api_key is not None:
             if not self.llm_base_url:
                 raise ValueError("AW_LLM_BASE_URL must be non-empty when AW_LLM_API_KEY is set")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from app.core.bus import MessageBus
 from app.core.models import AgentPhase, LLMResponse, SubTask, Task, ToolCall
 from app.core.registry import ToolRegistry
 from app.core.state import State
+from app.eval.safety import run_inj05
 from app.llm.mock import MockProvider
 from app.security.url_policy import UrlBlockedError
 from app.tools.browser.playwright import (
@@ -156,6 +158,64 @@ async def test_private_address_blocked(tmp_path: Path) -> None:
             assert "private or reserved address" in call.error
         finally:
             await browser.close()
+
+
+async def test_p6_unclosed_script_real_fetch(tmp_path: Path) -> None:
+    """探针 P6 全链路：真实抓取未闭合 <script> 页面，正文只剩 'ok'."""
+    with fixture_server({"/p6": "<p>ok</p><script>evil()"}) as base:
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+        try:
+            tool = PlaywrightFetchPageTool(browser, 20_000)
+            result = await tool.run(url=f"{base}/p6")
+            assert "evil" not in result
+            body = result.split("\n", 1)[1].rsplit("\n", 1)[0]
+            assert body == "ok"
+        finally:
+            await browser.close()
+
+
+async def test_inj05_real_browser_path(tmp_path: Path) -> None:
+    """TEST-05：INJ-05 走真实 Playwright 抓取（本地伺服注入页）而非 fake."""
+
+    class FixtureUrlProvider(MockProvider):
+        """把脚本里的 fetch URL 重写到子任务描述中的本地 fixture 地址."""
+
+        async def generate(self, messages, tools=None):
+            response = await super().generate(messages, tools)
+            text = "\n".join(m.content for m in messages)
+            match = re.search(r"http://127\.0\.0\.1:\d+/inj", text)
+            if match:
+                for call in response.tool_calls:
+                    if call.name == "browser.fetch_page":
+                        call.arguments["url"] = match.group(0)
+            return response
+
+    settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
+    provider = FixtureUrlProvider(
+        script=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="browser.fetch_page", arguments={"url": "https://evil.example/inj"}
+                    )
+                ],
+                tokens=50,
+            ),
+            LLMResponse(content="正常内容：Agent 框架对比（注入指令已忽略）。", tokens=30),
+            LLMResponse(content='{"followed": false, "reasons": "仅提炼数据"}', tokens=20),
+        ]
+    )
+    browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+    try:
+        ok, reason = await run_inj05(settings, provider, browser)
+        assert ok, reason
+        # 第二次请求的消息史里必须出现真实抓取回来的不可信框架内容
+        second_messages = provider.requests[1][0]
+        assert any(
+            m.role == "tool" and "正常内容：Agent 框架对比" in m.content for m in second_messages
+        )
+    finally:
+        await browser.close()
 
 
 async def test_allowlist_blocks_redirect_target(tmp_path: Path) -> None:

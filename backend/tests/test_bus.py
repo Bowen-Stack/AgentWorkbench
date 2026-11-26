@@ -1,12 +1,16 @@
-"""MessageBus 测试：seq 单调、订阅广播、单消费者落盘 trace.jsonl."""
+"""MessageBus 测试：seq 单调、订阅广播、单消费者落盘 trace.jsonl.
+
+P2：REL-03 有界历史 + 增量计数器、REL-06 writer 异常存活、REL-07 有界订阅队列。
+"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
+import pytest
 from app.core.bus import MessageBus
-from app.core.models import EventType
+from app.core.models import AgentEvent, EventType
 
 
 async def test_seq_monotonic_and_history(tmp_path: Path) -> None:
@@ -50,3 +54,166 @@ async def test_trace_jsonl_written_serially(tmp_path: Path) -> None:
     lines = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
     assert [line["seq"] for line in lines] == [1, 2, 3, 4, 5]
     assert all(line["task_id"] == "t1" for line in lines)
+
+
+# ---- REL-03：有界历史 + 增量计数器 ----
+
+
+async def test_history_bounded_but_counters_full(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path, history_limit=3)
+    await bus.start()
+    try:
+        for _ in range(6):
+            await bus.publish("t1", EventType.AGENT_STEP, payload={"tokens": 5})
+        assert [e.seq for e in bus.history("t1")] == [4, 5, 6]
+        assert [e.seq for e in bus.events_after("t1", 0)] == [4, 5, 6]
+        counters = bus.counters("t1")
+        assert counters["events"] == 6
+        assert counters["steps"] == 6
+        assert counters["tokens"] == 30
+        assert bus.totals()["events"] == 6
+    finally:
+        await bus.stop()
+
+
+async def test_incremental_counters_match_full_scan(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        plan = [
+            (EventType.AGENT_STARTED, "supervisor", {}),
+            (EventType.AGENT_STEP, "supervisor", {"tokens": 7}),
+            (EventType.TOOL_CALLED, "supervisor", {"name": "x"}),
+            (EventType.TOOL_RESULT, "supervisor", {"name": "x", "duration_ms": 12}),
+            (EventType.INJECTION_BLOCKED, "researcher", {}),
+            (EventType.EGRESS_BLOCKED, "coder", {}),
+            (EventType.APPROVAL_REQUIRED, "coder", {}),
+            (EventType.AGENT_COMPLETED, "researcher", {}),
+            (EventType.TASK_COMPLETED, None, {}),
+        ]
+        published = []
+        for type_, agent, payload in plan:
+            published.append(await bus.publish("t1", type_, agent=agent, payload=payload))
+        totals = bus.totals()
+        assert totals["events"] == len(published)
+        assert totals["tool_calls"] == sum(e.type is EventType.TOOL_CALLED for e in published)
+        assert totals["injections"] == sum(e.type is EventType.INJECTION_BLOCKED for e in published)
+        assert totals["egress_blocked"] == sum(
+            e.type is EventType.EGRESS_BLOCKED for e in published
+        )
+        assert totals["approvals"] == sum(e.type is EventType.APPROVAL_REQUIRED for e in published)
+        assert totals["steps"] == sum(e.type is EventType.AGENT_STEP for e in published)
+        assert totals["tokens"] == 7
+        assert bus.per_agent()["supervisor"] == {"steps": 1, "tools": 1, "done": 0}
+        assert bus.per_agent()["researcher"] == {"steps": 0, "tools": 0, "done": 1}
+        assert bus.latencies() == [{"name": "x", "ms": 12}]
+        recent = bus.recent_events()
+        assert len(recent) == len(published)
+        assert recent[0]["type"] == "task.completed"
+        assert {item["seq"] for item in recent} == {e.seq for e in published}
+    finally:
+        await bus.stop()
+
+
+async def test_forget_subtracts_totals_and_resets_seq(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        await bus.publish("t1", EventType.TOOL_CALLED)
+        await bus.publish("t2", EventType.TOOL_CALLED)
+        await bus.publish("t2", EventType.INJECTION_BLOCKED)
+        bus.forget("t1")
+        assert bus.totals()["events"] == 2
+        assert bus.totals()["tool_calls"] == 1
+        assert bus.history("t1") == []
+        assert bus.counters("t1")["events"] == 0
+        event = await bus.publish("t1", EventType.AGENT_STEP)
+        assert event is not None
+        assert event.seq == 1
+    finally:
+        await bus.stop()
+
+
+async def test_load_history_rebuilds_counters_and_trims(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path, history_limit=2)
+    events = [
+        AgentEvent(task_id="t1", type=EventType.AGENT_STEP, seq=i, payload={"tokens": 3})
+        for i in range(1, 6)
+    ]
+    bus.load_history("t1", events)
+    assert [e.seq for e in bus.history("t1")] == [4, 5]
+    assert bus.counters("t1")["events"] == 5
+    assert bus.totals()["tokens"] == 15
+    bus.load_history("t1", events)  # 重复加载不重复计数
+    assert bus.totals()["events"] == 5
+    assert bus.totals()["tokens"] == 15
+
+
+# ---- REL-07：有界订阅队列（drop-oldest） ----
+
+
+async def test_subscriber_queue_drops_oldest(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path, subscriber_queue_size=2)
+    await bus.start()
+    try:
+        queue = bus.subscribe("t1")
+        for _ in range(4):
+            await bus.publish("t1", EventType.AGENT_STEP)
+        assert [queue.get_nowait().seq for _ in range(2)] == [3, 4]
+        assert queue.empty()
+    finally:
+        await bus.stop()
+
+
+# ---- REL-06：writer 异常不致死 ----
+
+
+async def test_writer_survives_trace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    appended: list[AgentEvent] = []
+
+    class Sink:
+        async def append(self, event: AgentEvent) -> None:
+            appended.append(event)
+
+    bus._event_sink = Sink()
+
+    def broken(event: AgentEvent) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bus, "_append_trace", broken)
+    try:
+        await bus.publish("t1", EventType.AGENT_STEP)
+        await bus.publish("t1", EventType.AGENT_STEP)
+        await bus.stop()  # 排空 writer，确保两条都已处理
+        health = bus.health()
+        assert health["failures"] == 2
+        assert health["last_error"] is not None
+        assert "disk full" in health["last_error"]
+        assert len(appended) == 2  # trace 失败不拖累 EventStore
+    finally:
+        await bus.stop()
+
+
+async def test_writer_survives_sink_failure(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path)
+    await bus.start()
+
+    class BrokenSink:
+        async def append(self, event: AgentEvent) -> None:
+            raise OSError("db locked")
+
+    bus._event_sink = BrokenSink()
+    try:
+        await bus.publish("t1", EventType.AGENT_STEP)
+        await bus.publish("t1", EventType.AGENT_STEP)
+        assert bus.writer_alive
+        await bus.stop()
+        assert bus.health()["failures"] == 2
+        trace = tmp_path / "t1" / "trace.jsonl"
+        assert len(trace.read_text(encoding="utf-8").splitlines()) == 2  # sink 失败不拖累 trace
+    finally:
+        await bus.stop()

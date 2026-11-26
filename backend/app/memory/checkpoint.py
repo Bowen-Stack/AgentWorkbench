@@ -56,3 +56,13 @@ class CheckpointStore:
             )
             row = await cursor.fetchone()
         return State.model_validate_json(row[0]) if row else None
+
+    async def delete(self, task_id: str) -> None:
+        """REL-03 / HYG-05：删除任务的全部 checkpoint 行."""
+        if not self._db_path.is_file():
+            return
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute("PRAGMA busy_timeout=5000")
+            await db.execute(_SCHEMA)
+            await db.execute("DELETE FROM checkpoints WHERE task_id = ?", (task_id,))
+            await db.commit()

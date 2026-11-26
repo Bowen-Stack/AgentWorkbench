@@ -108,6 +108,16 @@ class _Store:
             await apply_migrations(db)
             yield db
 
+    async def writable(self) -> bool:
+        """OBS-03：就绪探针——取写锁后立即回滚，不改数据也不改 schema."""
+        try:
+            async with self._connect() as db:
+                await db.execute("BEGIN IMMEDIATE")
+                await db.execute("ROLLBACK")
+        except Exception:  # noqa: BLE001 -- 探针：任何失败都视为不可写
+            return False
+        return True
+
 
 class TaskRepository(_Store):
     """任务表：创建 / 启动 / 子任务完成 / 终态时写入，重启后加载并标记 interrupted."""
@@ -168,6 +178,12 @@ class TaskRepository(_Store):
                 await db.commit()
         return ids
 
+    async def delete(self, task_id: str) -> None:
+        """REL-03：删除任务行（调用方负责校验任务已到终态）."""
+        async with self._connect() as db:
+            await db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            await db.commit()
+
 
 def _state_from_row(row: tuple) -> State:
     task = Task(
@@ -222,6 +238,17 @@ class EventStore(_Store):
             rows = await cursor.fetchall()
         return [_event_from_row(row) for row in rows]
 
+    async def load_after(self, task_id: str, seq: int) -> list[AgentEvent]:
+        """REL-03：SSE 回放超出内存保留窗口时，按 (task_id, seq) 索引读全量事件."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
+                "WHERE task_id = ? AND seq > ? ORDER BY seq",
+                (task_id, seq),
+            )
+            rows = await cursor.fetchall()
+        return [_event_from_row(row) for row in rows]
+
     async def load_all(self) -> dict[str, list[AgentEvent]]:
         async with self._connect() as db:
             cursor = await db.execute(
@@ -233,6 +260,12 @@ class EventStore(_Store):
         for row in rows:
             grouped.setdefault(row[0], []).append(_event_from_row(row))
         return grouped
+
+    async def delete(self, task_id: str) -> None:
+        """REL-03：删除任务的全部事件行."""
+        async with self._connect() as db:
+            await db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
+            await db.commit()
 
 
 def _event_from_row(row: tuple) -> AgentEvent:

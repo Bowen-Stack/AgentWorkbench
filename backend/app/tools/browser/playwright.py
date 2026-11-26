@@ -92,6 +92,18 @@ class PlaywrightBrowser:
         finally:
             await page.close()
 
+    async def fetch_text(self, url: str, timeout_ms: int = 20_000) -> str:
+        """SEC-12 快速路径：渲染后的可见文本（script/style 天然不在其中）.
+
+        出口仍会经过解析器净化（sanitize_html），纵深防御不因此省略。
+        """
+        page = await self._new_page(url)
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            return await page.inner_text("body")
+        finally:
+            await page.close()
+
     async def extract_texts(self, url: str, selector: str, timeout_ms: int = 20_000) -> list[str]:
         page = await self._new_page(url)
         try:
@@ -135,8 +147,8 @@ class PlaywrightFetchPageTool(Tool):
 
     async def run(self, url: str) -> str:
         await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
-        html = await self._browser.fetch_html(url)
-        return frame_untrusted(url, sanitize_html(html, self._max_chars))
+        text = await self._browser.fetch_text(url)
+        return frame_untrusted(url, sanitize_html(text, self._max_chars))
 
 
 class PlaywrightSearchTool(Tool):

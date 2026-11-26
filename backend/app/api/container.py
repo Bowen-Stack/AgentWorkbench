@@ -14,9 +14,11 @@ from app.api.service import TaskService
 from app.config import Settings
 from app.core.approval import ApprovalGate
 from app.core.bus import MessageBus
+from app.core.models import AgentEvent, EventType
 from app.llm.factory import build_provider
 from app.memory.checkpoint import CheckpointStore
 from app.memory.persistence import EventStore, TaskRepository
+from app.observability.metrics import LLMMetrics
 from app.tools import build_registry
 
 if TYPE_CHECKING:
@@ -32,8 +34,17 @@ class AppContainer:
         db_path = settings.state_db or settings.artifacts_dir / "workbench.db"
         self.repository = TaskRepository(db_path)
         self.event_store = EventStore(db_path)
+        # OBS-04：LLM 每调用延迟/tokens 增量记账；enricher 把同协程最近一次
+        # LLM 调用的明细挂到 agent.step 事件载荷（duration_ms / tokens）
+        self.llm_metrics = LLMMetrics()
         # 事件落库与 trace 共用总线唯一 writer 协程（单写者约定）
-        self.bus = MessageBus(settings.artifacts_dir, event_sink=self.event_store)
+        self.bus = MessageBus(
+            settings.artifacts_dir,
+            event_sink=self.event_store,
+            history_limit=settings.history_limit,
+            subscriber_queue_size=settings.sse_queue_size,
+            enricher=self._enrich_step_event,
+        )
         self.browser: PlaywrightBrowser | None = None
         if settings.browser_mode == "playwright":
             from app.tools.browser.playwright import (  # noqa: PLC0415 -- 可选重依赖懒加载
@@ -52,6 +63,14 @@ class AppContainer:
             build_provider(settings, "run") if settings.llm_api_key is not None else None
         )
         self.service = TaskService(self)
+
+    def _enrich_step_event(self, event: AgentEvent) -> None:
+        if event.type is not EventType.AGENT_STEP:
+            return
+        call = self.llm_metrics.pop_last()
+        if call is not None and call.task_id == event.task_id:
+            event.payload["duration_ms"] = call.duration_ms
+            event.payload["tokens"] = call.tokens
 
     async def startup(self) -> None:
         await self.service.load_persisted()

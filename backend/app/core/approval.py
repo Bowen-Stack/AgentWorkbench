@@ -7,8 +7,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
-from typing import Any
 
 from app.core.bus import MessageBus
 from app.core.models import (
@@ -19,23 +17,9 @@ from app.core.models import (
     ToolCall,
 )
 from app.core.state import State, StateMachine
+from app.security.redact import redact_payload as _redact
 
-_SECRET_KEY_RE = re.compile(r"key|token|secret|password|credential", re.IGNORECASE)
-_MAX_ARG_CHARS = 4000
 _WAIT_PENDING_TIMEOUT_S = 5.0
-
-
-def _redact(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            k: "***redacted***" if _SECRET_KEY_RE.search(str(k)) else _redact(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_redact(item) for item in value]
-    if isinstance(value, str) and len(value) > _MAX_ARG_CHARS:
-        return value[:_MAX_ARG_CHARS] + f"…[truncated, total {len(value)} chars]"
-    return value
 
 
 class ApprovalGate:

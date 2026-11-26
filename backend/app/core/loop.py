@@ -94,7 +94,7 @@ class AgentRunner:
                     call.error_code = ToolErrorCode.EGRESS_BLOCKED
                     await self._bus.publish(
                         task_id,
-                        EventType.INJECTION_BLOCKED,
+                        EventType.EGRESS_BLOCKED,
                         agent=agent,
                         payload={"name": call.name, "role": self._role, "reason": call.error},
                     )

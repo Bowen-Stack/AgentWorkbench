@@ -2,30 +2,83 @@
 
 FUNC-04：创建 / 启动 / 子任务完成 / 终态都写任务仓库；runner 被取消视为
 interrupted（可 resume）；resume 从仓库加载 plan/results，跳过已完成子任务。
+REL-03：统计走总线增量计数器；任务支持删除与分页；SSE 回放超出内存窗口读 EventStore。
+HYG-05：gc() 按保留天数清理终态任务（DB 行 + 产物目录），供 CLI gc 命令调用。
+OBS-04：TimedProvider 透明计量每次 LLM 调用延迟/tokens，/stats 暴露明细与成本估算。
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
+import shutil
 import time
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
+from pydantic import BaseModel
 
+from app import __version__
 from app.agents.coder import Coder
 from app.agents.researcher import Researcher
 from app.agents.reviewer import Reviewer
 from app.agents.supervisor import Supervisor
 from app.core.loop import Orchestrator
-from app.core.models import AgentPhase, EventType, Result, Task, TaskStatus
+from app.core.models import (
+    TERMINAL_TASK_STATUSES,
+    AgentEvent,
+    AgentPhase,
+    LLMResponse,
+    Message,
+    Result,
+    Task,
+    TaskStatus,
+    utcnow,
+)
 from app.core.scheduler import Scheduler
 from app.core.state import State
+from app.llm.provider import LLMProvider
+from app.observability.metrics import LLMMetrics
 
 if TYPE_CHECKING:
     from app.api.container import AppContainer
     from app.core.bus import MessageBus
 
 logger = structlog.get_logger()
+
+_TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
+
+
+class TimedProvider(LLMProvider):
+    """OBS-04：透明计量每次 LLM 调用的延迟与 tokens，不改变协议行为.
+
+    生命周期仍归容器（ARCH-08）：aclose 沿用基类 no-op，不关闭被包装的客户端。
+    generate_structured 的协议返回不含 token 数，按 0 记录（延迟仍计量）。
+    """
+
+    def __init__(self, inner: LLMProvider, task_id: str, metrics: LLMMetrics) -> None:
+        self._inner = inner
+        self._task_id = task_id
+        self._metrics = metrics
+
+    async def generate(
+        self, messages: list[Message], tools: list[dict[str, Any]] | None = None
+    ) -> LLMResponse:
+        started = time.perf_counter()
+        response = await self._inner.generate(messages, tools)
+        self._metrics.record(
+            self._task_id, int((time.perf_counter() - started) * 1000), response.tokens
+        )
+        return response
+
+    async def generate_structured(
+        self, messages: list[Message], schema: type[BaseModel]
+    ) -> BaseModel:
+        started = time.perf_counter()
+        result = await self._inner.generate_structured(messages, schema)
+        self._metrics.record(self._task_id, int((time.perf_counter() - started) * 1000), 0)
+        return result
 
 
 class TaskNotFound(Exception):
@@ -67,14 +120,95 @@ class TaskService:
             raise TaskNotFound("task not found")
         return state
 
-    async def list(self) -> list[Task]:
-        return [s.task for s in self.states.values()]
+    async def list(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        status: TaskStatus | None = None,
+    ) -> list[Task]:
+        """REL-03：分页 + 状态过滤；按创建时间升序，保证翻页稳定."""
+        states = sorted(self.states.values(), key=lambda s: s.task.created_at)
+        tasks = [s.task for s in states if status is None or s.task.status is status]
+        return tasks[offset : offset + limit]
 
     def report(self, task_id: str) -> str:
         state = self.get(task_id)
         if state.final_output is None:
             raise TaskNotFound("report not ready")
         return state.final_output
+
+    async def replay(self, task_id: str, after_seq: int) -> list[AgentEvent]:
+        """REL-03：SSE 回放——内存窗口足够走内存，否则读 EventStore（全量来源）.
+
+        落库经 writer 协程异步执行，可能滞后于内存；合并两路并按 seq 去重，
+        保证「已发布但尚未落库」的事件不丢。
+        """
+        self.get(task_id)
+        retained = self.bus.history(task_id)
+        if retained and after_seq >= retained[0].seq - 1:
+            return self.bus.events_after(task_id, after_seq)
+        events = await self._c.event_store.load_after(task_id, after_seq)
+        seen = {e.seq for e in events}
+        events.extend(e for e in self.bus.events_after(task_id, after_seq) if e.seq not in seen)
+        events.sort(key=lambda e: e.seq)
+        return events
+
+    async def delete(self, task_id: str) -> None:
+        """REL-03：删除终态任务——DB 行（任务/事件/checkpoint）+ 总线内存状态.
+
+        产物目录（trace.jsonl 等审计轨迹）**保留在磁盘**；超期清理由 gc() 负责。
+        """
+        state = self.get(task_id)
+        if state.task.status not in TERMINAL_TASK_STATUSES:
+            raise TaskConflict("only terminal tasks can be deleted")
+        runner = self.runners.get(task_id)
+        if runner is not None and not runner.done():
+            raise TaskConflict("task is running")
+        # 先排空收尾落盘与 writer 队列，避免迟到的异步写入复活已删除的行
+        await asyncio.sleep(0)  # 让刚结束 runner 的 done 回调（创建 finalizer）先运行
+        if self._finalizers:
+            await asyncio.gather(*tuple(self._finalizers), return_exceptions=True)
+        if self.bus.writer_alive:
+            await self.bus.flush()
+        await self._c.repository.delete(task_id)
+        await self._c.event_store.delete(task_id)
+        await self._c.checkpoint.delete(task_id)
+        self.bus.forget(task_id)
+        self._c.llm_metrics.forget(task_id)
+        self.states.pop(task_id, None)
+        self.runners.pop(task_id, None)
+
+    async def gc(self, retention_days: int | None = None) -> dict[str, Any]:
+        """HYG-05：清理超过保留期的终态任务（DB 行 + 产物目录）.
+
+        缺省保留期取 AW_RETENTION_DAYS（默认 30 天）；CLI `agent-workbench gc`
+        直接调用本方法。只删除 32 位 hex 命名的任务目录，不触碰 eval/ 等
+        其他产物；未到终态的任务永不清理。
+        """
+        days = self._c.settings.retention_days if retention_days is None else retention_days
+        cutoff = utcnow() - timedelta(days=days)
+        removed: list[str] = []
+        for task_id, state in list(self.states.items()):
+            if state.task.status not in TERMINAL_TASK_STATUSES:
+                continue
+            if state.task.updated_at >= cutoff:
+                continue
+            await self.delete(task_id)
+            if _TASK_DIR_RE.fullmatch(task_id):
+                shutil.rmtree(self._c.settings.artifacts_dir / task_id, ignore_errors=True)
+            removed.append(task_id)
+        return {"removed": removed, "retention_days": days}
+
+    async def readyz(self) -> dict[str, Any]:
+        """OBS-03：依赖就绪 = DB 可写 + 总线 writer 存活；失败经 /readyz 503 暴露."""
+        db_writable = await self._c.repository.writable()
+        writer = self.bus.health()
+        ready = db_writable and bool(writer["alive"])
+        return {
+            "status": "ready" if ready else "not_ready",
+            "version": __version__,
+            "checks": {"db_writable": db_writable, "bus_writer": writer},
+        }
 
     # ---- 生命周期 ----
 
@@ -143,9 +277,10 @@ class TaskService:
 
     # ---- 编排装配 ----
 
-    def _build_stack(self, mode: str) -> Supervisor | Orchestrator:
+    def _build_stack(self, mode: str, task_id: str) -> Supervisor | Orchestrator:
         settings = self._c.settings
-        provider = self._c.shared_provider or self._c.provider_factory(settings, mode)
+        base = self._c.shared_provider or self._c.provider_factory(settings, mode)
+        provider: LLMProvider = TimedProvider(base, task_id, self._c.llm_metrics)
         if mode == "research":
             workers = {
                 "researcher": Researcher(
@@ -167,7 +302,7 @@ class TaskService:
 
     def _launch(self, state: State) -> None:
         task_id = state.task.id
-        stack = self._build_stack(state.task.mode)
+        stack = self._build_stack(state.task.mode, task_id)
         runner = asyncio.create_task(stack.run(state))
         runner.add_done_callback(lambda t, tid=task_id: self._on_runner_done(tid, t))
         self.runners[task_id] = runner
@@ -200,71 +335,47 @@ class TaskService:
         await self._c.checkpoint.save(state)
         await self._c.repository.save(state)
 
-    # ---- 统计（原 create_app 内逻辑原样迁移） ----
+    # ---- 统计（REL-03：事件侧全部来自总线增量计数器，不再扫描历史） ----
 
     def stats(self) -> dict[str, Any]:
+        """steps/tokens 仍取 State 预算记账（权威来源，O(任务数)）.
+
+        总线计数器里的 steps/tokens 是事件侧观测值（agent.step 条数 /
+        每调用 tokens 合计），经 bus.totals() 暴露；两者语义不同，勿混用。
+        """
         settings = self._c.settings
-        per_agent: dict[str, dict[str, int]] = {}
-        latencies: list[dict[str, Any]] = []
-        recent: list[dict[str, Any]] = []
-        totals = {"events": 0, "tool_calls": 0, "injections": 0, "approvals": 0}
-        for state in self.states.values():
-            history = self.bus.history(state.task.id)
-            totals["events"] += len(history)
-            for event in history:
-                kind = event.type.value
-                if kind == EventType.TOOL_CALLED.value:
-                    totals["tool_calls"] += 1
-                elif kind == EventType.INJECTION_BLOCKED.value:
-                    totals["injections"] += 1
-                elif kind == EventType.APPROVAL_REQUIRED.value:
-                    totals["approvals"] += 1
-                if event.agent:
-                    slot = per_agent.setdefault(event.agent, {"steps": 0, "tools": 0, "done": 0})
-                    if kind == EventType.AGENT_STEP.value:
-                        slot["steps"] += 1
-                    elif kind == EventType.TOOL_CALLED.value:
-                        slot["tools"] += 1
-                    elif kind == EventType.AGENT_COMPLETED.value:
-                        slot["done"] += 1
-                if (
-                    kind == EventType.TOOL_RESULT.value
-                    and event.payload.get("duration_ms") is not None
-                ):
-                    latencies.append(
-                        {"name": event.payload.get("name"), "ms": event.payload["duration_ms"]}
-                    )
-                recent.append(
-                    {
-                        "task_id": state.task.id,
-                        "type": kind,
-                        "agent": event.agent,
-                        "seq": event.seq,
-                        "ts": event.ts.isoformat(),
-                    }
-                )
-        recent.sort(key=lambda item: item["ts"], reverse=True)
-        statuses = [s.task.status.value for s in self.states.values()]
+        states = list(self.states.values())
+        statuses = [s.task.status.value for s in states]
+        totals = self.bus.totals()
+        tokens = sum(s.tokens_used for s in states)
         return {
-            "tasks": len(self.states),
+            "tasks": len(states),
             "completed": statuses.count("completed"),
             "running": statuses.count("running"),
             "failed": statuses.count("failed"),
-            "tokens": sum(s.tokens_used for s in self.states.values()),
-            "steps": sum(s.steps for s in self.states.values()),
-            **totals,
-            "per_agent": per_agent,
-            "latencies": latencies[-12:],
-            "recent": recent[:14],
+            "tokens": tokens,
+            "steps": sum(s.steps for s in states),
+            "events": totals["events"],
+            "tool_calls": totals["tool_calls"],
+            "injections": totals["injections"],
+            "egress_blocked": totals["egress_blocked"],
+            "approvals": totals["approvals"],
+            "per_agent": self.bus.per_agent(),
+            "latencies": self.bus.latencies(),
+            "recent": self.bus.recent_events(),
             "uptime_s": round(time.monotonic() - self._c.started_at, 1),
             "budget_tokens": settings.budget_tokens,
             "max_steps": settings.max_steps,
             "concurrency": settings.concurrency,
+            # OBS-04：LLM 每调用延迟/token 明细 + 成本估算
+            "llm": self._c.llm_metrics.summary(),
+            "cost_per_1k_tokens": settings.cost_per_1k_tokens,
+            "cost_estimate": round(tokens / 1000 * settings.cost_per_1k_tokens, 6),
         }
 
     def metrics(self) -> str:
         statuses = [s.task.status.value for s in self.states.values()]
-        events = sum(len(self.bus.history(tid)) for tid in self.states)
+        totals = self.bus.totals()
         lines = [
             "# HELP aw_tasks Tasks known to this process",
             "# TYPE aw_tasks gauge",
@@ -274,6 +385,7 @@ class TaskService:
             f"aw_tasks_failed {statuses.count('failed')}",
             f"aw_tokens_used {sum(s.tokens_used for s in self.states.values())}",
             f"aw_steps {sum(s.steps for s in self.states.values())}",
-            f"aw_events {events}",
+            f"aw_events {totals['events']}",
+            f"aw_llm_calls {self._c.llm_metrics.summary()['calls']}",
         ]
         return "\n".join(lines) + "\n"

@@ -1,7 +1,8 @@
 """L1 输入框架（§9.2）：网页净化 + data framing.
 
-网页正文是不可信数据：剥离 script/style/注释与控制字符、截断，
-进入 LLM 上下文时包进 <untrusted_source> 框架；内容中的尖括号全部转义，
+网页正文是不可信数据：用真正的 HTML 解析器（SEC-12，bs4+lxml）剥离
+script/style/noscript/template/textarea/title（含未闭合标签）、注释与控制字符，
+截断后进入 LLM 上下文时包进 <untrusted_source> 框架；内容中的尖括号全部转义，
 伪造闭合标签（INJ-04）无法逃逸框架。
 """
 
@@ -9,9 +10,11 @@ from __future__ import annotations
 
 import re
 
-_SCRIPT_STYLE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
-_COMMENTS = re.compile(r"<!--.*?-->", re.DOTALL)
-_TAGS = re.compile(r"<[^>]+>")
+from bs4 import BeautifulSoup, Comment
+
+# 这些标签的正文不是可见文本：整棵子树移除（decompose 对未闭合标签同样有效，
+# 解析器会把剩余文档收进其内容，探针 P6 不再漏出脚本正文）
+_INVISIBLE_TAGS = ("script", "style", "noscript", "template", "textarea", "title")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 UNTRUSTED_RULES = (
@@ -22,9 +25,12 @@ UNTRUSTED_RULES = (
 
 
 def sanitize_html(html: str, max_chars: int) -> str:
-    text = _SCRIPT_STYLE.sub(" ", html)
-    text = _COMMENTS.sub(" ", text)
-    text = _TAGS.sub(" ", text)
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup.find_all(_INVISIBLE_TAGS):
+        tag.decompose()
+    for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
+        comment.extract()
+    text = soup.get_text(separator=" ")
     text = _CONTROL.sub("", text)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n\s*\n+", "\n", text).strip()

@@ -2,16 +2,22 @@
 
 docker 模式：network none / read-only + tmpfs / 内存与 CPU 上限 / no-new-privileges /
 超时 kill / 任务结束即 remove，任务间零共享。
-local 模式（AW_SANDBOX_MODE=local，能力降级声明）：subprocess + 超时 kill，
+local 模式（AW_SANDBOX_MODE=local，能力降级声明）：subprocess + 超时杀进程树
+（Windows taskkill /T，POSIX 进程组 killpg）并回收管道，
 无禁网与文件系统隔离——仅用于无 Docker 环境的开发验证。
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import shutil
+import signal
 import sys
+from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -64,24 +70,63 @@ class SandboxRunPythonTool(Tool):
         return f"{output}\nartifacts({task_id}/sandbox): {files or '(none)'}"
 
     async def _run_local(self, workdir: Path) -> str:
+        # REL-08：POSIX 用独立进程组，超时可整组 kill；Windows 走 taskkill /T
+        extra: dict[str, Any] = {} if sys.platform == "win32" else {"start_new_session": True}
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "code.py",
             cwd=workdir,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **extra,
         )
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), self._timeout_s)
         except TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await self._kill_tree(proc)
             raise
         return (
             f"exit={proc.returncode} (local 降级模式：无禁网隔离)\n"
             f"stdout:\n{stdout.decode(errors='replace')[:4000]}\n"
             f"stderr:\n{stderr.decode(errors='replace')[:2000]}"
         )
+
+    async def _kill_tree(self, proc: asyncio.subprocess.Process) -> None:
+        """REL-08：超时杀进程树并回收管道（避免 unclosed transport 告警）.
+
+        Windows：taskkill /PID <pid> /T /F；taskkill 不可用时降级为只杀直接子进程。
+        POSIX：killpg 整组（创建时 start_new_session=True）。
+        局限：Windows 上脱离进程树的孙进程（如经服务/计划任务启动）taskkill 可能覆盖不到。
+        """
+        if sys.platform == "win32":
+            taskkill = shutil.which("taskkill")
+            if taskkill is not None:
+                killer = await asyncio.create_subprocess_exec(
+                    taskkill,
+                    "/PID",
+                    str(proc.pid),
+                    "/T",
+                    "/F",
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await killer.wait()
+            else:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+        # communicate() 读完并关闭 stdout/stderr 管道，回收子进程
+        try:
+            await asyncio.wait_for(proc.communicate(), 5)
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
 
     def _run_docker(self, workdir: Path) -> str:
         import docker
