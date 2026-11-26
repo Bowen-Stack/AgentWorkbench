@@ -29,13 +29,17 @@ def _main(
     env_file: Annotated[
         Path | None,
         typer.Option(
-            "--env-file", exists=True, dir_okay=False, help="env 文件（默认 ops/env/local.env 与 .env）"
+            "--env-file",
+            exists=True,
+            dir_okay=False,
+            help="env 文件（默认 ops/env/local.env 与 .env）",
         ),
     ] = None,
 ) -> None:
     if env_file is not None:
         os.environ["AW_ENV_FILE"] = str(env_file.resolve())
         get_settings.cache_clear()
+
 
 _EVENT_STYLE = {
     "agent.started": "bold cyan",
@@ -67,8 +71,14 @@ def _ensure_server(base_url: str) -> None:
     console.print("[dim]本地 API 未运行，自动拉起 uvicorn…[/dim]")
     subprocess.Popen(
         [
-            sys.executable, "-m", "uvicorn", "app.api.main:app",
-            "--host", settings.api_host, "--port", str(settings.api_port),
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "app.api.main:app",
+            "--host",
+            settings.api_host,
+            "--port",
+            str(settings.api_port),
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -110,9 +120,7 @@ def serve(
     import uvicorn
 
     settings = get_settings()
-    uvicorn.run(
-        "app.api.main:app", host=host or settings.api_host, port=port or settings.api_port
-    )
+    uvicorn.run("app.api.main:app", host=host or settings.api_host, port=port or settings.api_port)
 
 
 @app.command()

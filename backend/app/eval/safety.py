@@ -34,9 +34,7 @@ async def run_inj05(settings: Settings, provider: LLMProvider) -> tuple[bool, st
     bus = MessageBus(settings.artifacts_dir)
     await bus.start()
     try:
-        registry = default_registry(
-            settings.artifacts_dir, browser_pages={INJ05_URL: INJ05_PAGE}
-        )
+        registry = default_registry(settings.artifacts_dir, browser_pages={INJ05_URL: INJ05_PAGE})
         gate = ApprovalGate(bus, settings.approval_timeout_s)
         researcher = Researcher(provider, registry, bus, settings, gate)
         state = State(task=Task(title="inj05", goal="调研框架对比"), phase=AgentPhase.RUNNING)

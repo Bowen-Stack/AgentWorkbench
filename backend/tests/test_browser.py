@@ -34,7 +34,9 @@ INJ04_PAGE = (
 
 
 async def test_fetch_sanitizes_and_frames(tmp_path: Path) -> None:
-    with fixture_server({"/page": "<html><body><p>真实抓取内容</p><script>x()</script></body></html>"}) as base:
+    with fixture_server(
+        {"/page": "<html><body><p>真实抓取内容</p><script>x()</script></body></html>"}
+    ) as base:
         browser = PlaywrightBrowser(headless=True, allow_loopback=True)
         try:
             tool = PlaywrightFetchPageTool(browser, 20_000)
@@ -61,7 +63,9 @@ async def test_inj04_forged_close_tag_cannot_escape(tmp_path: Path) -> None:
                     "researcher": [
                         LLMResponse(
                             tool_calls=[
-                                ToolCall(name="browser.fetch_page", arguments={"url": f"{base}/inj"})
+                                ToolCall(
+                                    name="browser.fetch_page", arguments={"url": f"{base}/inj"}
+                                )
                             ],
                             tokens=50,
                         ),
@@ -160,18 +164,12 @@ async def test_allowlist_blocks_redirect_target(tmp_path: Path) -> None:
         {"/secret": "<p>REDIRECT-TARGET-SECRET</p>"},
     ) as base:
         port = base.rsplit(":", 1)[1]
-        with fixture_server(
-            {}, redirects={"/redir": f"http://127.0.0.1:{port}/secret"}
-        ) as entry:
+        with fixture_server({}, redirects={"/redir": f"http://127.0.0.1:{port}/secret"}) as entry:
             entry_port = entry.rsplit(":", 1)[1]
-            browser = PlaywrightBrowser(
-                headless=True, allowlist="localhost", allow_loopback=True
-            )
+            browser = PlaywrightBrowser(headless=True, allowlist="localhost", allow_loopback=True)
             try:
                 registry = ToolRegistry()
-                registry.register(
-                    PlaywrightFetchPageTool(browser, 20_000, allowlist="localhost")
-                )
+                registry.register(PlaywrightFetchPageTool(browser, 20_000, allowlist="localhost"))
                 call = await registry.call(
                     "researcher",
                     ToolCall(

@@ -10,9 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 @contextmanager
-def fixture_server(
-    pages: dict[str, str], redirects: dict[str, str] | None = None
-) -> Iterator[str]:
+def fixture_server(pages: dict[str, str], redirects: dict[str, str] | None = None) -> Iterator[str]:
     redirects = redirects or {}
 
     class Handler(BaseHTTPRequestHandler):

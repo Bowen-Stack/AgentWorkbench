@@ -44,8 +44,7 @@ class CheckpointStore:
             await db.execute("PRAGMA busy_timeout=5000")
             await db.execute(_SCHEMA)
             cursor = await db.execute(
-                "SELECT state_json FROM checkpoints WHERE task_id = ? "
-                "ORDER BY seq DESC LIMIT 1",
+                "SELECT state_json FROM checkpoints WHERE task_id = ? ORDER BY seq DESC LIMIT 1",
                 (task_id,),
             )
             row = await cursor.fetchone()

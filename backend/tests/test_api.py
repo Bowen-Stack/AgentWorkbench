@@ -32,7 +32,9 @@ async def test_task_lifecycle_and_sse_replay(tmp_path: Path) -> None:
             state = app.state.states[task_id]
             for _ in range(100):
                 if state.task.status in (
-                    TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
                 ):
                     break
                 await asyncio.sleep(0.02)
@@ -75,9 +77,7 @@ async def test_oversized_goal_rejected(tmp_path: Path) -> None:
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            resp = await client.post(
-                "/api/v1/tasks", json={"title": "t", "goal": "x" * 2_000_000}
-            )
+            resp = await client.post("/api/v1/tasks", json={"title": "t", "goal": "x" * 2_000_000})
             assert resp.status_code == 422
 
 
@@ -125,7 +125,9 @@ async def test_research_mode_and_approve_404(tmp_path: Path) -> None:
             state = app.state.states[task_id]
             for _ in range(200):
                 if state.task.status in (
-                    TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
                 ):
                     break
                 await asyncio.sleep(0.02)

@@ -158,7 +158,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         slot["tools"] += 1
                     elif kind == EventType.AGENT_COMPLETED.value:
                         slot["done"] += 1
-                if kind == EventType.TOOL_RESULT.value and event.payload.get("duration_ms") is not None:
+                if (
+                    kind == EventType.TOOL_RESULT.value
+                    and event.payload.get("duration_ms") is not None
+                ):
                     latencies.append(
                         {"name": event.payload.get("name"), "ms": event.payload["duration_ms"]}
                     )

@@ -43,9 +43,7 @@ class ContextProjector:
         messages = [
             Message(role="system", content=ROLE_PROMPTS[subtask.assignee]),
             Message(role="user", content=f"任务背景（一句话）：{state.task.goal[:100]}"),
-            Message(
-                role="user", content=f"你的子任务 [{subtask.id}]：{subtask.description}"
-            ),
+            Message(role="user", content=f"你的子任务 [{subtask.id}]：{subtask.description}"),
         ]
         if subtask.assignee == "coder":
             inputs = [

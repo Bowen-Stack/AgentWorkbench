@@ -36,9 +36,7 @@ async def _run(tmp_path: Path, script: list[LLMResponse], **overrides) -> tuple[
 
 async def test_tool_call_loop_completes(tmp_path: Path) -> None:
     script = [
-        LLMResponse(
-            tool_calls=[ToolCall(name="builtin.list_artifacts", arguments={})], tokens=100
-        ),
+        LLMResponse(tool_calls=[ToolCall(name="builtin.list_artifacts", arguments={})], tokens=100),
         LLMResponse(content="最终回答", tokens=50),
     ]
     state, bus = await _run(tmp_path, script)
@@ -88,9 +86,7 @@ async def test_orchestrator_unexpected_error_reaches_terminal_state(tmp_path: Pa
     bus = MessageBus(tmp_path)
     await bus.start()
     gate = ApprovalGate(bus, settings.approval_timeout_s)
-    orchestrator = Orchestrator(
-        BrokenProvider(), default_registry(tmp_path), bus, settings, gate
-    )
+    orchestrator = Orchestrator(BrokenProvider(), default_registry(tmp_path), bus, settings, gate)
     state = State(task=Task(title="t", goal="验证异常兜底"))
     try:
         await orchestrator.run(state)

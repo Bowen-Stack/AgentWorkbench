@@ -136,7 +136,9 @@ class AgentRunner:
                 messages.append(
                     Message(
                         role="tool",
-                        content=result.result if result.result is not None else (result.error or ""),
+                        content=result.result
+                        if result.result is not None
+                        else (result.error or ""),
                         tool_call_id=result.id,
                     )
                 )
@@ -220,9 +222,7 @@ class Orchestrator:
             logger.exception("orchestrator run failed", task_id=task_id)
             return await self._fail(state, f"{type(exc).__name__}: {exc}")
 
-    async def _transition(
-        self, state: State, machine: StateMachine, target: AgentPhase
-    ) -> None:
+    async def _transition(self, state: State, machine: StateMachine, target: AgentPhase) -> None:
         previous = machine.transition(target)
         state.phase = target
         await self._bus.publish(

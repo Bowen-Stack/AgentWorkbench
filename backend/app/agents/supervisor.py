@@ -112,7 +112,9 @@ class Supervisor:
             except (ValidationError, ValueError) as exc:
                 last_error = exc
                 view.append(
-                    Message(role="user", content=f"计划不合法：{exc}。请重新输出符合契约的计划 JSON。")
+                    Message(
+                        role="user", content=f"计划不合法：{exc}。请重新输出符合契约的计划 JSON。"
+                    )
                 )
         raise ValueError(f"plan invalid after 3 attempts: {last_error}")
 
@@ -152,9 +154,7 @@ class Supervisor:
         if self._checkpoint is not None:
             await self._checkpoint.save(state)
 
-    async def _transition(
-        self, state: State, machine: StateMachine, target: AgentPhase
-    ) -> None:
+    async def _transition(self, state: State, machine: StateMachine, target: AgentPhase) -> None:
         previous = machine.transition(target)
         state.phase = target
         await self._bus.publish(

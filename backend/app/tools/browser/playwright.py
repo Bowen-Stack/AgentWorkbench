@@ -134,9 +134,7 @@ class PlaywrightFetchPageTool(Tool):
         self._allowlist = _parse_allowlist(allowlist)
 
     async def run(self, url: str) -> str:
-        await ensure_url_allowed(
-            url, self._allowlist, allow_loopback=self._browser.allow_loopback
-        )
+        await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
         html = await self._browser.fetch_html(url)
         return frame_untrusted(url, sanitize_html(html, self._max_chars))
 
@@ -177,9 +175,7 @@ class PlaywrightExtractTool(Tool):
         self._allowlist = _parse_allowlist(allowlist)
 
     async def run(self, url: str, selector: str) -> str:
-        await ensure_url_allowed(
-            url, self._allowlist, allow_loopback=self._browser.allow_loopback
-        )
+        await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
         texts = await self._browser.extract_texts(url, selector)
         joined = "\n".join(texts)[: self._max_chars]
         return frame_untrusted(url, sanitize_html(joined, self._max_chars))

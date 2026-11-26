@@ -72,9 +72,7 @@ def make_script(task: GoldenTask) -> dict[str, list[LLMResponse]]:
         "supervisor": [
             LLMResponse(content=plan, tokens=150),
             LLMResponse(
-                content=(
-                    f"# {task.goal} 报告\n\n要点：{keywords}。\n\n引用：{url}"
-                ),
+                content=(f"# {task.goal} 报告\n\n要点：{keywords}。\n\n引用：{url}"),
                 tokens=300,
             ),
         ],

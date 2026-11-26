@@ -121,7 +121,9 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
 
         assert state.task.status is TaskStatus.COMPLETED
         tool_result = next(
-            e.payload["result"] for e in bus.history(state.task.id) if e.type is EventType.TOOL_RESULT
+            e.payload["result"]
+            for e in bus.history(state.task.id)
+            if e.type is EventType.TOOL_RESULT
         )
         assert "approved run" in tool_result
     finally:

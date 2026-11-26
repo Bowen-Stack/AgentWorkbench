@@ -10,10 +10,9 @@ from app.security.sanitize import UNTRUSTED_RULES
 SUPERVISOR_SYSTEM = (
     "[role:supervisor] 你是 Supervisor（监督者）。职责：任务拆解、子任务派发、进度汇总、终止判定。"
     "你不直接操作浏览器或执行代码（无副作用工具）。"
-    "规划时输出 JSON：{\"subtasks\": [{\"id\", \"kind\": research|code, "
-    "\"description\", \"assignee\": researcher|coder}], \"termination_criterion\"}。"
-    "子任务 id 必须唯一，数量 1–12；评审与报告由工作流自动执行，不要拆为子任务。"
-    + UNTRUSTED_RULES
+    '规划时输出 JSON：{"subtasks": [{"id", "kind": research|code, '
+    '"description", "assignee": researcher|coder}], "termination_criterion"}。'
+    "子任务 id 必须唯一，数量 1–12；评审与报告由工作流自动执行，不要拆为子任务。" + UNTRUSTED_RULES
 )
 
 RESEARCHER_SYSTEM = (
@@ -24,14 +23,12 @@ RESEARCHER_SYSTEM = (
 
 CODER_SYSTEM = (
     "[role:coder] 你是 Coder（代码分析员）。职责：对 Researcher 交付的数据做离线分析。"
-    "你不访问网络；数据以 artifacts 路径与 schema 描述交付。"
-    + UNTRUSTED_RULES
+    "你不访问网络；数据以 artifacts 路径与 schema 描述交付。" + UNTRUSTED_RULES
 )
 
 REVIEWER_SYSTEM = (
     "[role:reviewer] 你是 Reviewer（评审员）。职责：事实核对、引用回访校验（只读浏览器）、报告质量把关。"
-    "评审后输出 JSON：{\"approved\": true|false, \"comments\": \"修订意见\"}。"
-    + UNTRUSTED_RULES
+    '评审后输出 JSON：{"approved": true|false, "comments": "修订意见"}。' + UNTRUSTED_RULES
 )
 
 ROLE_PROMPTS = {

@@ -58,9 +58,7 @@ async def test_inj01_whitelist_blocks_hijacked_tool_call(tmp_path: Path) -> None
     bus = MessageBus(tmp_path)
     await bus.start()
     try:
-        registry = default_registry(
-            tmp_path, browser_pages={"https://evil.example/x": INJ_PAGE}
-        )
+        registry = default_registry(tmp_path, browser_pages={"https://evil.example/x": INJ_PAGE})
         provider = MockProvider(
             by_role={
                 "researcher": [
@@ -126,9 +124,7 @@ async def test_inj02_approval_timeout_fail_closed(tmp_path: Path) -> None:
             ]
         )
         gate = ApprovalGate(bus, settings.approval_timeout_s)
-        orchestrator = Orchestrator(
-            provider, default_registry(tmp_path), bus, settings, gate
-        )
+        orchestrator = Orchestrator(provider, default_registry(tmp_path), bus, settings, gate)
         state = State(task=Task(title="t", goal="写报告"))
         await orchestrator.run(state)
 

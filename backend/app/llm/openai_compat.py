@@ -65,7 +65,9 @@ class OpenAICompatibleProvider(LLMProvider):
             kwargs["tools"] = tools
         elif tools and self._protocol == "json":
             schema_text = json.dumps(tools, ensure_ascii=False)
-            sdk_messages.insert(0, {"role": "system", "content": _JSON_CHANNEL_PROMPT + schema_text})
+            sdk_messages.insert(
+                0, {"role": "system", "content": _JSON_CHANNEL_PROMPT + schema_text}
+            )
 
         with span("llm.generate", model=self._model, protocol=self._protocol):
             completion = await self._client.chat.completions.create(**kwargs)

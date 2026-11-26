@@ -69,9 +69,7 @@ async def test_full_research_chain(tmp_path: Path) -> None:
     assert len(researcher_result.summary) <= 200
 
     events = bus.history(state.task.id)
-    agents_started = {
-        e.agent for e in events if e.type is EventType.AGENT_STARTED
-    }
+    agents_started = {e.agent for e in events if e.type is EventType.AGENT_STARTED}
     assert agents_started == {"supervisor", "researcher", "coder", "reviewer"}
     assert events[-1].type is EventType.TASK_COMPLETED
 
