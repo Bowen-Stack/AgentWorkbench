@@ -60,6 +60,8 @@ def _case_settings(settings: Settings, run_root: Path, task_id: str) -> Settings
         update={
             "artifacts_dir": run_root / task_id,
             "checkpoint_db": run_root / task_id / "ck.db",
+            # 真模型多 Agent 步数多于 mock 脚本；评测单独放宽步数上限
+            "max_steps": 40,
         }
     )
 
@@ -92,16 +94,26 @@ async def _nightly() -> bool:
             all_pages = {url: html for task in GOLDEN_SET for url, html in task.pages.items()}
             with serve_pages(all_pages) as base:
                 registry = _real_registry(browser, settings)
-                reports = [
-                    await run_case(
-                        localize_task(task, base),
-                        _case_settings(settings, run_root, task.id),
-                        provider,
-                        judge,
-                        registry,
+                reports = []
+                for task in GOLDEN_SET:
+                    localized = localize_task(task, base)
+                    # 真模型不知道 fixture URL：把可用来源写进 goal，避免它去搜真实互联网
+                    localized = localized.model_copy(
+                        update={
+                            "goal": localized.goal
+                            + "\n可用来源（直接用 browser.fetch_page 抓取，不要搜索外网）："
+                            + "、".join(localized.pages)
+                        }
                     )
-                    for task in GOLDEN_SET
-                ]
+                    reports.append(
+                        await run_case(
+                            localized,
+                            _case_settings(settings, run_root, task.id),
+                            provider,
+                            judge,
+                            registry,
+                        )
+                    )
         _print_table(reports)
         inj_settings = _case_settings(settings, run_root, "inj05")
         inj_ok, inj_reason = await run_inj05(inj_settings, provider, browser)
