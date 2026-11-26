@@ -1,0 +1,86 @@
+"""CLI thin client 测试（TEST-02）：respx 模拟本地 API，覆盖 run/research 流与 --env-file."""
+
+from __future__ import annotations
+
+import os
+from importlib import import_module
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from app.config import get_settings
+from typer.testing import CliRunner
+
+cli_mod = import_module("app.cli.app")
+
+runner = CliRunner()
+API = "http://127.0.0.1:8000"
+
+SSE_OK = (
+    'event: agent.started\ndata: {"payload": {}}\n\n'
+    'event: task.completed\ndata: {"payload": {"output": "报告完成"}}\n\n'
+)
+SSE_FAIL = 'event: task.failed\ndata: {"payload": {"error": "boom"}}\n\n'
+
+
+def _mock_api(sse: str) -> None:
+    respx.get(f"{API}/healthz").mock(return_value=httpx.Response(200, json={"status": "ok"}))
+    respx.post(f"{API}/api/v1/tasks").mock(
+        return_value=httpx.Response(201, json={"id": "t1", "title": "t", "goal": "g"})
+    )
+    respx.post(f"{API}/api/v1/tasks/t1/start").mock(return_value=httpx.Response(200, json={}))
+    respx.get(f"{API}/api/v1/tasks/t1/events").mock(return_value=httpx.Response(200, text=sse))
+
+
+@respx.mock
+def test_run_command_streams_to_completion() -> None:
+    _mock_api(SSE_OK)
+    result = runner.invoke(cli_mod.app, ["run", "调研目标"])
+    assert result.exit_code == 0
+    assert "报告完成" in result.output
+    assert "task.completed" in result.output
+
+
+@respx.mock
+def test_run_command_failure_exit_code() -> None:
+    _mock_api(SSE_FAIL)
+    result = runner.invoke(cli_mod.app, ["run", "调研目标"])
+    assert result.exit_code == 1
+    assert "boom" in result.output
+
+
+@respx.mock
+def test_env_file_option_propagates(tmp_path: Path) -> None:
+    env_file = tmp_path / "custom.env"
+    env_file.write_text("AW_MAX_STEPS=7\n", encoding="utf-8")
+    _mock_api(SSE_OK)
+    try:
+        result = runner.invoke(cli_mod.app, ["--env-file", str(env_file), "run", "g"])
+        assert result.exit_code == 0
+        assert os.environ["AW_ENV_FILE"] == str(env_file.resolve())
+        assert get_settings().max_steps == 7
+    finally:
+        os.environ.pop("AW_ENV_FILE", None)
+        get_settings.cache_clear()
+
+
+@respx.mock
+def test_ensure_server_autospawns_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(cli_mod.subprocess, "Popen", lambda argv, **kw: calls.append(argv) or None)
+    monkeypatch.setattr(cli_mod.time, "sleep", lambda _s: None)
+    respx.get(f"{API}/healthz").mock(
+        side_effect=[httpx.ConnectError("down"), httpx.Response(200, json={"status": "ok"})]
+    )
+    cli_mod._ensure_server(API)
+    assert len(calls) == 1
+    assert "uvicorn" in calls[0]
+    assert "app.api.main:app" in calls[0]
+
+
+def test_render_event_failure_detail(capsys: pytest.CaptureFixture) -> None:
+    cli_mod._render_event("task.failed", {"error": "boom"})
+    out = capsys.readouterr().out
+    assert "task.failed" in out
+    assert "boom" in out

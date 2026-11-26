@@ -1,0 +1,127 @@
+"""真实模型适配层测试（TEST-02）：respx 模拟 OpenAI 兼容端点，离线覆盖双通道."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import openai
+import pytest
+import respx
+from app.core.models import Message, ToolCall
+from app.llm.openai_compat import OpenAICompatibleProvider
+
+BASE = "https://llm.example.test/v1"
+
+
+def _completion(content=None, tool_calls=None, usage=True):
+    message = {"role": "assistant", "content": content}
+    if tool_calls is not None:
+        message["tool_calls"] = tool_calls
+    body = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+    }
+    if usage:
+        body["usage"] = {"prompt_tokens": 10, "completion_tokens": 32, "total_tokens": 42}
+    return body
+
+
+def _tool_call(name="browser.fetch_page", arguments='{"url": "https://x.example"}'):
+    return {"id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+@respx.mock
+async def test_native_tool_calls_and_request_wiring() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(200, json=_completion(tool_calls=[_tool_call()]))
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    messages = [
+        Message(role="system", content="s"),
+        Message(role="user", content="g"),
+        Message(
+            role="assistant",
+            content="",
+            tool_calls=[ToolCall(id="c0", name="builtin.list_artifacts", arguments={})],
+        ),
+        Message(role="tool", content="ok", tool_call_id="c0"),
+    ]
+    response = await provider.generate(
+        messages, tools=[{"type": "function", "function": {"name": "browser.fetch_page"}}]
+    )
+    assert response.tool_calls[0].name == "browser.fetch_page"
+    assert response.tool_calls[0].arguments == {"url": "https://x.example"}
+    assert response.tokens == 42
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["model"] == "m"
+    assert body["tools"][0]["function"]["name"] == "browser.fetch_page"
+    assert body["messages"][2]["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert body["messages"][3]["tool_call_id"] == "c0"
+    assert route.calls.last.request.headers["authorization"] == "Bearer k"
+
+
+@respx.mock
+async def test_native_final_answer_without_tools() -> None:
+    respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(200, json=_completion(content="最终回答"))
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate([Message(role="user", content="g")])
+    assert response.content == "最终回答"
+    assert response.tool_calls == []
+
+
+@respx.mock
+async def test_json_channel_injects_schema_and_parses_call() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json=_completion(content='{"name": "browser.fetch_page", "arguments": {"url": "u"}}'),
+        )
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE, protocol="json")
+    response = await provider.generate(
+        [Message(role="user", content="g")],
+        tools=[{"type": "function", "function": {"name": "browser.fetch_page"}}],
+    )
+    assert response.tool_calls[0].name == "browser.fetch_page"
+    body = json.loads(route.calls.last.request.content)
+    assert "tools" not in body
+    assert body["messages"][0]["role"] == "system"
+    assert "browser.fetch_page" in body["messages"][0]["content"]
+
+
+@respx.mock
+async def test_json_channel_plain_answer_is_not_a_tool_call() -> None:
+    respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(200, json=_completion(content="普通回答，不是 JSON"))
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE, protocol="json")
+    response = await provider.generate([Message(role="user", content="g")])
+    assert response.tool_calls == []
+    assert response.content == "普通回答，不是 JSON"
+
+
+@respx.mock
+async def test_missing_usage_counts_zero() -> None:
+    respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(200, json=_completion(content="x", usage=False))
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate([Message(role="user", content="g")])
+    assert response.tokens == 0
+
+
+@respx.mock
+async def test_auth_error_propagates() -> None:
+    respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(401, json={"error": {"message": "bad key", "type": "auth"}})
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    with pytest.raises(openai.AuthenticationError):
+        await provider.generate([Message(role="user", content="g")])

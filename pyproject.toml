@@ -37,6 +37,7 @@ dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5",
+    "respx>=0.21",
     "ruff>=0.5",
 ]
 
@@ -73,8 +74,8 @@ allowed-confusables = ["，", "。", "、", "；", "：", "？", "！", "「", "
 source = ["app"]
 
 [tool.coverage.report]
-# 基线 81%（2026-11-26 实测 81.6%）；按 ROADMAP 规则只能收紧：TEST-02 落地后提至 85
-fail_under = 81
+# P1 门禁 85%（2026-11-26 TEST-02 后实测 88.3%）；只能收紧，不能放宽
+fail_under = 85
 show_missing = true
 
 [tool.pytest.ini_options]
