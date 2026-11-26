@@ -6,6 +6,7 @@ provider）在此创建一次；测试可替换 provider_factory 注入脚本化
 
 from __future__ import annotations
 
+import importlib
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -27,9 +28,26 @@ if TYPE_CHECKING:
     from agent_workbench.tools.browser.playwright import PlaywrightBrowser
 
 
+def _require_optional(module: str, extra: str) -> None:
+    """DEP-03：按配置检查可选依赖，缺失时给出明确安装提示."""
+    try:
+        importlib.import_module(module)
+    except ImportError as exc:
+        raise RuntimeError(
+            f"{module} is required by the current configuration but not installed; "
+            f"run: pip install 'agent-workbench[{extra}]'"
+        ) from exc
+
+
 class AppContainer:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        if settings.browser_mode == "playwright":
+            _require_optional("playwright", "browser")
+        if settings.sandbox_mode == "docker":
+            _require_optional("docker", "sandbox")
+        if settings.otel_enabled:
+            _require_optional("opentelemetry.sdk", "otel")
         self.started_at = time.monotonic()
         db_path = settings.state_db or settings.artifacts_dir / "workbench.db"
         self.repository = TaskRepository(db_path)

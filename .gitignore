@@ -40,3 +40,4 @@ logs/
 .DS_Store
 coverage.json
 .coverage
+requirements.lock

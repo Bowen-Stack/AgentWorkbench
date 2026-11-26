@@ -24,8 +24,13 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install
-        run: pip install -e ".[dev]"
+      - name: Install uv
+        run: pip install uv
+      - name: Install from lock (DEP-02)
+        run: |
+          uv export --frozen --no-hashes --all-extras -o requirements.lock
+          pip install -r requirements.lock
+          pip install -e . --no-deps
       - name: Offline deterministic regression
         run: python -m agent_workbench.eval
       - name: Install chromium (real-browser nightly path)

@@ -29,8 +29,13 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install
-        run: pip install -e ".[dev]"
+      - name: Install uv
+        run: pip install uv
+      - name: Install from lock (DEP-02)
+        run: |
+          uv export --frozen --no-hashes --all-extras -o requirements.lock
+          pip install -r requirements.lock
+          pip install -e . --no-deps
       - name: Install chromium (Linux)
         if: runner.os == 'Linux'
         run: python -m playwright install --with-deps chromium

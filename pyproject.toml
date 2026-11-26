@@ -9,11 +9,9 @@ description = "端到端多 Agent 研究工作台：自研编排循环，多 Age
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
-# 依赖策略：全部设「下界 + 兼容上界」，锁定 major/minor 代际。
-# 只写下界时 CI 会解析到跨 major 的新版（2026-11-25 实测 openai 3.x /
-# sse-starlette 3.x / rich 15.x / pytest-asyncio 1.x），与计划书及 M1 编码
-# 所依据的 API 不一致。上界同时保证本地与 GitHub runner 解析可复现。
-# 升级代际时须显式修改此处 + 同步 §4.1 版本表 + 跑一次全依赖验证。
+# 依赖策略（DEP-02）：下界 + 兼容上界锁定代际；**可复现性由 uv.lock 保证**，
+# CI 从锁文件导出安装（uv export --frozen），不再依赖解析时机。
+# 升级代际时显式修改此处 + 同步 PLAN §4.1 版本表 + uv lock + 全依赖验证。
 dependencies = [
     # SEC-12：HTML 净化改用真正的解析器（bs4 + lxml），正则净化存在未闭合标签绕过
     "beautifulsoup4>=4.12,<5",
@@ -21,30 +19,34 @@ dependencies = [
     "openai>=1.40,<2",
     "pydantic>=2.7,<3",
     "pydantic-settings>=2.3,<3",
-    "playwright>=1.45,<2",
     "typer>=0.12,<1",
     "rich>=13.7,<16",
     "structlog>=24.1,<27",
     "httpx>=0.27,<1",
     "fastapi>=0.111,<1",
-    "uvicorn[standard]>=0.30,<1",
+    "uvicorn>=0.30,<1",
     "sse-starlette>=2.1,<3",
     "aiosqlite>=0.20,<1",
-    "docker>=7,<8",
+]
+
+[project.optional-dependencies]
+# DEP-03：重型依赖按需安装；启动时按配置检查缺失并给出安装提示
+browser = ["playwright>=1.45,<2"]
+sandbox = ["docker>=7,<8"]
+otel = [
     "opentelemetry-api>=1.25,<2",
     "opentelemetry-sdk>=1.25,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.25,<2",
 ]
-
-[project.optional-dependencies]
 dev = [
-    "pytest>=8.2",
-    "pytest-asyncio>=0.23",
-    "pytest-cov>=5",
-    "respx>=0.21",
-    "ruff>=0.5",
+    "agent-workbench[browser,sandbox,otel]",
+    "pytest>=8.2,<10",
+    "pytest-asyncio>=0.23,<2",
+    "pytest-cov>=5,<8",
+    "respx>=0.21,<1",
+    "ruff>=0.5,<1",
     "mypy>=2.4,<3",
-    "import-linter>=2.0",
+    "import-linter>=2.0,<3",
 ]
 
 [tool.importlinter]
