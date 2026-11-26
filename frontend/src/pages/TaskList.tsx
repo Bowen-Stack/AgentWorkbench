@@ -17,7 +17,7 @@ const STATUS_COLOR: Record<TaskStatus, string> = {
   cancelled: '#e11d48',
 }
 
-const FILTERS = ['All', 'Supervisor', 'Researcher', 'Coder', 'Reviewer', 'Reports'] as const
+const FILTERS = ['All', 'Researcher', 'Coder', 'Reports'] as const
 
 type GalleryItem = {
   id: string
@@ -27,124 +27,12 @@ type GalleryItem = {
   color: string
   grad: string
   ink: string
-  n: string
   href: string
 }
-
-const MODULES: GalleryItem[] = [
-  {
-    id: 'm1',
-    title: 'Supervisor / 任务编排',
-    sub: 'plan · dispatch · finalize',
-    cat: 'Supervisor',
-    color: '#4f46e5',
-    grad: 'linear-gradient(135deg,#e0e7ff,#c7d2fe)',
-    ink: '#312e81',
-    n: '2150',
-    href: '#caps',
-  },
-  {
-    id: 'm2',
-    title: 'Researcher / 浏览器 agent',
-    sub: 'read-only browser · whitelist',
-    cat: 'Researcher',
-    color: '#0284c7',
-    grad: 'linear-gradient(135deg,#e0f2fe,#bae6fd)',
-    ink: '#075985',
-    n: '2149',
-    href: '#caps',
-  },
-  {
-    id: 'm3',
-    title: 'Coder / 代码执行',
-    sub: 'network-none sandbox',
-    cat: 'Coder',
-    color: '#059669',
-    grad: 'linear-gradient(135deg,#d1fae5,#a7f3d0)',
-    ink: '#065f46',
-    n: '2148',
-    href: '#caps',
-  },
-  {
-    id: 'm4',
-    title: 'Reviewer / 评审者',
-    sub: 'citation revisit · verdict',
-    cat: 'Reviewer',
-    color: '#d97706',
-    grad: 'linear-gradient(135deg,#fef3c7,#fde68a)',
-    ink: '#92400e',
-    n: '2147',
-    href: '#caps',
-  },
-  {
-    id: 'm5',
-    title: 'Report / 引用溯源报告',
-    sub: 'sources · evidence map',
-    cat: 'Reports',
-    color: '#7c3aed',
-    grad: 'linear-gradient(135deg,#ede9fe,#ddd6fe)',
-    ink: '#5b21b6',
-    n: '2146',
-    href: '#live',
-  },
-  {
-    id: 'm6',
-    title: 'Live feed / 事件流',
-    sub: 'sse · seq dedup · replay',
-    cat: 'Reviewer',
-    color: '#db2777',
-    grad: 'linear-gradient(135deg,#fce7f3,#fbcfe8)',
-    ink: '#9d174d',
-    n: '2145',
-    href: '#live',
-  },
-  {
-    id: 'm7',
-    title: 'Telemetry / 遥测仪表群',
-    sub: 'gauge · radar · sparkline',
-    cat: 'Supervisor',
-    color: '#0ea5e9',
-    grad: 'linear-gradient(135deg,#e0f2fe,#cffafe)',
-    ink: '#0c4a6e',
-    n: '2144',
-    href: '#console',
-  },
-  {
-    id: 'm8',
-    title: 'Security / 注入防线',
-    sub: 'INJ-01~05 regression',
-    cat: 'Supervisor',
-    color: '#e11d48',
-    grad: 'linear-gradient(135deg,#ffe4e6,#fecdd3)',
-    ink: '#9f1239',
-    n: '2143',
-    href: '#caps',
-  },
-  {
-    id: 'm9',
-    title: 'Cost / 成本聚合',
-    sub: 'tokens · latency · budget',
-    cat: 'Reports',
-    color: '#4f46e5',
-    grad: 'linear-gradient(135deg,#e0e7ff,#ddd6fe)',
-    ink: '#312e81',
-    n: '2142',
-    href: '#console',
-  },
-]
-
-const FALLBACK_TERMINAL = [
-  { time: '10:22:41', agent: 'supervisor', text: 'plan.composed ✓ 4 steps', tone: 'c' },
-  { time: '10:22:58', agent: 'researcher', text: 'fetch_page.ok sources=12 whitelist=passed', tone: 'c' },
-  { time: '10:23:19', agent: 'security', text: 'injection.blocked INJ-03 egress pattern', tone: 'y' },
-  { time: '10:23:44', agent: 'coder', text: 'sandbox.exec.ok ✓ network=none', tone: 'c' },
-  { time: '10:24:17', agent: 'reviewer', text: 'verdict.accept citations revisited=8', tone: 'g' },
-] as const
 
 const TONE_CLASS: Record<string, string> = {
   c: 'text-[#38bdf8]',
   y: 'text-[#fbbf24]',
-  g: 'text-[#4ade80]',
   r: 'text-[#fb7185]',
 }
 
@@ -197,11 +85,11 @@ export function TaskList() {
 
   const all = tasks.data ?? []
   const s = stats.data
-  const successRate = s && s.tasks > 0 ? (s.completed / s.tasks) * 100 : 96.4
+  const successRate = s && s.tasks > 0 ? (s.completed / s.tasks) * 100 : null
   // 环形图展示「预算健康度」：剩余额度占比，越满越健康。
   const budgetPct = s
     ? Math.max(0, 100 - Math.round((s.tokens / Math.max(1, s.budget_tokens)) * 100))
-    : 74
+    : null
 
   const telemetry = [
     { label: 'missions', value: s?.tasks ?? 0 },
@@ -215,11 +103,9 @@ export function TaskList() {
   const sparkValues = (s?.latencies ?? []).slice(-22).map((l) => l.ms)
   const sparkMax = Math.max(...sparkValues, 1)
   const sparkHeights =
-    sparkValues.length > 2
-      ? sparkValues.map((v) => 18 + (v / sparkMax) * 82)
-      : Array.from({ length: 22 }, (_, i) => 18 + ((i * 37) % 82))
+    sparkValues.length >= 2 ? sparkValues.map((v) => 18 + (v / sparkMax) * 82) : []
 
-  const taskItems: GalleryItem[] = all.map((task, index) => ({
+  const taskItems: GalleryItem[] = all.map((task) => ({
     id: task.id,
     title: task.title,
     sub: `${task.mode} · ${task.status} · ${new Date(task.created_at).toLocaleDateString()}`,
@@ -232,18 +118,15 @@ export function TaskList() {
     color: '#4f46e5',
     grad: 'linear-gradient(135deg,#e0e7ff,#cffafe)',
     ink: '#312e81',
-    n: String(2151 + index),
     href: `/task/${task.id}`,
   }))
 
   const galleryItems = useMemo(() => {
-    const merged = [...taskItems, ...MODULES]
-    return filter === 'All' ? merged : merged.filter((item) => item.cat === filter)
+    return filter === 'All' ? taskItems : taskItems.filter((item) => item.cat === filter)
   }, [taskItems, filter])
 
   const terminalLines = useMemo(() => {
     const recent = s?.recent ?? []
-    if (recent.length === 0) return FALLBACK_TERMINAL
     return recent.slice(-5).map((event) => ({
       time: event.ts.slice(11, 19),
       agent: event.agent ?? 'system',
@@ -329,11 +212,8 @@ export function TaskList() {
                     />
                   ))}
                 </div>
-                <div>
-                  <div className="text-[13px] text-amber">★★★★★</div>
-                  <div className="text-xs text-ink2">
-                    <CountUp value={s?.tasks ?? 0} /> missions tracked
-                  </div>
+                <div className="text-xs text-ink2">
+                  <CountUp value={s?.tasks ?? 0} /> missions tracked
                 </div>
               </div>
             </div>
@@ -353,20 +233,26 @@ export function TaskList() {
                   <i className="h-[9px] w-[9px] rounded-full bg-[#d7dade]" />
                 </div>
                 <span className="mx-auto rounded-lg bg-paper px-4 py-[5px] font-mono text-[10px] text-mut">
-                  app.agentworkbench.dev/console
+                  agentworkbench · local console
                 </span>
               </div>
               <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-[1.3fr_1fr]">
                 <div className="rounded-[14px] border border-[var(--line)] bg-white/55 p-4">
-                  <h4 className="display mb-2.5 text-sm">Token consumption</h4>
-                  <div className="spark">
-                    {sparkHeights.map((height, index) => (
-                      <i
-                        key={index}
-                        style={{ height: `${height}%`, animationDelay: `${(index % 7) * 0.18}s` }}
-                      />
-                    ))}
-                  </div>
+                  <h4 className="display mb-2.5 text-sm">Tool latency (ms)</h4>
+                  {sparkHeights.length >= 2 ? (
+                    <div className="spark">
+                      {sparkHeights.map((height, index) => (
+                        <i
+                          key={index}
+                          style={{ height: `${height}%`, animationDelay: `${(index % 7) * 0.18}s` }}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="py-4 text-center font-mono text-[10px] text-mut">
+                      no latency samples yet
+                    </p>
+                  )}
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {AGENT_ORDER.map((agent) => (
                       <span
@@ -401,22 +287,34 @@ export function TaskList() {
           </TiltCard>
 
           <TiltCard className="glass flex flex-col justify-between p-[22px]" rx={5} ry={4}>
-            <div>
-              <p className="micro">MISSION SUCCESS RATE</p>
-              <div className="display text-[46px] font-bold leading-none tracking-tight">
-                <CountUp value={successRate} suffix="%" decimals={1} />
+            {s && successRate !== null && budgetPct !== null ? (
+              <>
+                <div>
+                  <p className="micro">MISSION SUCCESS RATE</p>
+                  <div className="display text-[46px] font-bold leading-none tracking-tight">
+                    <CountUp value={successRate} suffix="%" decimals={1} />
+                  </div>
+                </div>
+                <div className="my-3.5">
+                  <RingProgress value={budgetPct} />
+                </div>
+                <div>
+                  <p className="micro">budget health</p>
+                  <p className="mt-1.5 text-xs text-ink2">
+                    {s.tokens.toLocaleString()} / {s.budget_tokens.toLocaleString()} tokens ·{' '}
+                    {s.tasks} missions total
+                  </p>
+                </div>
+              </>
+            ) : (
+              <div className="grid h-full place-items-center py-6">
+                <p className="text-center font-mono text-[11px] leading-6 text-mut">
+                  no telemetry yet
+                  <br />
+                  launch a mission to see real stats
+                </p>
               </div>
-            </div>
-            <div className="my-3.5">
-              <RingProgress value={budgetPct} />
-            </div>
-            <div>
-              <p className="micro">budget health</p>
-              <p className="mt-1.5 text-xs text-ink2">
-                {(s?.tokens ?? 0).toLocaleString()} / {(s?.budget_tokens ?? 2_000_000).toLocaleString()} tokens ·{' '}
-                {s?.tasks ?? 0} missions today
-              </p>
-            </div>
+            )}
           </TiltCard>
         </div>
       </section>
@@ -497,7 +395,7 @@ export function TaskList() {
                 <div className="space-y-4">
                   <Gauge
                     value={s?.tokens ?? 0}
-                    max={s?.budget_tokens ?? 2_000_000}
+                    max={s?.budget_tokens ?? 0}
                     label="token budget"
                   />
                   <div className="flex items-center gap-3">
@@ -555,14 +453,16 @@ export function TaskList() {
           <span className="micro ml-auto">SORT: RECENT ↓</span>
         </div>
 
+        {galleryItems.length === 0 && (
+          <p className="py-10 text-center font-mono text-[11px] text-mut">
+            no missions yet · 在上方 MISSION CONTROL 输入目标即可启动第一条任务
+          </p>
+        )}
         <div key={filter} className="gallery-cols" style={{ animation: 'fadeUp .35s both' }}>
           {galleryItems.map((item) => {
             const content = (
               <>
                 <div className="relative grid h-[150px] place-items-center overflow-hidden" style={{ background: item.grad }}>
-                  <span className="absolute left-3 top-3 z-[3] rounded-md bg-white/90 px-2 py-1 font-mono text-[9px] tracking-widest">
-                    #{item.n}
-                  </span>
                   <span className="label" style={{ color: item.ink }}>
                     {item.cat.toUpperCase()}
                   </span>
@@ -690,12 +590,16 @@ export function TaskList() {
         </div>
 
         <div id="live" className="terminal mt-5 scroll-mt-24" data-rv>
-          {terminalLines.map((line, index) => (
-            <div key={`${line.time}-${index}`} style={{ animationDelay: `${0.05 + index * 0.15}s` }}>
-              <span className="text-[#64748b]">{line.time}</span>{' '}
-              <span className={TONE_CLASS[line.tone]}>[{line.agent}]</span> {line.text}
-            </div>
-          ))}
+          {terminalLines.length === 0 ? (
+            <div className="text-[#64748b]">awaiting telemetry… 启动任务后这里显示真实事件</div>
+          ) : (
+            terminalLines.map((line, index) => (
+              <div key={`${line.time}-${index}`} style={{ animationDelay: `${0.05 + index * 0.15}s` }}>
+                <span className="text-[#64748b]">{line.time}</span>{' '}
+                <span className={TONE_CLASS[line.tone]}>[{line.agent}]</span> {line.text}
+              </div>
+            ))
+          )}
         </div>
       </section>
 
