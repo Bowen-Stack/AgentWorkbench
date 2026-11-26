@@ -1,0 +1,52 @@
+"""SQLite checkpoint（§5.5 / §10）：WAL + busy_timeout，编排循环独占写.
+
+State 只含协议数据，运行时句柄不落盘；恢复 = 加载最近快照，
+已完成 subtask 不重跑，未完成的从头重建（浏览器重新抓取）。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import aiosqlite
+
+from app.core.models import utcnow
+from app.core.state import State
+
+_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS checkpoints ("
+    "task_id TEXT NOT NULL, seq INTEGER NOT NULL, state_json TEXT NOT NULL, "
+    "ts TEXT NOT NULL, PRIMARY KEY (task_id, seq))"
+)
+
+
+class CheckpointStore:
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = Path(db_path)
+
+    async def save(self, state: State) -> None:
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute("PRAGMA journal_mode=WAL")
+            await db.execute("PRAGMA busy_timeout=5000")
+            await db.execute(_SCHEMA)
+            await db.execute(
+                "INSERT OR REPLACE INTO checkpoints (task_id, seq, state_json, ts) "
+                "VALUES (?, ?, ?, ?)",
+                (state.task.id, state.steps, state.model_dump_json(), utcnow().isoformat()),
+            )
+            await db.commit()
+
+    async def latest(self, task_id: str) -> State | None:
+        if not self._db_path.is_file():
+            return None
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute("PRAGMA busy_timeout=5000")
+            await db.execute(_SCHEMA)
+            cursor = await db.execute(
+                "SELECT state_json FROM checkpoints WHERE task_id = ? "
+                "ORDER BY seq DESC LIMIT 1",
+                (task_id,),
+            )
+            row = await cursor.fetchone()
+        return State.model_validate_json(row[0]) if row else None

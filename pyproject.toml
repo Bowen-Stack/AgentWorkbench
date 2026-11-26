@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-workbench"
+version = "0.1.0"
+description = "端到端多 Agent 研究工作台：自研编排循环，多 Agent 协作完成调研、浏览器操作、代码执行与报告生成"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+# 依赖策略：全部设「下界 + 兼容上界」，锁定 major/minor 代际。
+# 只写下界时 CI 会解析到跨 major 的新版（2026-11-25 实测 openai 3.x /
+# sse-starlette 3.x / rich 15.x / pytest-asyncio 1.x），与计划书及 M1 编码
+# 所依据的 API 不一致。上界同时保证本地与 GitHub runner 解析可复现。
+# 升级代际时须显式修改此处 + 同步 §4.1 版本表 + 跑一次全依赖验证。
+dependencies = [
+    "openai>=1.40,<2",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3,<3",
+    "playwright>=1.45,<2",
+    "typer>=0.12,<1",
+    "rich>=13.7,<16",
+    "structlog>=24.1,<27",
+    "httpx>=0.27,<1",
+    "fastapi>=0.111,<1",
+    "uvicorn[standard]>=0.30,<1",
+    "sse-starlette>=2.1,<3",
+    "aiosqlite>=0.20,<1",
+    "docker>=7,<8",
+    "opentelemetry-api>=1.25,<2",
+    "opentelemetry-sdk>=1.25,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.5",
+]
+
+[project.scripts]
+agent-workbench = "app.cli:app"
+
+[tool.hatch.build.targets.wheel]
+# 代码在 backend/app，模块名仍为 app；根目录 pip install -e ".[dev]" 即可安装
+packages = ["backend/app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+# pytest-asyncio 0.24+/1.x 未显式设置时会报 fixture loop scope 弃用警告；
+# 固定为 function 与编排测试的默认事件循环语义一致，CI 输出保持干净。
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["backend/tests"]

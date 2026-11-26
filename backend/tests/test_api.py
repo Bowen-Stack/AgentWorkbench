@@ -1,0 +1,103 @@
+"""API 契约测试：任务 CRUD + 启动 + SSE 回放（Last-Event-ID / after）."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import httpx
+from app.api.main import create_app
+from app.config import Settings
+from app.core.models import TaskStatus
+
+
+async def test_task_lifecycle_and_sse_replay(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.get("/healthz")).json() == {"status": "ok"}
+
+            created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "跑通循环"})
+            assert created.status_code == 201
+            task_id = created.json()["id"]
+
+            started = await client.post(f"/api/v1/tasks/{task_id}/start")
+            assert started.status_code == 200
+            conflict = await client.post(f"/api/v1/tasks/{task_id}/start")
+            assert conflict.status_code == 409
+
+            state = app.state.states[task_id]
+            for _ in range(100):
+                if state.task.status in (
+                    TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            assert state.task.status is TaskStatus.COMPLETED
+
+            report = await client.get(f"/api/v1/tasks/{task_id}/report")
+            assert report.status_code == 200
+            assert report.json()["markdown"]
+
+            async with client.stream(
+                "GET", f"/api/v1/tasks/{task_id}/events", params={"after": 0}
+            ) as response:
+                assert response.headers["content-type"].startswith("text/event-stream")
+                body = "".join([chunk async for chunk in response.aiter_text()])
+            assert "event: task.completed" in body
+            assert "event: tool.called" in body
+
+            async with client.stream(
+                "GET", f"/api/v1/tasks/{task_id}/events", headers={"Last-Event-ID": "999"}
+            ) as response:
+                body = "".join([chunk async for chunk in response.aiter_text()])
+            assert "task.completed" not in body
+
+            assert (await client.get("/api/v1/tasks")).json()[0]["id"] == task_id
+            assert (await client.get("/api/v1/tasks/missing")).status_code == 404
+
+            stats = (await client.get("/api/v1/stats")).json()
+            assert stats["tasks"] >= 1
+            assert stats["completed"] >= 1
+            assert stats["events"] > 0
+            assert stats["tool_calls"] >= 1
+            assert stats["per_agent"]["supervisor"]["steps"] >= 1
+            assert stats["budget_tokens"] > 0
+
+
+async def test_research_mode_and_approve_404(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            created = await client.post(
+                "/api/v1/tasks",
+                json={"title": "t", "goal": "调研趋势", "mode": "research"},
+            )
+            task_id = created.json()["id"]
+            assert created.json()["mode"] == "research"
+            await client.post(f"/api/v1/tasks/{task_id}/start")
+
+            state = app.state.states[task_id]
+            for _ in range(200):
+                if state.task.status in (
+                    TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            assert state.task.status is TaskStatus.COMPLETED
+            assert len(state.results) == 2
+
+            report = await client.get(f"/api/v1/tasks/{task_id}/report")
+            assert "报告" in report.json()["markdown"]
+
+            rejected = await client.post(
+                f"/api/v1/tasks/{task_id}/approve",
+                json={"approvalId": "missing", "decision": "approve"},
+            )
+            assert rejected.status_code == 404

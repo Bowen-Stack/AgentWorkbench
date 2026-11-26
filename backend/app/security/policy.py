@@ -1,0 +1,102 @@
+"""L3 敏感动作审批（§5.2.2 / §9.2）：人在回路，fail-closed.
+
+- 超时未决 = 拒绝（approval.timeout），任务转 FAILED
+- 同一任务同时最多一个 pending approval：新请求到达时旧请求自动按拒绝处理
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from app.core.bus import MessageBus
+from app.core.models import (
+    AgentPhase,
+    ApprovalRequest,
+    ApprovalStatus,
+    EventType,
+    ToolCall,
+)
+from app.core.state import State, StateMachine
+
+
+class ApprovalGate:
+    def __init__(self, bus: MessageBus, timeout_s: float) -> None:
+        self._bus = bus
+        self._timeout_s = timeout_s
+        self._pending: dict[str, tuple[ApprovalRequest, asyncio.Future[bool]]] = {}
+
+    def pending_request(self, task_id: str) -> ApprovalRequest | None:
+        entry = self._pending.get(task_id)
+        return entry[0] if entry else None
+
+    async def request(self, state: State, call: ToolCall, agent: str) -> ApprovalStatus:
+        task_id = state.task.id
+        await self._supersede(task_id)
+
+        request = ApprovalRequest(task_id=task_id, tool_call=call)
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._pending[task_id] = (request, future)
+
+        if state.phase is AgentPhase.RUNNING:
+            await self._transition(state, AgentPhase.WAITING_APPROVAL)
+        call.approval = "pending"
+        await self._bus.publish(
+            task_id,
+            EventType.APPROVAL_REQUIRED,
+            agent=agent,
+            payload={
+                "approval_id": request.id,
+                "tool_call_id": call.id,
+                "name": call.name,
+                "risk_level": call.risk_level,
+            },
+        )
+
+        try:
+            approved = await asyncio.wait_for(asyncio.shield(future), self._timeout_s)
+            status: ApprovalStatus = "approved" if approved else "rejected"
+        except TimeoutError:
+            status = "timeout"
+            await self._bus.publish(
+                task_id,
+                EventType.APPROVAL_TIMEOUT,
+                agent=agent,
+                payload={"approval_id": request.id, "name": call.name},
+            )
+        finally:
+            entry = self._pending.get(task_id)
+            if entry is not None and entry[0].id == request.id:
+                del self._pending[task_id]
+
+        call.approval = status
+        if (
+            status != "timeout"
+            and task_id not in self._pending
+            and state.phase is AgentPhase.WAITING_APPROVAL
+        ):
+            await self._transition(state, AgentPhase.RUNNING)
+        return status
+
+    def decide(self, task_id: str, approval_id: str, approved: bool) -> bool:
+        entry = self._pending.get(task_id)
+        if entry is None or entry[0].id != approval_id:
+            return False
+        future = entry[1]
+        if not future.done():
+            future.set_result(approved)
+        return True
+
+    async def _supersede(self, task_id: str) -> None:
+        entry = self._pending.pop(task_id, None)
+        if entry is not None and not entry[1].done():
+            entry[1].set_result(False)
+
+    async def _transition(self, state: State, target: AgentPhase) -> None:
+        machine = StateMachine(state.phase)
+        previous = machine.transition(target)
+        state.phase = target
+        await self._bus.publish(
+            state.task.id,
+            EventType.STATE_TRANSITION,
+            payload={"from": previous.value, "to": target.value},
+        )

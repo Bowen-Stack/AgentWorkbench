@@ -1,0 +1,256 @@
+"""FastAPI 入口（§7）：唯一常驻业务进程，编排核心只活在这里.
+
+M1：任务内存表 + SSE 事件流；SQLite checkpoint / 审批回调在 M2 叠加。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, Field
+from sse_starlette.sse import EventSourceResponse
+
+from app.agents.coder import Coder
+from app.agents.researcher import Researcher
+from app.agents.reviewer import Reviewer
+from app.agents.supervisor import Supervisor
+from app.config import Settings, build_provider, get_settings
+from app.core.bus import MessageBus
+from app.core.loop import Orchestrator
+from app.core.models import TERMINAL_EVENT_TYPES, AgentEvent, EventType, Task, TaskStatus
+from app.core.scheduler import Scheduler
+from app.core.state import State
+from app.memory.checkpoint import CheckpointStore
+from app.observability.logging import configure_logging
+from app.observability.tracing import configure_tracing
+from app.security.policy import ApprovalGate
+from app.tools import build_registry
+
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    goal: str = Field(min_length=1)
+    mode: Literal["run", "research"] = "run"
+
+
+class ApprovalDecision(BaseModel):
+    approvalId: str
+    decision: Literal["approve", "reject"]
+
+
+def _sse_event(event: AgentEvent) -> dict[str, str]:
+    return {"event": event.type.value, "id": str(event.seq), "data": event.model_dump_json()}
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level)
+    configure_tracing(settings.otel_enabled)
+    bus = MessageBus(settings.artifacts_dir)
+    browser = None
+    if settings.browser_mode == "playwright":
+        from app.tools.browser.playwright import PlaywrightBrowser
+
+        browser = PlaywrightBrowser(settings.browser_headless)
+    registry = build_registry(settings, browser)
+    gate = ApprovalGate(bus, settings.approval_timeout_s)
+    checkpoint = CheckpointStore(settings.checkpoint_db)
+    states: dict[str, State] = {}
+    runners: dict[str, asyncio.Task[State]] = {}
+    started_at = time.monotonic()
+
+    def _build_stack(mode: str):
+        provider = build_provider(settings, mode)
+        if mode == "research":
+            workers = {
+                "researcher": Researcher(provider, registry, bus, settings, gate),
+                "coder": Coder(provider, registry, bus, settings, gate),
+            }
+            return Supervisor(
+                provider,
+                registry,
+                bus,
+                settings,
+                gate,
+                Scheduler(workers, settings.concurrency),
+                Reviewer(provider, registry, bus, settings, gate),
+                checkpoint,
+            )
+        return Orchestrator(provider, registry, bus, settings, gate)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await bus.start()
+        yield
+        for runner in runners.values():
+            runner.cancel()
+        await bus.stop()
+        if browser is not None:
+            await browser.close()
+
+    app = FastAPI(title="AgentWorkbench", version="0.1.0", lifespan=lifespan)
+    app.state.bus = bus
+    app.state.states = states
+    app.state.gate = gate
+
+    def _state_or_404(task_id: str) -> State:
+        state = states.get(task_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        return state
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/api/v1/stats")
+    async def stats() -> dict[str, Any]:
+        per_agent: dict[str, dict[str, int]] = {}
+        latencies: list[dict[str, Any]] = []
+        recent: list[dict[str, Any]] = []
+        totals = {"events": 0, "tool_calls": 0, "injections": 0, "approvals": 0}
+        for state in states.values():
+            history = bus.history(state.task.id)
+            totals["events"] += len(history)
+            for event in history:
+                kind = event.type.value
+                if kind == EventType.TOOL_CALLED.value:
+                    totals["tool_calls"] += 1
+                elif kind == EventType.INJECTION_BLOCKED.value:
+                    totals["injections"] += 1
+                elif kind == EventType.APPROVAL_REQUIRED.value:
+                    totals["approvals"] += 1
+                if event.agent:
+                    slot = per_agent.setdefault(event.agent, {"steps": 0, "tools": 0, "done": 0})
+                    if kind == EventType.AGENT_STEP.value:
+                        slot["steps"] += 1
+                    elif kind == EventType.TOOL_CALLED.value:
+                        slot["tools"] += 1
+                    elif kind == EventType.AGENT_COMPLETED.value:
+                        slot["done"] += 1
+                if kind == EventType.TOOL_RESULT.value and event.payload.get("duration_ms") is not None:
+                    latencies.append(
+                        {"name": event.payload.get("name"), "ms": event.payload["duration_ms"]}
+                    )
+                recent.append(
+                    {
+                        "task_id": state.task.id,
+                        "type": kind,
+                        "agent": event.agent,
+                        "seq": event.seq,
+                        "ts": event.ts.isoformat(),
+                    }
+                )
+        recent.sort(key=lambda item: item["ts"], reverse=True)
+        statuses = [s.task.status.value for s in states.values()]
+        return {
+            "tasks": len(states),
+            "completed": statuses.count("completed"),
+            "running": statuses.count("running"),
+            "failed": statuses.count("failed"),
+            "tokens": sum(s.tokens_used for s in states.values()),
+            "steps": sum(s.steps for s in states.values()),
+            **totals,
+            "per_agent": per_agent,
+            "latencies": latencies[-12:],
+            "recent": recent[:14],
+            "uptime_s": round(time.monotonic() - started_at, 1),
+            "budget_tokens": settings.budget_tokens,
+            "max_steps": settings.max_steps,
+            "concurrency": settings.concurrency,
+        }
+
+    @app.post("/api/v1/tasks", status_code=201, response_model=Task)
+    async def create_task(body: TaskCreate) -> Task:
+        task = Task(title=body.title, goal=body.goal, mode=body.mode)
+        states[task.id] = State(task=task)
+        return task
+
+    @app.get("/api/v1/tasks", response_model=list[Task])
+    async def list_tasks() -> list[Task]:
+        return [s.task for s in states.values()]
+
+    @app.get("/api/v1/tasks/{task_id}", response_model=Task)
+    async def get_task(task_id: str) -> Task:
+        return _state_or_404(task_id).task
+
+    @app.post("/api/v1/tasks/{task_id}/start", response_model=Task)
+    async def start_task(task_id: str) -> Task:
+        state = _state_or_404(task_id)
+        if state.task.status != TaskStatus.PENDING:
+            raise HTTPException(status_code=409, detail="task already started")
+        state.set_status(TaskStatus.RUNNING)
+        stack = _build_stack(state.task.mode)
+        runners[task_id] = asyncio.create_task(stack.run(state))
+        return state.task
+
+    @app.post("/api/v1/tasks/{task_id}/approve")
+    async def approve(task_id: str, body: ApprovalDecision) -> dict[str, str]:
+        _state_or_404(task_id)
+        ok = gate.decide(task_id, body.approvalId, body.decision == "approve")
+        if not ok:
+            raise HTTPException(status_code=404, detail="no matching pending approval")
+        return {"status": "ok"}
+
+    @app.post("/api/v1/tasks/{task_id}/cancel", status_code=202)
+    async def cancel_task(task_id: str) -> dict[str, str]:
+        _state_or_404(task_id)
+        runner = runners.get(task_id)
+        if runner is None or runner.done():
+            raise HTTPException(status_code=409, detail="task not running")
+        runner.cancel()
+        return {"status": "cancelling"}
+
+    @app.get("/api/v1/tasks/{task_id}/report")
+    async def get_report(task_id: str) -> dict[str, Any]:
+        state = _state_or_404(task_id)
+        if state.final_output is None:
+            raise HTTPException(status_code=404, detail="report not ready")
+        return {"task_id": task_id, "markdown": state.final_output}
+
+    @app.get("/api/v1/tasks/{task_id}/events")
+    async def stream_events(
+        task_id: str, request: Request, after: int | None = None
+    ) -> EventSourceResponse:
+        _state_or_404(task_id)
+        last_event_id = request.headers.get("last-event-id")
+        start_seq = after if after is not None else int(last_event_id or 0)
+        queue = bus.subscribe(task_id)
+
+        async def generator() -> AsyncIterator[dict[str, str]]:
+            sent = start_seq
+            try:
+                for event in bus.events_after(task_id, start_seq):
+                    yield _sse_event(event)
+                    sent = event.seq
+                    if event.type in TERMINAL_EVENT_TYPES:
+                        return
+                history = bus.history(task_id)
+                if history and history[-1].type in TERMINAL_EVENT_TYPES:
+                    return
+                while True:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15)
+                    except TimeoutError:
+                        yield {"comment": "ping"}
+                        continue
+                    if event.seq <= sent:
+                        continue
+                    yield _sse_event(event)
+                    sent = event.seq
+                    if event.type in TERMINAL_EVENT_TYPES:
+                        return
+            finally:
+                bus.unsubscribe(task_id, queue)
+
+        return EventSourceResponse(generator())
+
+    return app
+
+
+app = create_app()

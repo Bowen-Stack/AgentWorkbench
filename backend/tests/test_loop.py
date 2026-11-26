@@ -1,0 +1,94 @@
+"""编排循环测试（MockProvider 离线确定性）：工具循环 / 预算 / 步数 / 越权."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.config import Settings
+from app.core.bus import MessageBus
+from app.core.loop import Orchestrator
+from app.core.models import EventType, Task, TaskStatus, ToolCall
+from app.core.state import State
+from app.llm.mock import MockProvider
+from app.llm.provider import LLMResponse
+from app.security.policy import ApprovalGate
+from app.tools import default_registry
+
+
+def _settings(tmp_path: Path, **overrides) -> Settings:
+    return Settings(artifacts_dir=tmp_path, llm_api_key=None, **overrides)
+
+
+async def _run(tmp_path: Path, script: list[LLMResponse], **overrides) -> tuple[State, MessageBus]:
+    settings = _settings(tmp_path, **overrides)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    provider = MockProvider(script=script)
+    gate = ApprovalGate(bus, settings.approval_timeout_s)
+    orchestrator = Orchestrator(provider, default_registry(tmp_path), bus, settings, gate)
+    state = State(task=Task(title="t", goal="验证编排循环"))
+    try:
+        await orchestrator.run(state)
+    finally:
+        await bus.stop()
+    return state, bus
+
+
+async def test_tool_call_loop_completes(tmp_path: Path) -> None:
+    script = [
+        LLMResponse(
+            tool_calls=[ToolCall(name="builtin.list_artifacts", arguments={})], tokens=100
+        ),
+        LLMResponse(content="最终回答", tokens=50),
+    ]
+    state, bus = await _run(tmp_path, script)
+
+    assert state.task.status is TaskStatus.COMPLETED
+    assert state.final_output == "最终回答"
+    assert state.steps == 2
+    assert state.tokens_used == 150
+    assert [m.role for m in state.messages] == ["system", "user", "assistant", "tool", "assistant"]
+
+    types = [e.type for e in bus.history(state.task.id)]
+    assert EventType.TOOL_CALLED in types
+    assert EventType.TOOL_RESULT in types
+    assert types[-1] is EventType.TASK_COMPLETED
+    assert (tmp_path / state.task.id / "trace.jsonl").is_file()
+
+
+async def test_budget_hard_stop(tmp_path: Path) -> None:
+    script = [
+        LLMResponse(content="第一步", tokens=120),
+        LLMResponse(content="不应到达", tokens=10),
+    ]
+    state, bus = await _run(tmp_path, script, budget_tokens=100)
+    assert state.task.status is TaskStatus.FAILED
+    assert state.error == "token budget exceeded"
+    types = [e.type for e in bus.history(state.task.id)]
+    assert EventType.BUDGET_EXCEEDED in types
+    assert types[-1] is EventType.TASK_FAILED
+
+
+async def test_max_steps_hard_stop(tmp_path: Path) -> None:
+    script = [
+        LLMResponse(tool_calls=[ToolCall(name="builtin.list_artifacts")], tokens=10),
+        LLMResponse(content="不应到达", tokens=10),
+    ]
+    state, _ = await _run(tmp_path, script, max_steps=1)
+    assert state.task.status is TaskStatus.FAILED
+    assert state.error == "max steps reached"
+
+
+async def test_unpermitted_tool_blocked_but_loop_continues(tmp_path: Path) -> None:
+    script = [
+        LLMResponse(
+            tool_calls=[ToolCall(name="sandbox.run_python", arguments={"code": "x"})], tokens=10
+        ),
+        LLMResponse(content="收到拒绝，继续", tokens=10),
+    ]
+    state, bus = await _run(tmp_path, script)
+    assert state.task.status is TaskStatus.COMPLETED
+    types = [e.type for e in bus.history(state.task.id)]
+    assert EventType.TOOL_FAILED in types
+    tool_message = next(m for m in state.messages if m.role == "tool")
+    assert "not permitted" in tool_message.content

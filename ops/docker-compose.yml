@@ -1,0 +1,19 @@
+# 沙箱镜像预热（可选）：每任务的沙箱容器由 backend 的 docker-py 动态创建
+# （禁网 / 只读 rootfs / tmpfs / 资源上限 / 超时 kill，见 docs/PLAN.md §9.2 L6），
+# 本 compose 仅用于提前拉取基础镜像，避免首次执行等待下载：
+#   docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
+services:
+  sandbox-image:
+    image: python:3.12-slim
+    command: ["python", "-c", "print('sandbox image ready')"]
+    profiles: ["warmup"]
+
+  # 可选：后续把 SQLite checkpoint 升级为 Postgres 时启用（对齐 AgentFlow/DocQA 的 PG 经验）
+  # postgres:
+  #   image: pgvector/pgvector:pg16
+  #   environment:
+  #     POSTGRES_USER: agentworkbench
+  #     POSTGRES_PASSWORD: agentworkbench
+  #     POSTGRES_DB: agentworkbench
+  #   ports:
+  #     - "5432:5432"

@@ -1,0 +1,34 @@
+"""Tool 基类（§5.2.4）：schema + risk + allowed_roles + timeout."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any, ClassVar
+
+from pydantic import BaseModel
+
+from app.core.models import RiskLevel
+
+
+class Tool(ABC):
+    name: ClassVar[str]
+    description: ClassVar[str]
+    args_model: ClassVar[type[BaseModel]]
+    risk: ClassVar[RiskLevel] = "low"
+    allowed_roles: ClassVar[frozenset[str]] = frozenset()
+    timeout_s: ClassVar[float] = 30.0
+
+    @classmethod
+    def schema(cls) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": cls.name,
+                "description": cls.description,
+                "parameters": cls.args_model.model_json_schema(),
+            },
+        }
+
+    @abstractmethod
+    async def run(self, **kwargs: Any) -> str:
+        """执行副作用，返回文本结果；超时/取消由注册表统一治理."""

@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.tmp-venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / 前端
+node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+ops/env/*.env
+!ops/env/*.env.example
+
+# 运行时产物（v0.2 起统一为 artifacts/，见 docs/PLAN.md §10）
+artifacts/
+output/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+.traces/
+
+# IDE
+.idea/
+.vscode/
+.DS_Store

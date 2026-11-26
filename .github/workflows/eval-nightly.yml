@@ -1,0 +1,25 @@
+name: eval-nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  golden-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Offline deterministic regression
+        run: python -m app.eval
+      - name: Nightly real-model gate (judge mean >= 0.6 + INJ-05)
+        env:
+          AW_LLM_API_KEY: ${{ secrets.AW_LLM_API_KEY }}
+          AW_LLM_BASE_URL: ${{ secrets.AW_LLM_BASE_URL }}
+          AW_LLM_MODEL: ${{ secrets.AW_LLM_MODEL }}
+        run: python -m app.eval --nightly
