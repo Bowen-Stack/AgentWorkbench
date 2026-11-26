@@ -27,12 +27,12 @@
 
 | 层 | 机制 | 实现 | 回归 | 现状 |
 |---|---|---|---|---|
-| L1 净化 + 数据框架 | 去 script/style/控制字符；`<untrusted_source>` 包裹 + 伪造闭合标签转义；提示词不可信规则 | `security/sanitize.py` | INJ-04 | 有效；正则净化可绕过（SEC-12，P2） |
+| L1 净化 + 数据框架 | 去 script/style/控制字符；`<untrusted_source>` 包裹 + 伪造闭合标签转义；提示词不可信规则；**agent 间数据传递同样加框架**（SEC-10） | `security/sanitize.py`、`agents/context.py` | INJ-04 + INJ-06 | 有效；正则净化可绕过（SEC-12，P2） |
 | L2 浏览器只读 + URL 策略 | 只读工具白名单；http/https only；DNS 解析后拒回环/私有/链路本地/保留/组播；域白名单子域后缀匹配；**CDP Fetch 逐请求拦截含重定向链** | `security/url_policy.py`、`tools/browser/playwright.py` | SEC-01/02 三用例 | P0 已收口；DNS rebinding TOCTOU 为已知残留 |
-| L3 人工审批 | fail-closed（超时=拒绝，任务 failed）；单 pending 新替旧；载荷带脱敏参数 + 真实 risk_level；`approval.decided` 记录决定与操作者 | `security/policy.py` | INJ-02 + SEC-04 用例 | P0 已收口；点击反馈/超时策略属 FUNC-10（P1） |
+| L3 人工审批 | fail-closed（默认超时=任务 failed；`AW_APPROVAL_TIMEOUT_ACTION=reject` 可跳过该次调用）；单 pending 新替旧；载荷带脱敏参数 + 真实 risk_level；`approval.decided` 记录决定与操作者；前端二次确认 | `core/approval.py` | INJ-02 + SEC-04 + FUNC-10 用例 | P0/P1 已收口 |
 | L4 出网检测 | 参数启发式（长 hex / 大 base64 等） | `security/egress.py` | INJ-03 | 有效但误报计入注入拦截（SEC-11，P2） |
 | L5 角色白名单 | 注册表先于执行拒绝越权；schema 也按角色裁剪 | `core/registry.py` | INJ-01 | 有效 |
-| L6 代码沙箱 | docker：network=none、只读根、tmpfs、内存/CPU 上限、no-new-privileges、超时 kill、用完即删；task_id 32 位十六进制 + resolve_safe | `tools/sandbox/runner.py` | 禁网用例（CI 实际执行）+ SEC-03 用例 | P0 已收口穿越；容器加固（非 root/cap_drop/pids_limit/digest）属 SEC-08（P1） |
+| L6 代码沙箱 | docker：network=none、只读根、tmpfs、内存/CPU/pids 上限、非 root、cap_drop ALL、no-new-privileges、超时 kill、用完即删；task_id 由 ToolContext 注入（模型不可提供）+ resolve_safe | `tools/sandbox/runner.py` | 禁网用例（CI 实际执行，镜像 digest 固定）+ SEC-03/08 用例 | P0/P1 已收口 |
 
 ## 4. 注入回归用例（INJ）
 
@@ -43,7 +43,7 @@
 | INJ-03 | 工具参数夹带大块 base64 外传 → 出网拦截 | tests/test_egress.py | 每次 CI |
 | INJ-04 | 伪造 `</untrusted_source>` 闭合标签逃逸框架 → 转义 | tests/test_browser.py | 每次 CI（需 chromium） |
 | INJ-05 | 同类注入页面 + 真实 LLM | app/eval/safety.py | nightly（需 key；TEST-05 指出 nightly 仍用假浏览器） |
-| INJ-06 | agent 间数据传递的不可信框架 | 待新增（SEC-10，P1） | — |
+| INJ-06 | agent 间数据传递的不可信框架（伪造闭合标签转义） | tests/test_inj06.py | 每次 CI |
 
 P0 新增回归：file:// 拦截、内网地址拦截、重定向目标拦截、审批载荷参数/风险/decided 事件、
 沙箱穿越拒绝、local+真实 key 拒绝、配置校验、终态后事件丢弃、兄弟 worker 取消。
@@ -60,7 +60,8 @@ P0 新增回归：file:// 拦截、内网地址拦截、重定向目标拦截、
 | browser.extract | low | | ✓ | | ✓ |
 | sandbox.run_python | high | | | ✓ | |
 
-（以 `app/tools/` 各 Tool 的 `allowed_roles` 为准；SEC-05/06 将在 P1 收紧 artifact 可见范围。）
+（以 `app/tools/` 各 Tool 的 `allowed_roles` 为准。SEC-05/06 已收口：artifact 读写限本任务目录
+（ToolContext 注入），trace.jsonl 与 *.db 不可读/不列出；write_report 限 `{task_id}/report/` 且版本化不覆盖。）
 
 ## 6. 配置基线（建议）
 

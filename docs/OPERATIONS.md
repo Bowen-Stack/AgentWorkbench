@@ -47,6 +47,7 @@ python docs/audit/probes.py        # 体检探针复跑
 | AW_BUDGET_TOKENS | 200000 | >0 | token 预算 |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
+| AW_APPROVAL_TIMEOUT_ACTION | fail | fail\|reject | reject=超时跳过该次调用继续任务（FUNC-10） |
 | AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
 | AW_BROWSER_MAX_CONTENT_CHARS | 20000 | >0 | 抓取正文截断 |
 | AW_BROWSER_MODE | fake | fake\|playwright | 浏览器实现 |
@@ -59,18 +60,24 @@ python docs/audit/probes.py        # 体检探针复跑
 | AW_ALLOW_INSECURE_SANDBOX | false | bool | 显式豁免真实 key+local 拒绝 |
 | AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根（相对工作目录，REL-10 待修） |
 | AW_CHECKPOINT_DB | artifacts/checkpoints.db | 路径 | checkpoint 数据库 |
-| AW_API_HOST | 127.0.0.1 | | 绑定地址（SEC-09 待收口） |
+| AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY（SEC-09） |
 | AW_API_PORT | 8000 | 1–65535 | |
+| AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填 |
 | AW_LOG_LEVEL | INFO | | 日志级别 |
-| AW_OTEL_ENABLED | false | bool | OTel 追踪（仅控制台导出，OBS-01 待修） |
+| AW_OTEL_ENABLED | false | bool | OTel 追踪开关 |
+| AW_OTEL_ENDPOINT | None | URL | 配置后走 OTLP HTTP 导出，否则控制台（OBS-01） |
 | AW_ENV_FILE | — | 路径（meta） | CLI --env-file 内部使用，非 Settings 字段 |
 
 已删除的死配置：`AW_BROWSER_ALLOW_CLICK`、`AW_LLMFUSE_ENABLED`（P0 FUNC-06；能力本身属 P3 决策）。
 
-## 5. 部署现状
+## 5. 部署
 
-仅开发机双进程。单镜像（多阶段 Dockerfile + FastAPI StaticFiles 托管前端 + compose 编排）
-属 HYG-03（P1）。`ops/docker-compose.yml` 目前只预热沙箱镜像。
+- 开发机双进程：uvicorn + vite dev（代理 /api）。
+- 单镜像（HYG-03 已交付）：`docker build -t agent-workbench .` 后一个容器同时提供 API 与看板
+  （FastAPI StaticFiles 托管 frontend/dist）；`docker compose -f ops/docker-compose.yml up app`
+  编排应用与沙箱 docker socket；CI 的 image 工作流构建并冒烟验证。
+- 常用命令收纳于 Makefile（install/dev/test/lint/format/typecheck/coverage/e2e/size/build/image/eval/probes）；
+  Node 版本见 `.nvmrc`。
 
 ## 6. 排障
 

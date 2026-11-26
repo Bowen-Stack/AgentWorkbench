@@ -16,8 +16,12 @@
 | POST | `/api/v1/tasks/{id}/cancel` | 取消 runner | 202 / 404 / 409（未在跑） |
 | GET | `/api/v1/tasks/{id}/report` | `{task_id, markdown}`；未定稿 404 | 200 / 404 |
 | GET | `/api/v1/tasks/{id}/events` | SSE 事件流（见下） | 200 / 400 / 404 |
+| GET | `/metrics` | Prometheus 文本：aw_tasks/aw_tasks_completed/aw_tasks_running/aw_tasks_failed/aw_tokens_used/aw_steps/aw_events（OBS-01） | 200 |
 
-认证：**无**（SEC-09，P1）。默认绑定 127.0.0.1。
+认证（SEC-09 已收口）：默认绑定 127.0.0.1；配置 `AW_API_KEY` 后 `/api/*` 需 `X-API-Key` 或
+`Authorization: Bearer`（否则 401）；非回环绑定未配 key 时启动即拒绝。`/healthz`、`/metrics` 与看板不受认证限制。
+所有响应带 `X-Request-ID`（可传入，OBS-02）。
+`POST /api/v1/tasks/{id}/resume` 与 `interrupted` 状态随 FUNC-04（P1 轨道 B）落地后补记。
 
 ## 2. SSE 事件流
 
