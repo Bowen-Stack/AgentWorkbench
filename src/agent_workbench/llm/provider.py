@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
 from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
 class LLMUnavailableError(Exception):
@@ -70,8 +72,8 @@ class LLMProvider(ABC):
         """释放客户端资源（ARCH-08）；lifespan 关闭时调用."""
 
     async def generate_structured(
-        self, messages: list[Message], schema: type[BaseModel]
-    ) -> BaseModel:
+        self, messages: list[Message], schema: type[_ModelT]
+    ) -> _ModelT:
         response = await self.generate(messages)
         return schema.model_validate_json(response.content or "")
 

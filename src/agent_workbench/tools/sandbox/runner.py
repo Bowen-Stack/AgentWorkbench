@@ -52,9 +52,11 @@ class SandboxRunPythonTool(Tool):
         self._mem_limit = mem_limit
         self._timeout_s = timeout_s
         self._image = image
-        self.timeout_s = float(timeout_s + 5)
+        # 实例属性遮蔽基类 ClassVar：沙箱超时按构造参数动态设定（code 执行上限 + 5s 余量）
+        self.timeout_s = float(timeout_s + 5)  # type: ignore[misc]
 
-    async def run(self, task_id: str, code: str) -> str:
+    # args_model 驱动参数（code），task_id 来自 context_fields；见 core/tool.py 说明
+    async def run(self, task_id: str, code: str) -> str:  # type: ignore[override]
         if not _TASK_ID_RE.fullmatch(task_id):
             raise ValueError(f"invalid task_id (expected 32 hex chars): {task_id!r}")
         workdir = resolve_safe(self._root, f"{task_id}/sandbox")
@@ -129,7 +131,7 @@ class SandboxRunPythonTool(Tool):
             await proc.wait()
 
     def _run_docker(self, workdir: Path) -> str:
-        import docker
+        import docker  # 无官方 stub，由 pyproject [tool.mypy.overrides] ignore_missing_imports 处理
 
         client = docker.from_env()
         container = client.containers.create(

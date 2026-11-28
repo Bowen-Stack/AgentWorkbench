@@ -54,7 +54,7 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
         offset: int = Query(default=0, ge=0),
         status: TaskStatus | None = None,
     ) -> list[Task]:
-        return await service.list(limit=limit, offset=offset, status=status)
+        return await service.list_tasks(limit=limit, offset=offset, status=status)
 
     @app.get("/api/v1/tasks/{task_id}", response_model=Task)
     async def get_task(task_id: str) -> Task:

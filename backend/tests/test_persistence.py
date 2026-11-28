@@ -494,7 +494,7 @@ async def test_service_layer_usable_without_http(tmp_path: Path) -> None:
     service = container.service
     try:
         task = await service.create("t", "跑通循环", "run")
-        assert (await service.list())[0].id == task.id
+        assert (await service.list_tasks())[0].id == task.id
         await service.start(task.id)
 
         async def _completed() -> bool:

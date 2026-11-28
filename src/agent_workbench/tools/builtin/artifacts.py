@@ -45,7 +45,8 @@ class ReadArtifactTool(Tool):
     def __init__(self, artifacts_dir: Path) -> None:
         self._root = Path(artifacts_dir)
 
-    async def run(self, path: str, task_id: str) -> str:
+    # args_model 驱动参数（path），task_id 来自 context_fields；见 core/tool.py 说明
+    async def run(self, path: str, task_id: str) -> str:  # type: ignore[override]
         target = resolve_safe(self._root / task_id, path)
         if _is_internal(target):
             raise ValueError(f"internal file not readable: {path}")
@@ -66,7 +67,8 @@ class ListArtifactsTool(Tool):
     def __init__(self, artifacts_dir: Path) -> None:
         self._root = Path(artifacts_dir)
 
-    async def run(self, subdir: str = "", task_id: str = "") -> str:
+    # args_model 驱动参数（subdir），task_id 来自 context_fields；见 core/tool.py 说明
+    async def run(self, subdir: str = "", task_id: str = "") -> str:  # type: ignore[override]
         root = (self._root / task_id).resolve()
         target = resolve_safe(root, subdir) if subdir else root
         if not target.is_dir():

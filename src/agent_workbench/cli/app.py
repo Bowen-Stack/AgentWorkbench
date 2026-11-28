@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 import typer
@@ -97,7 +97,7 @@ def _ensure_server(base_url: str) -> None:
     raise typer.Exit(code=1)
 
 
-def _render_event(event_type: str, payload: dict) -> None:
+def _render_event(event_type: str, payload: dict[str, Any]) -> None:
     style = _EVENT_STYLE.get(event_type, "white")
     detail = ""
     if event_type == "agent.step":
@@ -192,7 +192,7 @@ def _execute(goal: str, title: str | None, api: str | None, mode: str) -> None:
         raise typer.Exit(code=exit_code)
 
 
-def _interactive_approval(client: httpx.Client, task_id: str, payload: dict) -> None:
+def _interactive_approval(client: httpx.Client, task_id: str, payload: dict[str, Any]) -> None:
     console.print(
         Panel(
             json.dumps(payload.get("arguments", {}), ensure_ascii=False, indent=2),
@@ -214,8 +214,8 @@ def _interactive_approval(client: httpx.Client, task_id: str, payload: dict) -> 
     console.print(f"[dim]approve → {resp.status_code}[/dim]")
 
 
-def _pending_approval(client: httpx.Client, task_id: str) -> dict | None:
-    pending: dict | None = None
+def _pending_approval(client: httpx.Client, task_id: str) -> dict[str, Any] | None:
+    pending: dict[str, Any] | None = None
     with client.stream("GET", f"/api/v1/tasks/{task_id}/events") as response:
         event_type, data_lines = "", []
         for line in response.iter_lines():
@@ -282,7 +282,7 @@ def approve(
     base_url = api or f"http://{settings.api_host}:{settings.api_port}"
     _ensure_server(base_url)
     with httpx.Client(base_url=base_url, timeout=60.0) as client:
-        payload = None
+        payload: dict[str, Any] | None = None
         if approval_id is None:
             payload = _pending_approval(client, task_id)
             if payload is None:
@@ -290,10 +290,11 @@ def approve(
                 raise typer.Exit(code=1)
             approval_id = payload["approval_id"]
         if not reject:
+            body: dict[str, Any] = payload or {}
             console.print(
                 Panel(
-                    json.dumps((payload or {}).get("arguments", {}), ensure_ascii=False, indent=2),
-                    title=f"待审批 {(payload or {}).get('name', approval_id)}",
+                    json.dumps(body.get("arguments", {}), ensure_ascii=False, indent=2),
+                    title=f"待审批 {body.get('name', approval_id)}",
                     border_style="yellow",
                 )
             )

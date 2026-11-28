@@ -9,6 +9,7 @@ trace.jsonl 审计轨迹保持不变，EventStore 是附加的事件存储。
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -185,7 +186,7 @@ class TaskRepository(_Store):
             await db.commit()
 
 
-def _state_from_row(row: tuple) -> State:
+def _state_from_row(row: sqlite3.Row) -> State:
     task = Task(
         id=row[0],
         title=row[1],
@@ -268,7 +269,7 @@ class EventStore(_Store):
             await db.commit()
 
 
-def _event_from_row(row: tuple) -> AgentEvent:
+def _event_from_row(row: sqlite3.Row) -> AgentEvent:
     return AgentEvent(
         task_id=row[0],
         seq=row[1],

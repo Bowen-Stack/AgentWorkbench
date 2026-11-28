@@ -29,7 +29,10 @@ class WriteReportTool(Tool):
     def __init__(self, artifacts_dir: Path) -> None:
         self._root = Path(artifacts_dir)
 
-    async def run(self, content: str, task_id: str, filename: str = "report.md") -> str:
+    # args_model 驱动参数（content/filename），task_id 来自 context_fields；见 core/tool.py 说明
+    async def run(  # type: ignore[override]
+        self, content: str, task_id: str, filename: str = "report.md"
+    ) -> str:
         report_dir = resolve_safe(self._root / task_id, "report")
         report_dir.mkdir(parents=True, exist_ok=True)
         name = Path(filename).name

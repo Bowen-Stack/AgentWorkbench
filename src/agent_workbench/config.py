@@ -118,4 +118,5 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     override = os.environ.get("AW_ENV_FILE")
-    return Settings(_env_file=override) if override else Settings()
+    # pydantic-settings 的 `_env_file` 是合法运行时参数，但 stub 未暴露；见 test_config.py
+    return Settings(_env_file=override) if override else Settings()  # type: ignore[call-arg]

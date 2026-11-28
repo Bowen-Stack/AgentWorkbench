@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from agent_workbench.config import Settings
     from agent_workbench.core.registry import ToolRegistry
+    from agent_workbench.tools.browser.playwright import PlaywrightBrowser
 
 
 def default_registry(
@@ -27,7 +29,7 @@ def default_registry(
     return registry
 
 
-def build_registry(settings, browser=None) -> ToolRegistry:
+def build_registry(settings: Settings, browser: PlaywrightBrowser | None = None) -> ToolRegistry:
     """按配置选择浏览器实现（fake/playwright）并注册沙箱工具."""
     from agent_workbench.core.registry import ToolRegistry
     from agent_workbench.tools.builtin.artifacts import ListArtifactsTool, ReadArtifactTool

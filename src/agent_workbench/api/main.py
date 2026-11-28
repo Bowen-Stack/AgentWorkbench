@@ -7,7 +7,7 @@ FUNC-04：任务持久化 + interrupted + resume 由服务层提供。
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -17,7 +17,7 @@ from uuid import uuid4
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from agent_workbench import __version__
@@ -82,7 +82,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expected_key = settings.api_key.get_secret_value()
 
         @app.middleware("http")
-        async def require_api_key(request: Request, call_next):
+        async def require_api_key(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
             if request.url.path.startswith("/api/"):
                 supplied = (
                     request.headers.get("x-api-key")
@@ -100,7 +102,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(ReportCSPMiddleware)
 
     @app.middleware("http")
-    async def bind_request_id(request: Request, call_next):
+    async def bind_request_id(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         request_id = request.headers.get("x-request-id") or uuid4().hex
         structlog.contextvars.bind_contextvars(request_id=request_id)
         try:

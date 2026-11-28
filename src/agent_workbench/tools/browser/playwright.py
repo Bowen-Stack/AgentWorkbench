@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
 import structlog
+from playwright.async_api import Browser, Page, Playwright, async_playwright
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
@@ -37,12 +38,12 @@ class PlaywrightBrowser:
         self, headless: bool = True, allowlist: str = "", allow_loopback: bool = False
     ) -> None:
         self._headless = headless
-        self._playwright = None
-        self._browser = None
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
         self.allowlist = _parse_allowlist(allowlist)
         self.allow_loopback = allow_loopback
 
-    async def _ensure(self):
+    async def _ensure(self) -> Browser:
         if self._browser is None:
             self._playwright = await async_playwright().start()
             self._browser = await self._playwright.chromium.launch(headless=self._headless)
@@ -56,7 +57,7 @@ class PlaywrightBrowser:
             await self._playwright.stop()
             self._playwright = None
 
-    async def _resolve_paused(self, client, params: dict) -> None:
+    async def _resolve_paused(self, client: Any, params: dict[str, Any]) -> None:
         request_id = params["requestId"]
         try:
             await ensure_url_allowed(
@@ -73,7 +74,7 @@ class PlaywrightBrowser:
         except PlaywrightError:
             logger.debug("cdp request resolution dropped (page closed)", request_id=request_id)
 
-    async def _new_page(self, url: str):
+    async def _new_page(self, url: str) -> Page:
         await ensure_url_allowed(url, self.allowlist, allow_loopback=self.allow_loopback)
         browser = await self._ensure()
         page = await browser.new_page()
@@ -87,7 +88,7 @@ class PlaywrightBrowser:
         return page
 
     @staticmethod
-    async def _goto(page, url: str, timeout_ms: int) -> None:
+    async def _goto(page: Page, url: str, timeout_ms: int) -> None:
         response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         # 404/5xx 错误页不是来源：当作工具错误，避免错误页正文被当作证据引用
         if response is None or response.status >= _HTTP_ERROR_MIN:
@@ -98,7 +99,7 @@ class PlaywrightBrowser:
         page = await self._new_page(url)
         try:
             await self._goto(page, url, timeout_ms)
-            return await page.content()
+            return str(await page.content())
         finally:
             await page.close()
 
@@ -110,7 +111,7 @@ class PlaywrightBrowser:
         page = await self._new_page(url)
         try:
             await self._goto(page, url, timeout_ms)
-            return await page.inner_text("body")
+            return str(await page.inner_text("body"))
         finally:
             await page.close()
 
@@ -155,7 +156,8 @@ class PlaywrightFetchPageTool(Tool):
         self._max_chars = max_chars
         self._allowlist = _parse_allowlist(allowlist)
 
-    async def run(self, url: str) -> str:
+    # args_model 驱动参数（url），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
+    async def run(self, url: str) -> str:  # type: ignore[override]
         await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
         text = await self._browser.fetch_text(url)
         return frame_untrusted(url, sanitize_html(text, self._max_chars))
@@ -173,7 +175,8 @@ class PlaywrightSearchTool(Tool):
         self._browser = browser
         self._allowlist = _parse_allowlist(allowlist)
 
-    async def run(self, query: str) -> str:
+    # args_model 驱动参数（query），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
+    async def run(self, query: str) -> str:  # type: ignore[override]
         url = f"https://html.duckduckgo.com/html/?q={quote(query)}"
         html = await self._browser.fetch_html(url)
         links = [unquote(m) for m in re.findall(r"uddg=([^&\"]+)", html)]
@@ -196,7 +199,8 @@ class PlaywrightExtractTool(Tool):
         self._max_chars = max_chars
         self._allowlist = _parse_allowlist(allowlist)
 
-    async def run(self, url: str, selector: str) -> str:
+    # args_model 驱动参数（url/selector），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
+    async def run(self, url: str, selector: str) -> str:  # type: ignore[override]
         await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
         texts = await self._browser.extract_texts(url, selector)
         joined = "\n".join(texts)[: self._max_chars]

@@ -15,7 +15,7 @@ import shutil
 import time
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import structlog
 from pydantic import BaseModel
@@ -48,6 +48,8 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
 _TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
 
 
@@ -74,8 +76,8 @@ class TimedProvider(LLMProvider):
         return response
 
     async def generate_structured(
-        self, messages: list[Message], schema: type[BaseModel]
-    ) -> BaseModel:
+        self, messages: list[Message], schema: type[_ModelT]
+    ) -> _ModelT:
         started = time.perf_counter()
         result = await self._inner.generate_structured(messages, schema)
         self._metrics.record(self._task_id, int((time.perf_counter() - started) * 1000), 0)
@@ -121,7 +123,7 @@ class TaskService:
             raise TaskNotFound("task not found")
         return state
 
-    async def list(
+    async def list_tasks(
         self,
         limit: int = 50,
         offset: int = 0,
@@ -326,7 +328,11 @@ class TaskService:
         task_id = state.task.id
         stack = self._build_stack(state.task.mode, task_id)
         runner = asyncio.create_task(stack.run(state))
-        runner.add_done_callback(lambda t, tid=task_id: self._on_runner_done(tid, t))
+
+        def _on_done(t: asyncio.Task[State], tid: str = task_id) -> None:
+            self._on_runner_done(tid, t)
+
+        runner.add_done_callback(_on_done)
         self.runners[task_id] = runner
 
     async def _on_subtask_result(self, state: State, result: Result) -> None:
