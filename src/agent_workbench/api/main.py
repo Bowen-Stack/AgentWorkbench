@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from agent_workbench import __version__
 from agent_workbench.api.container import AppContainer
 from agent_workbench.api.routes import (
+    register_admin_routes,
     register_event_routes,
     register_misc_routes,
     register_output_routes,
@@ -123,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_task_routes(app, service)
     register_output_routes(app, service)
     register_event_routes(app, service, container.bus)
+    register_admin_routes(app, service)
 
     dist_candidates = [
         Path(__file__).resolve().parents[3] / "frontend" / "dist",
@@ -144,8 +146,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 # REL-09：导入本模块不再有任何副作用（不读配置、不建实例、不配日志）。
-# 推荐入口：`uvicorn --factory app.api.main:create_app`。
-# 兼容旧式 `uvicorn app.api.main:app`：属性首次被访问时才惰性构建（PEP 562）。
+# 推荐入口：`uvicorn --factory agent_workbench.api.main:create_app`。
+# 兼容旧式 `uvicorn agent_workbench.api.main:app`：属性首次被访问时才惰性构建（PEP 562）。
 @lru_cache(maxsize=1)
 def _legacy_app() -> FastAPI:
     return create_app()

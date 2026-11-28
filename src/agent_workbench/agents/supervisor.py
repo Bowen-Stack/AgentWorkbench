@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 
+from agent_workbench.agents.base import WorkerAgent
 from agent_workbench.agents.context import ContextProjector
 from agent_workbench.agents.prompts import SUPERVISOR_SYSTEM
 from agent_workbench.agents.reviewer import Reviewer
@@ -172,8 +173,10 @@ class Supervisor:
                 if outcome.error is not None or outcome.result is None:
                     citation.verified = False
                 else:
-                    citation.verified = (
-                        bool(citation.excerpt) and citation.excerpt in outcome.result
+                    # M1：回访结果经 frame_untrusted 转义，须还原后再做子串匹配，
+                    # 否则摘录含 & < > 等字符时必判"未验证"。
+                    citation.verified = bool(citation.excerpt) and citation.excerpt in (
+                        WorkerAgent._unwrap_frame(outcome.result)
                     )
 
     async def _inject_memories(self, state: State, view: list[Message]) -> list[Message]:

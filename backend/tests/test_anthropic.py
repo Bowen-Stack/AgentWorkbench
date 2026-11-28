@@ -258,3 +258,73 @@ async def test_http_error_raises_unavailable() -> None:
     provider = AnthropicProvider(api_key="k", model="m", base_url=BASE)
     with pytest.raises(LLMUnavailableError):
         await provider.generate([Message(role="user", content="g")])
+
+
+@respx.mock
+async def test_stream_error_event_raises_not_truncated() -> None:
+    """M8：流中途下发 error 事件必须抛异常，而非返回截断内容当作完成."""
+    respx.post(f"{BASE}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            content="".join(
+                [
+                    _sse_event({"type": "message_start", "message": {"usage": {}}}),
+                    _sse_event(
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": "半截"},
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "error",
+                            "error": {"type": "overloaded_error", "message": "overloaded"},
+                        }
+                    ),
+                ]
+            ),
+        )
+    )
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE)
+    with pytest.raises(LLMUnavailableError, match="overloaded"):
+        await provider.generate_stream([Message(role="user", content="g")])
+
+
+@respx.mock
+async def test_stream_usage_counts_input_plus_cumulative_output() -> None:
+    """M4：message_start 给 input 基线，message_delta 的 output 是累计值，不应累加."""
+    respx.post(f"{BASE}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            content="".join(
+                [
+                    _sse_event(
+                        {
+                            "type": "message_start",
+                            "message": {"usage": {"input_tokens": 10, "output_tokens": 0}},
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": "x"},
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "message_delta",
+                            "delta": {"stop_reason": "end_turn"},
+                            "usage": {"output_tokens": 25},
+                        }
+                    ),
+                    _sse_event({"type": "message_stop"}),
+                ]
+            ),
+        )
+    )
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate_stream([Message(role="user", content="g")])
+    # 正确：input 10 + 累计 output 25 = 35；错误实现会 10 + 0 + 25 或累加两次
+    assert response.tokens == 35

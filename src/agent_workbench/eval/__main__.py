@@ -1,4 +1,4 @@
-"""python -m app.eval [--nightly]（§12.2）.
+"""python -m agent_workbench.eval [--nightly]（§12.2）.
 
 离线：mock + fixture，确定性链路回归门禁。
 nightly：真模型 golden set + LLM judge 均分 ≥0.6 + INJ-05；无 API key 时退出码 2 声明。
@@ -86,10 +86,25 @@ async def _nightly() -> bool:
     )
     try:
         if browser is None:
-            reports = [
-                await run_case(task, _case_settings(settings, run_root, task.id), provider, judge)
-                for task in GOLDEN_SET
-            ]
+            reports = []
+            for task in GOLDEN_SET:
+                # M12：非 playwright 分支（fake 浏览器）同样把可用来源写进 goal，
+                # 否则真模型不知道该抓取哪个 fixture URL。
+                localized = task.model_copy(
+                    update={
+                        "goal": task.goal
+                        + "\n可用来源（直接用 browser.fetch_page 抓取，不要搜索外网）："
+                        + "、".join(task.pages)
+                    }
+                )
+                reports.append(
+                    await run_case(
+                        localized,
+                        _case_settings(settings, run_root, task.id),
+                        provider,
+                        judge,
+                    )
+                )
         else:
             all_pages = {url: html for task in GOLDEN_SET for url, html in task.pages.items()}
             with serve_pages(all_pages) as base:

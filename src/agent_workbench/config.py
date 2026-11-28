@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # ollama 复用 OpenAI 兼容协议（本地 base_url，通常无需 key）。
     llm_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     tool_protocol: Literal["native", "json"] = "native"
+    # H2：流式是否请求 usage。auto = 默认请求，遇兼容端点 400 时去掉重试一次；
+    # on = 强制请求；off = 不请求（老端点 token 恒 0，预算门禁失效）。
+    llm_stream_usage: Literal["auto", "on", "off"] = "auto"
 
     max_steps: int = Field(default=20, ge=1)
     budget_tokens: int = Field(default=200_000, gt=0)
@@ -98,9 +101,7 @@ class Settings(BaseSettings):
                 if self.llm_provider == "anthropic":
                     self.llm_base_url = "https://api.anthropic.com"
                 else:
-                    raise ValueError(
-                        "AW_LLM_BASE_URL must be non-empty when AW_LLM_API_KEY is set"
-                    )
+                    raise ValueError("AW_LLM_BASE_URL must be non-empty when AW_LLM_API_KEY is set")
             if self.sandbox_mode == "local" and not self.allow_insecure_sandbox:
                 raise ValueError(
                     "AW_SANDBOX_MODE=local is refused with a real LLM key "
@@ -115,6 +116,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 "AW_API_KEY must be set when AW_API_HOST is not a loopback address "
                 "(the API would otherwise be exposed without authentication)"
+            )
+        # M7：anthropic 配 json 工具协议尚未实现（工具不下发给模型，静默不可用），先拒绝
+        if self.llm_provider == "anthropic" and self.tool_protocol == "json":
+            raise ValueError(
+                "AW_TOOL_PROTOCOL=json is not supported with AW_LLM_PROVIDER=anthropic "
+                "(tools are not sent to the model in json mode); use native"
             )
         return self
 

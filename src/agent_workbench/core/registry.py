@@ -44,6 +44,9 @@ class ToolRegistry:
         return [t.schema() for t in self.tools_for(role)]
 
     async def call(self, role: str, call: ToolCall, ctx: ToolContext | None = None) -> ToolCall:
+        # L19：已置位的调用（error 非空）直接短路返回，避免重复执行或触发无意义审批
+        if call.error is not None:
+            return call
         tool = self._tools.get(call.name)
         if tool is None or role not in tool.allowed_roles:
             call.error = f"tool '{call.name}' not permitted for role '{role}'"

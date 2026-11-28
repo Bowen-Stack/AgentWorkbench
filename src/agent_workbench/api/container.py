@@ -96,11 +96,17 @@ class AppContainer:
     async def startup(self) -> None:
         await self.service.load_persisted()
         await self.bus.start()
+        # H3：保留策略随启动调度（延迟 1 分钟首跑，之后每小时一次）
+        self.service.start_gc()
 
     async def shutdown(self) -> None:
+        self.service.stop_gc()
         await self.service.aclose()
         await self.bus.stop()
         if self.browser is not None:
             await self.browser.close()
         if self.shared_provider is not None:
             await self.shared_provider.aclose()
+        # M2：关闭持久层缓存的长连接
+        await self.event_store.aclose()
+        await self.repository.aclose()

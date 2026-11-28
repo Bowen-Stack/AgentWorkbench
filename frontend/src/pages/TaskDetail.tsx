@@ -75,20 +75,32 @@ export function TaskDetail() {
   })
   const task = taskQuery.data
 
+  // H4: derive status from the polled task.status (authoritative), not the last
+  // task.* SSE event. After a resume, stale terminal events would otherwise keep
+  // showing "cancelled" until the next terminal event arrives.
   const terminalEvent = [...events].reverse().find((e) => e.type.startsWith('task.'))
   const status: TaskStatus =
-    terminalEvent?.type === 'task.completed'
+    task?.status ?? (terminalEvent?.type === 'task.completed'
       ? 'completed'
       : terminalEvent?.type === 'task.failed'
         ? 'failed'
         : terminalEvent?.type === 'task.cancelled'
           ? 'cancelled'
-          : (task?.status ?? 'pending')
+          : 'pending')
   const done = streamTerminal || isTerminalStatus(status)
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['task', id] })
   const start = useMutation({ mutationFn: () => api.startTask(id!), onSuccess: invalidate })
   const cancel = useMutation({ mutationFn: () => api.cancelTask(id!), onSuccess: invalidate })
+  const resume = useMutation({
+    mutationFn: () => api.resumeTask(id!),
+    onSuccess: () => {
+      // H4: reset the stream store before resuming, otherwise the stale
+      // terminal event keeps terminal=true and SSE won't reconnect.
+      useStreamStore.getState().reset()
+      invalidate()
+    },
+  })
 
   const latencies = events
     .filter((e) => e.type === 'tool.result' && e.payload.duration_ms != null)
@@ -122,6 +134,15 @@ export function TaskDetail() {
               className="btn-ghost"
             >
               中止
+            </button>
+          )}
+          {status === 'interrupted' && (
+            <button
+              disabled={resume.isPending}
+              onClick={() => resume.mutate()}
+              className="btn-hud"
+            >
+              续跑 ▸
             </button>
           )}
           {status === 'completed' && (

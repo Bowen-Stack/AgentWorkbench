@@ -109,6 +109,11 @@ class AgentRunner:
 
                 tool = self._registry.get(call.name)
                 call.risk_level = tool.risk if tool else None
+                # L19：已置位的调用（如回放注入的错误）不进入审批，直接短路
+                if call.error is not None:
+                    await self._publish_tool_outcome(state, call, agent)
+                    messages.append(Message(role="tool", content=call.error, tool_call_id=call.id))
+                    continue
                 if tool is not None and tool.risk == "high" and self._role in tool.allowed_roles:
                     status = await self._gate.request(state, call, agent)
                     if status == "timeout":
@@ -151,9 +156,7 @@ class AgentRunner:
                     )
                 )
 
-    async def _generate(
-        self, state: State, messages: list[Message], agent: str
-    ) -> LLMResponse:
+    async def _generate(self, state: State, messages: list[Message], agent: str) -> LLMResponse:
         """token 级流式生成（P3 §4），把增量推给前端，累计成完整 LLMResponse.
 
         每收到一段增量（delta），发一条 `agent.stream` 事件携带该段文本；前端据此

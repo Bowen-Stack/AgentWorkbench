@@ -11,6 +11,8 @@ interface StreamState {
   terminal: boolean
   /** FE-08: last connection error, surfaced in the UI while reconnecting. */
   error: string | null
+  /** M9: set when a sequence gap is detected (server dropped events for a slow client). */
+  gap: boolean
   setConnection: (state: ConnectionState) => void
   setError: (error: string | null) => void
   append: (incoming: AgentEvent[]) => void
@@ -23,21 +25,38 @@ export const useStreamStore = create<StreamState>((set) => ({
   lastSeq: 0,
   terminal: false,
   error: null,
+  gap: false,
   setConnection: (connection) => set({ connection }),
   setError: (error) => set({ error }),
   append: (incoming) =>
     set((state) => {
-      const known = new Set(state.events.map((e) => e.seq))
-      const fresh = incoming.filter((e) => e.seq > state.lastSeq && !known.has(e.seq))
+      // M6: events are mostly in order; only sort the small incoming batch
+      // (dedup by seq), then append to the already-sorted history.
+      const fresh = incoming
+        .filter((e) => e.seq > state.lastSeq)
+        .sort((a, b) => a.seq - b.seq)
       if (fresh.length === 0) return state
-      const events = [...state.events, ...fresh].sort((a, b) => a.seq - b.seq)
-      const lastSeq = events[events.length - 1].seq
+      // M9: a gap exists when any incoming seq skips ahead of the previous one
+      const hasGap = fresh.some((e, i, arr) => {
+        const prev = i === 0 ? state.lastSeq : arr[i - 1].seq
+        return e.seq > prev + 1
+      })
+      const events = [...state.events, ...fresh]
+      const lastSeq = fresh[fresh.length - 1].seq
       return {
         events,
         lastSeq,
+        gap: hasGap,
         terminal: state.terminal || fresh.some((e) => isTerminal(e.type)),
       }
     }),
   reset: () =>
-    set({ connection: 'connecting', events: [], lastSeq: 0, terminal: false, error: null }),
+    set({
+      connection: 'connecting',
+      events: [],
+      lastSeq: 0,
+      terminal: false,
+      error: null,
+      gap: false,
+    }),
 }))

@@ -35,7 +35,11 @@ class PromptRegistry:
             self._templates[role] = {_V1: PromptTemplate(role=role, version=_V1, template=text)}
 
     def register(self, template: PromptTemplate) -> None:
-        """注册一个新版本模板（追加，不覆盖既有版本）."""
+        """注册一个新版本模板；对已存在的版本抛错（fail-closed，杜绝静默覆盖）."""
+        if template.version in self._templates.get(template.role, {}):
+            raise ValueError(
+                f"prompt version '{template.version}' for role '{template.role}' already registered"
+            )
         self._templates.setdefault(template.role, {})[template.version] = template
 
     def get(self, role: str, version: str = _V1) -> PromptTemplate:

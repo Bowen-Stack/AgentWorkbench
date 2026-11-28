@@ -483,6 +483,31 @@ async def test_resume_conflicts_and_404(tmp_path: Path) -> None:
         assert (await client.post(f"/api/v1/tasks/{tid}/cancel")).status_code == 409
 
 
+async def test_concurrent_resume_single_runner(tmp_path: Path) -> None:
+    """M10：并发 resume 必须串行化——一个成功、另一个 409，且只启动一个 runner."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    state = State(task=Task(title="t", goal="g", mode="run"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    await CheckpointStore(settings.checkpoint_db).save(state)
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        tid = state.task.id
+        # 两个并发 resume：一个 200，一个 409（M10 用 _resuming 集合串行化）
+        async with asyncio.timeout(10):
+            results = await asyncio.gather(
+                client.post(f"/api/v1/tasks/{tid}/resume"),
+                client.post(f"/api/v1/tasks/{tid}/resume"),
+                return_exceptions=True,
+            )
+        codes = sorted(r.status_code for r in results if not isinstance(r, BaseException))
+        assert codes == [200, 409]
+        # 只有一个 runner（未被第二个覆盖成孤儿）
+        assert len(app.state.service.runners) == 1
+
+
 # ---- 事件持久化 / 重启回放 / 服务层 parity ----
 
 

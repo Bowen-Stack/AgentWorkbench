@@ -25,6 +25,7 @@ def build_provider(settings: Settings, mode: str = "run") -> LLMProvider:
             api_key=settings.llm_api_key.get_secret_value(),
             model=settings.llm_model,
             protocol=settings.tool_protocol,
+            stream_usage=settings.llm_stream_usage,
         )
     if mode == "research":
         return MockProvider(by_role=research_script())

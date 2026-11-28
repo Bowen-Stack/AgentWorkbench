@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { authHeaders } from '../lib/api'
 import { SSEParser } from '../lib/sse'
 import type { AgentEvent } from '../lib/types'
 import { isTerminal } from '../lib/types'
@@ -30,7 +31,7 @@ export function useSSE(taskId: string | undefined): void {
       }
       store.setConnection(attempt === 0 ? 'connecting' : 'reconnecting')
       try {
-        const headers: Record<string, string> = {}
+        const headers: Record<string, string> = { ...authHeaders() }
         if (store.lastSeq > 0) headers['Last-Event-ID'] = String(store.lastSeq)
         const response = await fetch(`/api/v1/tasks/${taskId}/events`, {
           headers,

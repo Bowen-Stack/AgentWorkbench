@@ -113,6 +113,17 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
         return {"status": "cancelling"}
 
 
+class GcRequest(BaseModel):
+    retention_days: int | None = Field(default=None, ge=1)
+
+
+def register_admin_routes(app: FastAPI, service: TaskService) -> None:
+    @app.post("/api/v1/admin/gc")
+    async def gc(body: GcRequest | None = None) -> dict[str, Any]:
+        """HYG-05：按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）."""
+        return await service.gc(retention_days=body.retention_days if body else None)
+
+
 def register_output_routes(app: FastAPI, service: TaskService) -> None:
     @app.get("/api/v1/tasks/{task_id}/report")
     async def get_report(task_id: str) -> dict[str, str]:
@@ -189,6 +200,13 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
                         continue
                     if event.seq <= sent:
                         continue
+                    # M9：检测序号缺口（慢客户端被丢事件），先从 EventStore 补发缺失区间
+                    if event.seq > sent + 1:
+                        missing = await service.replay(task_id, sent)
+                        for backfill in missing:
+                            if sent < backfill.seq < event.seq:
+                                yield _sse_event(backfill)
+                                sent = backfill.seq
                     yield _sse_event(event)
                     sent = event.seq
                     if event.type in TERMINAL_EVENT_TYPES:

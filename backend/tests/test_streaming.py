@@ -160,9 +160,7 @@ async def test_openai_streaming_accumulates_deltas() -> None:
     async def collect(chunk: StreamChunk) -> None:
         chunks.append(chunk)
 
-    response = await provider.generate_stream(
-        [Message(role="user", content="g")], on_chunk=collect
-    )
+    response = await provider.generate_stream([Message(role="user", content="g")], on_chunk=collect)
     assert response.content == "你好世界"
     assert response.tokens == 8
     assert response.tool_calls == []

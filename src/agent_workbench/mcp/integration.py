@@ -86,19 +86,24 @@ async def load_mcp_tools(
     client 列表由调用方持有（任务结束时 close），避免连接泄漏。
     """
     clients: list[MCPClient] = []
-    for server in servers:
-        client = await _connect_server(server)
-        clients.append(client)
-        tools: list[ToolDefinition] = await client.list_tools()
-        callable_ = _make_callable(client)
-        for definition in tools:
-            tool_cls = create_mcp_tool(
-                definition,
-                callable_,
-                risk=risk,
-                allowed_roles=allowed_roles,
-            )
-            registry.register(tool_cls())
+    try:
+        for server in servers:
+            client = await _connect_server(server)
+            clients.append(client)
+            tools: list[ToolDefinition] = await client.list_tools()
+            callable_ = _make_callable(client)
+            for definition in tools:
+                tool_cls = create_mcp_tool(
+                    definition,
+                    callable_,
+                    risk=risk,
+                    allowed_roles=allowed_roles,
+                )
+                registry.register(tool_cls())
+    except Exception:
+        # M5：中途失败时关闭已建立的 client，避免连接泄漏
+        await close_mcp_clients(clients)
+        raise
     return clients
 
 

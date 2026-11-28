@@ -71,11 +71,10 @@ class LLMProvider(ABC):
     async def aclose(self) -> None:  # noqa: B027 -- 可选生命周期钩子，默认 no-op
         """释放客户端资源（ARCH-08）；lifespan 关闭时调用."""
 
-    async def generate_structured(
-        self, messages: list[Message], schema: type[_ModelT]
-    ) -> _ModelT:
+    async def generate_structured(self, messages: list[Message], schema: type[_ModelT]) -> _ModelT:
         response = await self.generate(messages)
-        return schema.model_validate_json(response.content or "")
+        # M12：剥代码围栏后再解析，模型带 ```json 输出时不崩溃
+        return schema.model_validate_json(extract_json_object(response.content or ""))
 
 
 def parse_json_tool_calls(

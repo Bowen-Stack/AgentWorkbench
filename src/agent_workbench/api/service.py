@@ -75,9 +75,7 @@ class TimedProvider(LLMProvider):
         )
         return response
 
-    async def generate_structured(
-        self, messages: list[Message], schema: type[_ModelT]
-    ) -> _ModelT:
+    async def generate_structured(self, messages: list[Message], schema: type[_ModelT]) -> _ModelT:
         started = time.perf_counter()
         result = await self._inner.generate_structured(messages, schema)
         self._metrics.record(self._task_id, int((time.perf_counter() - started) * 1000), 0)
@@ -98,6 +96,10 @@ class TaskService:
         self.states: dict[str, State] = {}
         self.runners: dict[str, asyncio.Task[State]] = {}
         self._finalizers: set[asyncio.Task[None]] = set()
+        # M10：resume 在检查与置状态之间有 await，用集合串行化并发调用，杜绝双启动
+        self._resuming: set[str] = set()
+        # H3：周期 gc 任务句柄（startup 启动，shutdown 取消）
+        self._gc_task: asyncio.Task[None] | None = None
 
     @property
     def bus(self) -> MessageBus:
@@ -110,7 +112,10 @@ class TaskService:
         interrupted = await self._c.repository.mark_interrupted()
         for state in await self._c.repository.load_all():
             self.states[state.task.id] = state
-        for task_id, events in (await self._c.event_store.load_all()).items():
+        # H3：每任务只加载最近 history_limit 条，避免启动时全量读入内存
+        for task_id, events in (
+            await self._c.event_store.load_all(limit_per_task=self._c.settings.history_limit)
+        ).items():
             self.bus.load_history(task_id, events)
         if interrupted:
             logger.info("tasks marked interrupted on startup", task_ids=interrupted)
@@ -253,30 +258,37 @@ class TaskService:
 
     async def resume(self, task_id: str) -> Task:
         """FUNC-04：从仓库加载 plan/results，只续跑未完成的子任务."""
-        current = self.get(task_id)
-        runner = self.runners.get(task_id)
-        if runner is not None and not runner.done():
-            raise TaskConflict("task is running")
-        if current.task.status is not TaskStatus.INTERRUPTED:
-            raise TaskConflict("task is not interrupted")
-        state = await self._c.repository.load(task_id)
-        if state is None:
-            raise TaskNotFound("task not found")
-        # checkpoint 补充预算计数与消息历史；plan/results 以任务仓库为准
-        snapshot = await self._c.checkpoint.latest(task_id)
-        if snapshot is not None:
-            state.messages = snapshot.messages
-            state.steps = snapshot.steps
-            state.tokens_used = snapshot.tokens_used
-            state.artifacts = snapshot.artifacts
-        state.phase = AgentPhase.PENDING
-        state.set_status(TaskStatus.RUNNING)
-        await self._c.repository.save(state)
-        self.bus.reopen(task_id)
-        self.states[task_id] = state
-        structlog.contextvars.bind_contextvars(task_id=task_id)
-        self._launch(state)
-        return state.task
+        # M10：并发调用串行化——若已在续跑中则直接冲突，避免第二个 runner 覆盖
+        if task_id in self._resuming:
+            raise TaskConflict("task resume already in progress")
+        self._resuming.add(task_id)
+        try:
+            current = self.get(task_id)
+            runner = self.runners.get(task_id)
+            if runner is not None and not runner.done():
+                raise TaskConflict("task is running")
+            if current.task.status is not TaskStatus.INTERRUPTED:
+                raise TaskConflict("task is not interrupted")
+            state = await self._c.repository.load(task_id)
+            if state is None:
+                raise TaskNotFound("task not found")
+            # checkpoint 补充预算计数与消息历史；plan/results 以任务仓库为准
+            snapshot = await self._c.checkpoint.latest(task_id)
+            if snapshot is not None:
+                state.messages = snapshot.messages
+                state.steps = snapshot.steps
+                state.tokens_used = snapshot.tokens_used
+                state.artifacts = snapshot.artifacts
+            state.phase = AgentPhase.PENDING
+            state.set_status(TaskStatus.RUNNING)
+            await self._c.repository.save(state)
+            self.bus.reopen(task_id)
+            self.states[task_id] = state
+            structlog.contextvars.bind_contextvars(task_id=task_id)
+            self._launch(state)
+            return state.task
+        finally:
+            self._resuming.discard(task_id)
 
     def cancel(self, task_id: str) -> None:
         self.get(task_id)
@@ -291,12 +303,40 @@ class TaskService:
 
     async def aclose(self) -> None:
         """关停：取消在跑任务并等待收尾落盘（interrupted 可续跑）."""
+        self.stop_gc()
         for runner in self.runners.values():
             runner.cancel()
         if self.runners:
             await asyncio.gather(*self.runners.values(), return_exceptions=True)
         if self._finalizers:
             await asyncio.gather(*tuple(self._finalizers), return_exceptions=True)
+
+    # ---- H3：周期 gc（保留策略随启动/关停自动调度） ----
+
+    def start_gc(self) -> None:
+        """启动周期 gc：延迟 1 分钟后跑一次，之后每小时一次."""
+        if self._gc_task is None:
+            self._gc_task = asyncio.create_task(self._gc_loop())
+
+    def stop_gc(self) -> None:
+        task = self._gc_task
+        if task is not None:
+            task.cancel()
+            self._gc_task = None
+
+    async def _gc_loop(self) -> None:
+        try:
+            await asyncio.sleep(60)  # 启动后延迟 1 分钟，避免与 load_persisted 竞争
+            while True:
+                try:
+                    result = await self.gc()
+                    if result["removed"]:
+                        logger.info("periodic gc removed tasks", removed=result["removed"])
+                except Exception as exc:  # noqa: BLE001 -- 周期任务异常只记录，不致死
+                    logger.error("periodic gc failed", error=str(exc))
+                await asyncio.sleep(3600)  # 每小时一次
+        except asyncio.CancelledError:
+            return
 
     # ---- 编排装配 ----
 

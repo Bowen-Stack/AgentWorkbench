@@ -151,3 +151,66 @@ async def test_wire_tool_names_match_endpoint_pattern() -> None:
     for tool in body["tools"]:
         assert re.fullmatch(r"[a-zA-Z0-9_-]+", tool["function"]["name"])
     assert response.tool_calls[0].name == "sandbox.run_python"
+
+
+# ---- H2：流式 token 记账（stream_options include_usage） ----
+
+
+def _stream_chunk(content: str | None = None, usage: dict | None = None) -> dict:
+    body: dict = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m"}
+    if content is not None:
+        body["choices"] = [{"index": 0, "delta": {"content": content}, "finish_reason": None}]
+    else:
+        body["choices"] = []
+    if usage is not None:
+        body["usage"] = usage
+    return body
+
+
+@respx.mock
+async def test_stream_requests_usage_and_counts_tokens() -> None:
+    """H2：流式默认请求 include_usage，末段 usage 计入 tokens."""
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            content=(
+                "data: "
+                + json.dumps(_stream_chunk(content="你"))
+                + "\n\n"
+                + "data: "
+                + json.dumps(_stream_chunk(content="好"))
+                + "\n\n"
+                + "data: "
+                + json.dumps(
+                    _stream_chunk(
+                        usage={"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+                    )
+                )
+                + "\n\n"
+                + "data: [DONE]\n\n"
+            ),
+        )
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate_stream([Message(role="user", content="g")])
+    assert response.content == "你好"
+    assert response.tokens == 7
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+@respx.mock
+async def test_stream_usage_off_omits_stream_options() -> None:
+    """H2：stream_usage=off 时不带 stream_options（老端点兼容）."""
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            content="data: " + json.dumps(_stream_chunk(content="x")) + "\n\ndata: [DONE]\n\n",
+        )
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE, stream_usage="off")
+    await provider.generate_stream([Message(role="user", content="g")])
+    body = json.loads(route.calls.last.request.content)
+    assert "stream_options" not in body

@@ -64,18 +64,34 @@ class StdioTransport(Transport):
     # REL-05：单次读行超时（秒）。server 挂起/僵死时不永久阻塞调用方，
     # 由上层 ToolRegistry 的 wait_for 兜底取消，这里再给一层读侧保护。
     _READ_TIMEOUT_S = 30.0
+    # M5：close() 时等待子进程优雅退出的宽限期（秒）
+    _TERMINATE_GRACE_S = 5.0
 
-    def __init__(self, readline: Any, write: Any) -> None:
+    def __init__(
+        self,
+        readline: Any,
+        write: Any,
+        proc: asyncio.subprocess.Process | None = None,
+        drain: Any = None,
+    ) -> None:
         self._readline = readline
         self._write = write
+        self._proc = proc
+        self._drain = drain
         self._closed = False
+
+    async def _write_and_drain(self, data: bytes) -> None:
+        await self._write(data)
+        # M5：写入后 drain，避免大消息在背压时丢失
+        if self._drain is not None:
+            await self._drain()
 
     async def send(self, request: Request) -> Response:
         if self._closed:
             raise TransportError("transport closed")
         # 单行编码 + 换行结尾（换行分帧，见模块 docstring）
         payload = encode(request) + "\n"
-        await self._write(payload.encode("utf-8"))
+        await self._write_and_drain(payload.encode("utf-8"))
         # 逐行读取，直到读到一条能匹配本请求 id 的响应（跳过通知）
         while True:
             try:
@@ -93,10 +109,22 @@ class StdioTransport(Transport):
         if self._closed:
             raise TransportError("transport closed")
         payload = encode(notification) + "\n"
-        await self._write(payload.encode("utf-8"))
+        await self._write_and_drain(payload.encode("utf-8"))
 
     async def close(self) -> None:
+        """M5：终止子进程——先关 stdin，等宽限期，再 kill 并回收."""
         self._closed = True
+        if self._proc is None or self._proc.returncode is not None:
+            return
+        if self._proc.stdin is not None:
+            self._proc.stdin.close()
+        try:
+            await asyncio.wait_for(self._proc.wait(), self._TERMINATE_GRACE_S)
+            return
+        except TimeoutError:
+            pass
+        self._proc.kill()
+        await self._proc.wait()
 
 
 async def stdio_transport(command: list[str]) -> StdioTransport:
@@ -105,12 +133,18 @@ async def stdio_transport(command: list[str]) -> StdioTransport:
         *command,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        # M5：stderr 不再 PIPE（否则 server 大量输出会写满管道挂死），直接丢弃
+        stderr=asyncio.subprocess.DEVNULL,
     )
     if proc.stdout is None or proc.stdin is None:
         await proc.wait()
         raise TransportError("failed to open stdio pipes for MCP server")
-    return StdioTransport(readline=proc.stdout.readline, write=proc.stdin.write)
+    return StdioTransport(
+        readline=proc.stdout.readline,
+        write=proc.stdin.write,
+        proc=proc,
+        drain=proc.stdin.drain,
+    )
 
 
 # ---- streamable-http transport ----
@@ -121,12 +155,13 @@ class HttpTransport(Transport):
 
     `post` 为注入的 HTTP 客户端（签名 `async (url, body: str) -> str`），
     返回响应体文本（可能是纯 JSON，也可能是 SSE 文本流）。
-    测试时注入假 post，避免真实网络。
+    测试时注入假 post，避免真实网络。生产路径持有 httpx 客户端，close 时关闭。
     """
 
-    def __init__(self, url: str, post: Any) -> None:
+    def __init__(self, url: str, post: Any, client: httpx.AsyncClient | None = None) -> None:
         self._url = url
         self._post = post
+        self._client = client
         self._closed = False
 
     async def send(self, request: Request) -> Response:
@@ -143,6 +178,8 @@ class HttpTransport(Transport):
 
     async def close(self) -> None:
         self._closed = True
+        if self._client is not None:
+            await self._client.aclose()
 
 
 def _parse_http_response(raw: str, expected_id: str | int) -> Response:
@@ -186,4 +223,4 @@ async def http_transport(url: str) -> HttpTransport:
         resp.raise_for_status()
         return resp.text
 
-    return HttpTransport(url=url, post=post)
+    return HttpTransport(url=url, post=post, client=client)

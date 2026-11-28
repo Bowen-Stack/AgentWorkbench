@@ -120,10 +120,12 @@ class OpenAICompatibleProvider(LLMProvider):
         model: str,
         base_url: str | None = None,
         protocol: Literal["native", "json"] = "native",
+        stream_usage: Literal["auto", "on", "off"] = "auto",
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=2)
         self._model = model
         self._protocol = protocol
+        self._stream_usage = stream_usage
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -143,6 +145,16 @@ class OpenAICompatibleProvider(LLMProvider):
                 await asyncio.sleep(delay)
                 delay *= 2
         raise LLMUnavailableError("unreachable")
+
+    async def _create_with_stream_fallback(self, kwargs: dict[str, Any]) -> Any:
+        """发起流式请求；auto 模式下兼容端点拒绝 stream_options 时去掉重试一次."""
+        try:
+            return await self._create(kwargs)
+        except openai.BadRequestError as exc:
+            if self._stream_usage != "auto" or "stream_options" not in kwargs:
+                raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+            retry_kwargs = {k: v for k, v in kwargs.items() if k != "stream_options"}
+            return await self._create(retry_kwargs)
 
     async def generate(
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
@@ -168,6 +180,10 @@ class OpenAICompatibleProvider(LLMProvider):
         """
         kwargs, wire_to_internal = self._build_kwargs(messages, tools)
         kwargs["stream"] = True
+        # H2：OpenAI 官方端点流式默认不下发 usage，必须显式请求 include_usage，
+        # 否则 total_tokens 恒 0、budget_tokens 门禁失效。auto 模式兼容老端点。
+        if self._stream_usage != "off":
+            kwargs["stream_options"] = {"include_usage": True}
 
         content_parts: list[str] = []
         tool_call_buf: dict[int, dict[str, Any]] = {}
@@ -175,7 +191,7 @@ class OpenAICompatibleProvider(LLMProvider):
         total_tokens = 0
 
         with span("llm.generate_stream", model=self._model, protocol=self._protocol):
-            stream = await self._create(kwargs)
+            stream = await self._create_with_stream_fallback(kwargs)
             async for chunk in stream:
                 if chunk.usage is not None and chunk.usage.total_tokens:
                     total_tokens = chunk.usage.total_tokens

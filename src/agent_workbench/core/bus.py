@@ -54,6 +54,9 @@ class EventSink(Protocol):
 
     async def append(self, event: AgentEvent) -> None: ...
 
+    # M2：可选批量接口；实现时 writer 攒批落库，缺失时回退逐条 append
+    async def append_many(self, events: list[AgentEvent]) -> None: ...
+
 
 def _zero_counters() -> dict[str, int]:
     return dict.fromkeys(COUNTER_KEYS, 0)
@@ -302,11 +305,13 @@ class MessageBus:
     def _record_write_failure(self, event: AgentEvent, exc: Exception) -> None:
         self._write_failures += 1
         self._last_write_error = f"{type(exc).__name__}: {exc}"
-        logger.exception(
+        # L18：logger.exception 只能在异常处理器内取到 traceback，此处把异常显式传入
+        logger.error(
             "event persistence failed; writer continues",
             task_id=event.task_id,
             seq=event.seq,
             error=self._last_write_error,
+            exc_info=exc,
         )
 
     def _append_trace(self, event: AgentEvent) -> None:

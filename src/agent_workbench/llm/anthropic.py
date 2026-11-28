@@ -30,6 +30,9 @@ from agent_workbench.observability.tracing import span
 _MAX_ATTEMPTS = 3
 _MESSAGES_PATH = "/v1/messages"
 _HTTP_ERROR_MIN = 400
+_RATE_LIMIT_STATUS = 429
+_SERVER_ERROR_MIN = 500
+_UNAVAILABLE_STATUS = 503
 
 
 def _to_anthropic_messages(messages: list[Message]) -> tuple[str, list[dict[str, Any]]]:
@@ -136,9 +139,11 @@ class AnthropicProvider(LLMProvider):
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
+        # M4：复用单个客户端（TLS 会话复用），由 aclose 关闭
+        self._client = httpx.AsyncClient(base_url=self._base_url, timeout=60.0)
 
     async def aclose(self) -> None:
-        return None
+        await self._client.aclose()
 
     def _wire_map(self, tools: list[dict[str, Any]] | None) -> dict[str, str]:
         mapping: dict[str, str] = {}
@@ -147,19 +152,38 @@ class AnthropicProvider(LLMProvider):
             mapping[function["name"].replace(".", "_")] = function["name"]
         return mapping
 
+    async def _retry_delay(self, attempt: int, retry_after: float | None = None) -> None:
+        """M4：429/503 优先按 Retry-After，否则指数退避."""
+        if retry_after is not None and retry_after > 0:
+            await asyncio.sleep(min(retry_after, 60.0))
+        else:
+            await asyncio.sleep(2**attempt)  # 1s, 2s, 4s
+
     async def _post(self, payload: dict[str, Any]) -> httpx.Response:
-        delay = 1.0
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=60.0) as client:
-            for attempt in range(_MAX_ATTEMPTS):
-                try:
-                    return await client.post(
-                        _MESSAGES_PATH, json=payload, headers=self._headers
-                    )
-                except (httpx.ConnectError, httpx.TimeoutException, httpx.ReadError) as exc:
-                    if attempt == _MAX_ATTEMPTS - 1:
-                        raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
-                    await asyncio.sleep(delay)
-                    delay *= 2
+        for attempt in range(_MAX_ATTEMPTS):
+            try:
+                response = await self._client.post(
+                    _MESSAGES_PATH, json=payload, headers=self._headers
+                )
+            except httpx.TransportError as exc:
+                # 连接类错误（ConnectError/Timeout/ReadError 等）重试
+                if attempt == _MAX_ATTEMPTS - 1:
+                    raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+                await self._retry_delay(attempt)
+                continue
+            if response.status_code in {_RATE_LIMIT_STATUS, _UNAVAILABLE_STATUS} or (
+                response.status_code >= _SERVER_ERROR_MIN
+            ):
+                # M4：限流/服务端错误重试，与 OpenAI SDK 的 max_retries 行为对齐
+                if attempt == _MAX_ATTEMPTS - 1:
+                    return response
+                retry_after = response.headers.get("Retry-After")
+                await self._retry_delay(
+                    attempt,
+                    float(retry_after) if retry_after and retry_after.isdigit() else None,
+                )
+                continue
+            return response
         raise LLMUnavailableError("unreachable")
 
     def _build_payload(
@@ -205,6 +229,7 @@ class AnthropicProvider(LLMProvider):
         tool_buf: dict[int, dict[str, Any]] = {}
         tool_order: list[int] = []
         total_tokens = 0
+        input_tokens = 0
 
         with span("llm.anthropic.generate_stream", model=self._model):
             async for event in self._iter_stream_events(payload):
@@ -213,7 +238,7 @@ class AnthropicProvider(LLMProvider):
                     text_parts.append(text)
                     if on_chunk is not None:
                         await on_chunk(StreamChunk(delta=text, tokens=total_tokens))
-                total_tokens = self._track_usage(event, total_tokens)
+                input_tokens, total_tokens = self._track_usage(event, input_tokens, total_tokens)
 
         if on_chunk is not None:
             await on_chunk(StreamChunk(done=True, tokens=total_tokens))
@@ -240,26 +265,56 @@ class AnthropicProvider(LLMProvider):
             tool_calls.append(ToolCall(id=buf["id"], name=name, arguments=arguments))
         return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)
 
-    async def _iter_stream_events(
-        self, payload: dict[str, Any]
-    ) -> AsyncIterator[dict[str, Any]]:
-        """发起流式请求并逐条产出 SSE JSON 事件（供 generate_stream 消费）."""
-        async with (
-            httpx.AsyncClient(base_url=self._base_url, timeout=60.0) as client,
-            client.stream("POST", _MESSAGES_PATH, json=payload, headers=self._headers) as response,
-        ):
-            if response.status_code >= _HTTP_ERROR_MIN:
-                body = await response.aread()
-                raise LLMUnavailableError(
-                    f"anthropic {response.status_code}: {body[:200]!r}"
-                )
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[len("data:") :].strip()
-                if not data:
-                    continue
-                yield json.loads(data)
+    async def _iter_stream_events(self, payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        """发起流式请求并逐条产出 SSE JSON 事件（供 generate_stream 消费）.
+
+        M4：流式只在收到第一个事件之前重试（已有输出后重试会重复输出），
+        复用单个客户端做 TLS 会话复用。
+        """
+        for attempt in range(_MAX_ATTEMPTS):
+            response = None
+            try:
+                async with self._client.stream(
+                    "POST", _MESSAGES_PATH, json=payload, headers=self._headers
+                ) as response:
+                    if response.status_code >= _HTTP_ERROR_MIN:
+                        body = await response.aread()
+                        if attempt < _MAX_ATTEMPTS - 1 and (
+                            response.status_code == _RATE_LIMIT_STATUS
+                            or response.status_code >= _SERVER_ERROR_MIN
+                        ):
+                            retry_after = response.headers.get("Retry-After")
+                            await self._retry_delay(
+                                attempt,
+                                float(retry_after)
+                                if retry_after and retry_after.isdigit()
+                                else None,
+                            )
+                            continue
+                        raise LLMUnavailableError(
+                            f"anthropic {response.status_code}: {body[:200]!r}"
+                        )
+                    yielded = False
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[len("data:") :].strip()
+                        if not data:
+                            continue
+                        event = json.loads(data)
+                        # M8：服务端中途下发的 error 事件不能被静默丢弃，
+                        # 否则截断内容会被当作完整结果。
+                        if event.get("type") == "error":
+                            err = event.get("error", {})
+                            message = err.get("message", "") if isinstance(err, dict) else str(err)
+                            raise LLMUnavailableError(f"anthropic stream error: {message}")
+                        yielded = True
+                        yield event
+                    return
+            except httpx.TransportError as exc:
+                if attempt == _MAX_ATTEMPTS - 1 or yielded:
+                    raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+                await self._retry_delay(attempt)
 
     def _consume_stream_event(
         self,
@@ -290,13 +345,19 @@ class AnthropicProvider(LLMProvider):
                     tool_buf[tool_order[-1]]["input"] += partial
         return ""
 
-    def _track_usage(self, event: dict[str, Any], current: int) -> int:
-        if event.get("type") == "message_delta":
-            usage = event.get("usage", {})
-            if usage.get("output_tokens"):
-                return current + int(usage["output_tokens"])
+    def _track_usage(
+        self, event: dict[str, Any], input_tokens: int, total_tokens: int
+    ) -> tuple[int, int]:
+        """M4：正确记账——message_start 给 input + 初始 output；message_delta 的
+        output_tokens 是累计值，用 input + 累计 output 覆盖，而非累加."""
         if event.get("type") == "message_start":
             message = event.get("message", {})
             usage = message.get("usage", {})
-            return int(usage.get("input_tokens", 0)) + int(usage.get("output_tokens", 0))
-        return current
+            input_tokens = int(usage.get("input_tokens", 0))
+            return input_tokens, input_tokens + int(usage.get("output_tokens", 0))
+        if event.get("type") == "message_delta":
+            usage = event.get("usage", {})
+            output = usage.get("output_tokens")
+            if output is not None:
+                return input_tokens, input_tokens + int(output)
+        return input_tokens, total_tokens
