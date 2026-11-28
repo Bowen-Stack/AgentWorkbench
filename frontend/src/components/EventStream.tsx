@@ -100,6 +100,34 @@ function Row({ children }: { children: React.ReactNode }) {
 /** FE-05: render at most this many recent rows; earlier ones expand on demand. */
 const WINDOW_SIZE = 200
 
+/**
+ * P3 §4: 把连续的 `agent.stream` 事件聚合成一个实时增长的文本块。
+ * 流式事件逐 token 到达，若每条都独立成行会淹没列表；这里按 agent + 是否被
+ * 其他事件隔断分组，每个流式段合并为一个正在输入的卡片。
+ */
+interface StreamGroup {
+  agent: string
+  text: string
+  firstSeq: number
+  lastSeq: number
+}
+
+function groupStreamEvents(events: AgentEvent[]): StreamGroup[] {
+  const groups: StreamGroup[] = []
+  for (const event of events) {
+    if (event.type !== 'agent.stream') continue
+    const delta = String(event.payload.delta ?? '')
+    const last = groups[groups.length - 1]
+    if (last && last.agent === event.agent && last.lastSeq === event.seq - 1) {
+      last.text += delta
+      last.lastSeq = event.seq
+    } else {
+      groups.push({ agent: event.agent ?? 'system', text: delta, firstSeq: event.seq, lastSeq: event.seq })
+    }
+  }
+  return groups
+}
+
 export function EventStream({ taskId, events }: EventStreamProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(0)
@@ -114,6 +142,12 @@ export function EventStream({ taskId, events }: EventStreamProps) {
   }, [events.length])
 
   const index = useMemo(() => buildEventIndex(events), [events])
+  const streamGroups = useMemo(() => groupStreamEvents(events), [events])
+  const streamByFirstSeq = useMemo(() => {
+    const map = new Map<number, StreamGroup>()
+    for (const group of streamGroups) map.set(group.firstSeq, group)
+    return map
+  }, [streamGroups])
   const hidden = Math.max(0, events.length - WINDOW_SIZE - expanded)
   const visible = hidden > 0 ? events.slice(hidden) : events
 
@@ -122,6 +156,33 @@ export function EventStream({ taskId, events }: EventStreamProps) {
     const color = AGENT_COLORS[event.agent ?? ''] ?? '#4f46e5'
     const textColor = AGENT_TEXT_COLORS[event.agent ?? ''] ?? '#4f46e5'
     switch (event.type) {
+      case 'agent.stream': {
+        const group = streamByFirstSeq.get(event.seq)
+        if (!group) return null
+        return (
+          <Row key={`stream-${group.firstSeq}`}>
+            <div className="relative pl-4">
+              <span
+                aria-hidden="true"
+                className="absolute left-0 top-[5px] h-1.5 w-1.5 animate-pulse rounded-full"
+                style={{ backgroundColor: color, boxShadow: `0 0 6px ${color}88` }}
+              />
+              <span
+                aria-hidden="true"
+                className="absolute bottom-[-14px] left-[2.5px] top-4 w-px bg-ink/10"
+              />
+              <p className="font-mono text-[11px]">
+                <span style={{ color: textColor }}>{group.agent}</span>
+                <span className="ml-2 text-muted">正在生成…</span>
+              </p>
+              <p className="mt-0.5 whitespace-pre-wrap text-xs leading-5 text-ink/80">
+                {group.text}
+                <span aria-hidden="true" className="ml-0.5 inline-block h-3 w-[2px] animate-pulse bg-brand align-middle" />
+              </p>
+            </div>
+          </Row>
+        )
+      }
       case 'tool.called':
         return (
           <Row key={event.seq}>

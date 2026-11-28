@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pydantic import BaseModel
 
-from agent_workbench.core.models import LLMResponse, Message, ToolCall
+from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall
 
 
 class LLMUnavailableError(Exception):
@@ -46,6 +47,24 @@ class LLMProvider(ABC):
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
     ) -> LLMResponse:
         """单轮生成；tools 为 OpenAI function-calling JSON Schema 列表."""
+
+    async def generate_stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        on_chunk: Callable[[StreamChunk], Awaitable[None]] | None = None,
+    ) -> LLMResponse:
+        """token 级流式生成（P3 §4），默认回退到一次性 generate.
+
+        默认实现把 `generate` 的结果拆成一个内容 chunk + 一个 done chunk，
+        保证任何未实现真流式的 provider 也能被编排层统一按流式路径驱动
+        （非流式回退不破坏既有调用方）。
+        """
+        response = await self.generate(messages, tools)
+        if on_chunk is not None:
+            await on_chunk(StreamChunk(delta=response.content or "", tokens=response.tokens))
+            await on_chunk(StreamChunk(done=True, tokens=response.tokens))
+        return response
 
     async def aclose(self) -> None:  # noqa: B027 -- 可选生命周期钩子，默认 no-op
         """释放客户端资源（ARCH-08）；lifespan 关闭时调用."""

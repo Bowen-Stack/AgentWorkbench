@@ -18,6 +18,7 @@ from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import AgentEvent, EventType
 from agent_workbench.llm.factory import build_provider
 from agent_workbench.memory.checkpoint import CheckpointStore
+from agent_workbench.memory.longterm import LongTermMemory
 from agent_workbench.memory.persistence import EventStore, TaskRepository
 from agent_workbench.observability.metrics import LLMMetrics
 from agent_workbench.tools import build_registry
@@ -75,6 +76,8 @@ class AppContainer:
         self.registry: ToolRegistry = build_registry(settings, self.browser)
         self.gate = ApprovalGate(self.bus, settings.approval_timeout_s)
         self.checkpoint = CheckpointStore(settings.checkpoint_db)
+        # P3 §6：长期记忆独立库文件（避免与任务仓库 schema 混用）
+        self.longterm_memory = LongTermMemory(settings.artifacts_dir / "longterm_memory.db")
         # ARCH-08：真实模型客户端只建一次；provider_factory 可被测试替换
         self.provider_factory: Callable[[Settings, str], LLMProvider] = build_provider
         self.shared_provider: LLMProvider | None = (

@@ -318,6 +318,7 @@ class TaskService:
                 Scheduler(workers, settings.concurrency, on_result=self._on_subtask_result),
                 Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate),
                 self._c.checkpoint,
+                self._c.longterm_memory,
             )
         return Orchestrator(provider, self._c.registry, self.bus, settings, self._c.gate)
 

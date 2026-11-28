@@ -1,0 +1,182 @@
+"""MCP §1.2：传输抽象（P3_PLAN §1.3 步骤 1.2）.
+
+MCP 官方定义两种 transport：
+
+- **stdio**：以子进程启动 MCP server，通过其 stdin/stdout 交换 JSON-RPC 消息，
+  每条消息一行（换行分帧）。这是本地 MCP server（如 filesystem、git）的标准形态。
+- **streamable-http**：MCP server 作为 HTTP 服务，客户端 POST JSON-RPC 请求，
+  响应通过 SSE（Server-Sent Events）流式返回（或直接 JSON 返回）。这是远程
+  server 的标准形态。
+
+本模块抽象出统一的 `Transport` 协议：上层（`client.py`）只调用
+`send(request) -> Response`，不感知底层是子进程还是 HTTP。两种 transport 都支持
+**注入假实现**（`stdio` 可注入假 reader/writer，HTTP 可注入假 client），
+因此离线可测、可回放，延续项目「离线可跑」原则。
+
+设计要点（面试可讲）：
+- **换行分帧**是 stdio transport 的核心：JSON-RPC 消息可能含换行，因此约定
+  每条消息「序列化后不换行 + 以 \\n 结尾」，读端按行切分，天然免去长度前缀。
+- **SSE 分帧**是 streamable-http 的核心：`event: message\ndata: {json}\n\n`，
+  一个响应可能跨多个 SSE chunk，需按空行聚合。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from abc import ABC, abstractmethod
+from typing import Any
+
+import httpx
+
+from agent_workbench.mcp.rpc import Notification, Request, Response, decode, encode
+
+
+class TransportError(Exception):
+    """transport 层错误：子进程退出、连接失败、消息格式非法等."""
+
+
+class Transport(ABC):
+    """统一传输接口：上层只依赖 send()，不感知底层."""
+
+    @abstractmethod
+    async def send(self, request: Request) -> Response:
+        """发送请求并等待对应 id 的响应；transport 层负责分帧与 id 匹配."""
+
+    @abstractmethod
+    async def send_notification(self, notification: Notification) -> None:
+        """发送通知（无响应）；transport 层只负责写入，不读响应."""
+
+    @abstractmethod
+    async def close(self) -> None:
+        """释放底层资源（关闭子进程 / 断开 HTTP 连接）."""
+
+
+# ---- stdio transport ----
+
+
+class StdioTransport(Transport):
+    """stdio transport：子进程 + 换行分帧.
+
+    reader/writer 默认用 asyncio subprocess 的管道；测试时可注入假的
+    `readline`/`write` 可调用对象，避免真的起子进程。
+    """
+
+    def __init__(self, readline: Any, write: Any) -> None:
+        self._readline = readline
+        self._write = write
+        self._closed = False
+
+    async def send(self, request: Request) -> Response:
+        if self._closed:
+            raise TransportError("transport closed")
+        # 单行编码 + 换行结尾（换行分帧，见模块 docstring）
+        payload = encode(request) + "\n"
+        await self._write(payload.encode("utf-8"))
+        # 逐行读取，直到读到一条能匹配本请求 id 的响应（跳过通知）
+        while True:
+            line = await self._readline()
+            if not line:
+                raise TransportError("stdio server closed without response")
+            message = decode(line.decode("utf-8").rstrip("\n"))
+            if isinstance(message, Response) and message.id == request.id:
+                return message
+            # 通知（无 id）直接丢弃；不匹配的响应继续读（并发场景）
+
+    async def send_notification(self, notification: Notification) -> None:
+        if self._closed:
+            raise TransportError("transport closed")
+        payload = encode(notification) + "\n"
+        await self._write(payload.encode("utf-8"))
+
+    async def close(self) -> None:
+        self._closed = True
+
+
+async def stdio_transport(command: list[str]) -> StdioTransport:
+    """启动子进程 MCP server，返回基于其 stdin/stdout 的 transport."""
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    if proc.stdout is None or proc.stdin is None:
+        await proc.wait()
+        raise TransportError("failed to open stdio pipes for MCP server")
+    return StdioTransport(readline=proc.stdout.readline, write=proc.stdin.write)
+
+
+# ---- streamable-http transport ----
+
+
+class HttpTransport(Transport):
+    """streamable-http transport：HTTP POST + SSE/JSON 响应.
+
+    `post` 为注入的 HTTP 客户端（签名 `async (url, body: str) -> str`），
+    返回响应体文本（可能是纯 JSON，也可能是 SSE 文本流）。
+    测试时注入假 post，避免真实网络。
+    """
+
+    def __init__(self, url: str, post: Any) -> None:
+        self._url = url
+        self._post = post
+        self._closed = False
+
+    async def send(self, request: Request) -> Response:
+        if self._closed:
+            raise TransportError("transport closed")
+        body = encode(request)
+        raw = await self._post(self._url, body)
+        return _parse_http_response(raw, request.id)
+
+    async def send_notification(self, notification: Notification) -> None:
+        if self._closed:
+            raise TransportError("transport closed")
+        await self._post(self._url, encode(notification))
+
+    async def close(self) -> None:
+        self._closed = True
+
+
+def _parse_http_response(raw: str, expected_id: str | int) -> Response:
+    """解析 HTTP 响应体：纯 JSON 或 SSE 文本流，提取匹配 id 的响应."""
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        # 纯 JSON 响应
+        message = decode(stripped)
+        if isinstance(message, Response) and message.id == expected_id:
+            return message
+        raise TransportError("http response id mismatch")
+
+    # SSE 文本流：按空行切分事件块，提取 data 行
+    for block in stripped.split("\n\n"):
+        data_lines = [line for line in block.split("\n") if line.startswith("data:")]
+        if not data_lines:
+            continue
+        payload = "\n".join(line[len("data:") :].strip() for line in data_lines)
+        if not payload:
+            continue
+        message = decode(payload)
+        if isinstance(message, Response) and message.id == expected_id:
+            return message
+
+    raise TransportError("no matching response in SSE stream")
+
+
+async def http_transport(url: str) -> HttpTransport:
+    """基于 httpx 的 streamable-http transport（生产路径）."""
+    client = httpx.AsyncClient()
+
+    async def post(_url: str, body: str) -> str:
+        resp = await client.post(
+            _url,
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        resp.raise_for_status()
+        return resp.text
+
+    return HttpTransport(url=url, post=post)

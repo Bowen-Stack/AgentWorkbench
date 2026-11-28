@@ -10,7 +10,14 @@ from typing import TYPE_CHECKING
 
 from agent_workbench.config import Settings
 from agent_workbench.core.bus import MessageBus
-from agent_workbench.core.models import EventType, LLMResponse, Message, ToolCall, ToolErrorCode
+from agent_workbench.core.models import (
+    EventType,
+    LLMResponse,
+    Message,
+    StreamChunk,
+    ToolCall,
+    ToolErrorCode,
+)
 from agent_workbench.core.registry import ToolContext, ToolRegistry
 from agent_workbench.core.run_context import (
     ApprovalTimeoutError,
@@ -53,9 +60,7 @@ class AgentRunner:
             if state.steps >= self._settings.max_steps:
                 raise MaxStepsError("max steps reached")
 
-            response = await self._provider.generate(
-                messages, tools=self._registry.schemas_for(self._role)
-            )
+            response = await self._generate(state, messages, agent)
             await self.account(state, response, agent)
             await self._bus.publish(
                 task_id,
@@ -145,6 +150,28 @@ class AgentRunner:
                         tool_call_id=result.id,
                     )
                 )
+
+    async def _generate(
+        self, state: State, messages: list[Message], agent: str
+    ) -> LLMResponse:
+        """token 级流式生成（P3 §4），把增量推给前端，累计成完整 LLMResponse.
+
+        每收到一段增量（delta），发一条 `agent.stream` 事件携带该段文本；前端据此
+        实时渲染生成过程。流结束后返回完整 response，后续工具调用/记账逻辑不变。
+        单写者不变：chunk 走同一 MessageBus（append-only、seq 单调、可回放）。
+        """
+        tools = self._registry.schemas_for(self._role)
+        task_id = state.task.id
+
+        async def on_chunk(chunk: StreamChunk) -> None:
+            await self._bus.publish(
+                task_id,
+                EventType.AGENT_STREAM,
+                agent=agent,
+                payload={"delta": chunk.delta, "tokens": chunk.tokens, "done": chunk.done},
+            )
+
+        return await self._provider.generate_stream(messages, tools=tools, on_chunk=on_chunk)
 
     async def account(self, state: State, response: LLMResponse, agent: str) -> None:
         await RunContext(state, self._bus, self._settings).account(response, agent)

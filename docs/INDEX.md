@@ -24,6 +24,7 @@
 | [OPERATIONS.md](OPERATIONS.md) | 全部配置项、运行方式、部署、排障 | 本次新建（逐项对照代码） |
 | [AUDIT.md](AUDIT.md) | 85 项问题：证据、影响、修复方案、验收标准 | 本次新建（全部经过实测或探针验证） |
 | [ROADMAP.md](ROADMAP.md) | 先修什么、修到什么程度才算完成 | 本次新建 |
+| [P3_PLAN.md](P3_PLAN.md) | P3 自研 AI 智能体技术栈深挖计划（MCP / Skill / Prompt / 流式 / 多模型 / 记忆，六条战线 + 落地步骤 + 面试要点） | 本次新建 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 怎样参与、一个 PR 需要满足什么 | 本次新建 |
 | [audit/probes.py](audit/probes.py) | 体检用的 24 项探针，可重放 | 本次新建 |
 | [audit/osv_check.py](audit/osv_check.py) | 查询已安装 Python 包的已知漏洞 | 本次新建 |

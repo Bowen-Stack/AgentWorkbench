@@ -40,6 +40,7 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 |---|---|
 | agent.started | agent；worker 带 subtask_id |
 | agent.step | step、tokens_used、content、tool_calls(名称列表) |
+| agent.stream | delta、tokens、done（P3 §4 token 级流式；连续事件聚合为一段实时文本） |
 | agent.completed | agent；worker 带 subtask_id |
 | agent.failed | error |
 | tool.called | tool_call_id、name、arguments |

@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from agent_workbench.core.models import LLMResponse, Message, ToolCall
+from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall
 from agent_workbench.llm.provider import LLMProvider
 
 _ROLE_TAG = re.compile(r"\[role:(\w+)\]")
@@ -37,6 +38,25 @@ class MockProvider(LLMProvider):
         if script:
             return script.pop(0).model_copy(deep=True)
         return LLMResponse(content="(mock) 任务完成。", tokens=10)
+
+    async def generate_stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        on_chunk: Callable[[StreamChunk], Awaitable[None]] | None = None,
+    ) -> LLMResponse:
+        """模拟 token 级流式：把脚本响应内容按字符切块回调（离线可跑）.
+
+        有工具调用的响应不产生文本流（工具调用无内容增量），直接落到 done chunk。
+        """
+        response = await self.generate(messages, tools)
+        if on_chunk is None:
+            return response
+        content = response.content or ""
+        for char in content:
+            await on_chunk(StreamChunk(delta=char, tokens=response.tokens))
+        await on_chunk(StreamChunk(done=True, tokens=response.tokens))
+        return response
 
     @staticmethod
     def _detect_role(messages: list[Message]) -> str:

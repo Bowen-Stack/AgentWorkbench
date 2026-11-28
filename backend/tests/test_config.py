@@ -34,6 +34,16 @@ def test_api_key_requires_base_url() -> None:
         Settings(llm_api_key="k", llm_base_url="")
 
 
+def test_anthropic_provider_defaults_base_url() -> None:
+    settings = Settings(llm_api_key="k", llm_provider="anthropic", llm_base_url=None)
+    assert settings.llm_base_url == "https://api.anthropic.com"
+
+
+def test_llm_provider_rejects_unknown_value() -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm_provider="gemini")
+
+
 def test_local_sandbox_refused_with_real_llm() -> None:
     with pytest.raises(ValidationError, match="AW_ALLOW_INSECURE_SANDBOX"):
         Settings(llm_api_key="k", llm_base_url="https://api.example.com/v1", sandbox_mode="local")

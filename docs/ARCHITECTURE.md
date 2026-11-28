@@ -38,10 +38,10 @@ cli (Typer / Rich)            ──HTTP/SSE──┤
 | `src/agent_workbench/api` | HTTP/SSE 面、任务内存表、runner 生命周期 | 不含编排逻辑；上帝函数拆分属 ARCH-02（P1） |
 | `src/agent_workbench/core` | 编排循环、状态机、总线、注册表、调度器、协议模型 | 协议层不依赖 LLM SDK |
 | `src/agent_workbench/agents` | 四角色 + 提示词 + Supervisor 工作流 | worker 消息史局部视图 |
-| `src/agent_workbench/llm` | Provider 抽象、mock、OpenAI 兼容适配、replay | SDK 只做序列化↔协议适配 |
+| `src/agent_workbench/llm` | Provider 抽象、mock、OpenAI 兼容适配、Anthropic 适配、replay | SDK 只做序列化↔协议适配 |
 | `src/agent_workbench/security` | 审批门、URL 策略、净化、出网启发式 | fail-closed |
 | `src/agent_workbench/tools` | builtin / browser / sandbox 工具 | 白名单先于执行；异常转协议错误 |
-| `src/agent_workbench/memory` | checkpoint（SQLite WAL）、上下文投影 | 编排循环独占写 |
+| `src/agent_workbench/memory` | checkpoint（SQLite WAL）、上下文投影、长期记忆（longterm + 轻量检索） | 编排循环独占写 |
 | `src/agent_workbench/observability` | structlog、可选 OTel | 关闭时零开销 |
 | `src/agent_workbench/eval` | golden set、judge、nightly 门禁 | 离线确定性 |
 | `frontend/src` | pages / components / hooks / stores / lib | 类型手抄漂移属 ARCH-09（P2） |
@@ -91,3 +91,9 @@ P1 已交付：服务层与容器、任务仓库与事件存储（interrupted/re
 | ADR-0008 | 审批超时默认 fail-closed，可配置 reject 跳过该次调用 | 高风险动作默认不放行；长任务可选韧性（FUNC-10） | 生效（P1） |
 | ADR-0009 | 产品形态 = 单机单用户（ROADMAP D1，负责人 2026-11-26 拍板①） | 安全护栏/持久化/认证按单机设计；出现第二个真实使用者或跨设备需求时重评 | 生效（POS-03 关闭） |
 | ADR-0010 | 任务与事件落 SQLite WAL（tasks/events + schema_version），启动标 interrupted + resume | 单机规模下最简持久化；Postgres 仅在转向多用户时考虑（D2） | 生效（P1 FUNC-04） |
+| ADR-0011 | MCP 接入**自研协议层**（JSON-RPC → transport → 能力 → sampling），不引官方 `mcp` SDK | MCP 是「协议」不是「框架」；自研才能讲清 transport 分帧、能力协商、sampling 双向性这些底层，且 MCP 工具经适配后落入既有六层安全，治理零重复 | 生效（P3 §1，2026-11-27） |
+| ADR-0012 | **Skill ≠ Tool**：Skill 是「领域能力包」（知识 + 关联工具名 + 触发描述），Tool 是「原子副作用动作」 | Skill 改变 Agent 的知识边界（注入 system prompt），Tool 是循环中可调用的函数（有 schema/治理/审批）；Skill 关联工具是「名字引用」而非「内联实现」，工具本体仍由 builtin/MCP 注册，天然复用六层安全 | 生效（P3 §2，2026-11-27） |
+| ADR-0013 | **Prompt 版本化 + 评测闭环**：角色 prompt 升级为版本化模板（PromptRegistry），golden set 快照对比证明「改动更好」 | 硬编码 prompt 无法回答「改得更好了吗」；版本化让 prompt 可追踪、可回放、可回归。模板用正则精确替换 `{var}` 而非 `str.format`（prompt 常内嵌 JSON 示例，str.format 会误判）；变量缺失/版本缺失一律 fail-closed | 生效（P3 §3，2026-11-27） |
+| ADR-0014 | **token 级流式输出**：`generate_stream` 接口 + `agent.stream` 事件，增量 chunk 走同一 MessageBus，非流式 provider 默认回退 | 每步才发事件让前端看不到生成过程；流式是 AI 应用体验基本功。设计上不新增「每 token 一个事件」的打爆式方案，而是「增量 delta 事件 + 流结束 done 事件」，既实现实时可见，又不破坏 seq 单调/append-only/确定性回放；record/replay 与 MockProvider 自动继承默认回退，离线仍可跑 | 生效（P3 §4，2026-11-28） |
+| ADR-0015 | **多模型 Provider 路由**：`llm_provider` 配置分派 `openai`/`anthropic`/`ollama`；Anthropic 用自研 httpx 适配器（不引 SDK），Ollama 复用 OpenAI 兼容协议 | 只支持 OpenAI 兼容无法体现 provider 抽象的价值。Anthropic Messages API 有三处结构性差异（system 顶层字段、tool_use/tool_result block、input_schema），用自研适配器抹平；Ollama 走 OpenAI 兼容仅 base_url 差异，零新增适配器 | 生效（P3 §5，2026-11-28） |
+| ADR-0016 | **Agent 长期记忆分层**：工作记忆=State / 短期=tasks 表 / 长期=独立 `memory_items` 表；规划前检索注入 supervisor 视图，定稿后沉淀结论 | 只靠单任务上下文无法复用历史经验。分层让检索范围收敛（长期记忆量小），轻量 n-gram Jaccard 相似度排序零新依赖、离线可跑，检索接口 `retrieve` 签名稳定、可平滑替换为向量检索 | 生效（P3 §6，2026-11-28） |

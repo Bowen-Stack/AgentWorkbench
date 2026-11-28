@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str = "gpt-4o-mini"
+    # P3 §5：多模型 provider 路由。anthropic 走 Messages API（自研 httpx 适配器），
+    # ollama 复用 OpenAI 兼容协议（本地 base_url，通常无需 key）。
+    llm_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     tool_protocol: Literal["native", "json"] = "native"
 
     max_steps: int = Field(default=20, ge=1)
@@ -39,6 +42,13 @@ class Settings(BaseSettings):
     sandbox_timeout_s: int = Field(default=120, ge=1)
     sandbox_image: str = "python:3.12-slim"
     allow_insecure_sandbox: bool = False
+
+    # P3 §1 MCP：要连接的 MCP server 列表（JSON 字符串，默认空 = 不连，保持离线可跑）。
+    # 每项：{"command": [...], "args": [...]} 走 stdio，或 {"url": "..."} 走 streamable-http。
+    mcp_servers: str = ""
+
+    # P3 §2 Skill：领域能力包目录（每个子目录含 SKILL.md）。默认空 = 不加载，保持离线可跑。
+    skills_dir: str = ""
 
     artifacts_dir: Path = Path("artifacts")
     checkpoint_db: Path = Path("artifacts/checkpoints.db")
@@ -84,7 +94,13 @@ class Settings(BaseSettings):
             self.state_db = (repo_root / self.state_db).resolve()
         if self.llm_api_key is not None:
             if not self.llm_base_url:
-                raise ValueError("AW_LLM_BASE_URL must be non-empty when AW_LLM_API_KEY is set")
+                # anthropic 有官方默认端点，允许省略 base_url；openai/ollama 必须显式给出
+                if self.llm_provider == "anthropic":
+                    self.llm_base_url = "https://api.anthropic.com"
+                else:
+                    raise ValueError(
+                        "AW_LLM_BASE_URL must be non-empty when AW_LLM_API_KEY is set"
+                    )
             if self.sandbox_mode == "local" and not self.allow_insecure_sandbox:
                 raise ValueError(
                     "AW_SANDBOX_MODE=local is refused with a real LLM key "

@@ -160,3 +160,48 @@ describe('event stream windowing (FE-05)', () => {
     expect(screen.queryByRole('button', { name: /显示更早/ })).not.toBeInTheDocument()
   })
 })
+
+describe('token streaming (P3 §4)', () => {
+  function streamEvent(seq: number, delta: string, done = false): AgentEvent {
+    return {
+      id: `s${seq}`,
+      task_id: 't1',
+      type: 'agent.stream',
+      agent: 'supervisor',
+      seq,
+      ts: '2026-11-26T00:00:00Z',
+      payload: { delta, tokens: 0, done },
+    }
+  }
+
+  it('aggregates consecutive agent.stream deltas into one growing block', () => {
+    const events = [
+      streamEvent(1, '你'),
+      streamEvent(2, '好'),
+      streamEvent(3, '世'),
+      streamEvent(4, '界'),
+    ]
+    render(<EventStream taskId="t1" events={events} />)
+    expect(screen.getByText('你好世界')).toBeInTheDocument()
+    expect(screen.getByText(/正在生成/)).toBeInTheDocument()
+  })
+
+  it('splits stream groups when a non-stream event interleaves', () => {
+    const events = [
+      streamEvent(1, '第一段'),
+      {
+        id: 'x',
+        task_id: 't1',
+        type: 'agent.step',
+        agent: 'supervisor',
+        seq: 2,
+        ts: '2026-11-26T00:00:00Z',
+        payload: { step: 1 },
+      },
+      streamEvent(3, '第二段'),
+    ]
+    render(<EventStream taskId="t1" events={events} />)
+    expect(screen.getByText('第一段')).toBeInTheDocument()
+    expect(screen.getByText('第二段')).toBeInTheDocument()
+  })
+})

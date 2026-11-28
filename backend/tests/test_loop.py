@@ -81,6 +81,9 @@ async def test_orchestrator_unexpected_error_reaches_terminal_state(tmp_path: Pa
         async def generate(self, messages, tools=None):
             raise ConnectionError("simulated network failure")
 
+        async def generate_stream(self, messages, tools=None, on_chunk=None):
+            raise ConnectionError("simulated network failure")
+
     settings = _settings(tmp_path)
     bus = MessageBus(tmp_path)
     await bus.start()
