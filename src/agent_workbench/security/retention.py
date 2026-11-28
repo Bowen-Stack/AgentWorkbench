@@ -1,8 +1,13 @@
 """轨迹保留策略（SEC-13）：保留期读取 + 过期任务目录清理.
 
-保留期优先级：Settings.trace_retention_days → 环境变量 AW_TRACE_RETENTION_DAYS
-→ Settings.retention_days（HYG-05 通用保留期，config 负责人已落字段）→ 默认 30 天。
-清理以 trace.jsonl 的最后写入时间为龄期依据；无轨迹的目录不动。
+注意：本模块当前**未接线到生产清理路径**。生产环境的任务清理走
+`api/service.py` 的 `TaskService.gc()`（按 `Settings.retention_days` + 任务
+`updated_at` 清理 DB 行与产物目录）。本模块保留一个按 `trace.jsonl` 最后写入
+时间（mtime）清理的独立入口，供未来接定时任务/CLI 时复用，避免与 gc 的
+`updated_at` 口径混用。清理前会校验目录名是 32 位 hex，不误删其他产物。
+
+保留期优先级：AW_TRACE_RETENTION_DAYS 环境变量 → 默认 30 天。
+（`Settings.trace_retention_days` 字段尚未落 config，此处 getattr 兜底，保持向前兼容。）
 """
 
 from __future__ import annotations

@@ -8,9 +8,10 @@ Content-Security-Policy，img-src 只允许同源与 data:，作为纵深防御�
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any
+from typing import Any, cast
 
 REPORT_CSP = "default-src 'none'; img-src 'self' data:; frame-ancestors 'none'"
 _REPORT_PATH = re.compile(r"^/api/v1/tasks/[^/]+/report/?$")
@@ -40,3 +41,55 @@ class ReportCSPMiddleware:
             await send(message)
 
         await self._app(scope, receive, send_with_csp)
+
+
+class BodySizeLimitMiddleware:
+    """请求体大小限制（SEC）：content-length 超限即 413，防超大 body 撑爆内存/DB.
+
+    content-length 缺失（chunked 传输）时不在此拦截，交由下游/ASGI server 兜底；
+    纯 ASGI 实现，security 层不依赖 fastapi。
+    """
+
+    def __init__(
+        self,
+        app: Callable[[Scope, Receive, Send], Awaitable[None]],
+        max_bytes: int,
+    ) -> None:
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        content_length = _header(scope, b"content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > self._max_bytes:
+                    await _send_413(send)
+                    return
+            except ValueError:
+                pass  # 非法 content-length 交下游处理
+        await self._app(scope, receive, send)
+
+
+def _header(scope: Scope, name: bytes) -> bytes | None:
+    for key, value in scope.get("headers", []):
+        if key.lower() == name:
+            return cast(bytes, value)
+    return None
+
+
+async def _send_413(send: Send) -> None:
+    body = json.dumps({"detail": "request body too large"}).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})

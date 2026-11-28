@@ -48,6 +48,30 @@ def test_redact_payload_masks_secret_keys_and_truncates() -> None:
     assert out["count"] == 3
 
 
+def test_redact_payload_key_match_is_word_boundary_based() -> None:
+    """键名匹配用词边界：不误伤 tokenizer/monkey/keyboard/tokens_used，且覆盖缩写形式."""
+    out = redact_payload(
+        {
+            "apikey": "x",  # 无分隔符也命中
+            "passwd": "x",  # 缩写命中
+            "accessKey": "x",  # 驼峰命中
+            "tokenizer": "keep",
+            "monkey": "keep",
+            "keyboard": "keep",
+            "tokens_used": 42,  # 计数值不掩码
+            "tool_call_id": "keep",
+        }
+    )
+    assert out["apikey"] == "***redacted***"
+    assert out["passwd"] == "***redacted***"  # noqa: S105
+    assert out["accessKey"] == "***redacted***"
+    assert out["tokenizer"] == "keep"
+    assert out["monkey"] == "keep"
+    assert out["keyboard"] == "keep"
+    assert out["tokens_used"] == 42
+    assert out["tool_call_id"] == "keep"
+
+
 def test_redact_event_payload_masks_secret_values() -> None:
     blob = base64.b64encode(bytes(range(256)) * 4).decode("ascii")
     payload = {

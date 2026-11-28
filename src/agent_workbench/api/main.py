@@ -31,7 +31,7 @@ from agent_workbench.api.routes import (
 from agent_workbench.config import Settings, get_settings
 from agent_workbench.observability.logging import configure_logging
 from agent_workbench.observability.tracing import configure_tracing
-from agent_workbench.security.http import ReportCSPMiddleware
+from agent_workbench.security.http import BodySizeLimitMiddleware, ReportCSPMiddleware
 
 logger = structlog.get_logger()
 
@@ -115,6 +115,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             structlog.contextvars.unbind_contextvars("request_id")
         response.headers["X-Request-ID"] = request_id
         return response
+
+    # SEC：请求体大小限制（4MB），防极端滥用；单字段上限（goal 32KB）由 pydantic 兜底。
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=4 * 1_048_576)
 
     register_misc_routes(app, service)
     register_task_routes(app, service)

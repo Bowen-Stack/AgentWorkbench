@@ -83,6 +83,19 @@ async def test_oversized_goal_rejected(tmp_path: Path) -> None:
             assert resp.status_code == 422
 
 
+async def test_body_over_4mb_rejected_with_413(tmp_path: Path) -> None:
+    """SEC：超过 4MB 的请求体在进入路由前被 body 大小中间件拒绝（413）."""
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            huge = "x" * (5 * 1_048_576)  # 5 MiB
+            resp = await client.post("/api/v1/tasks", json={"title": "t", "goal": huge})
+            assert resp.status_code == 413
+
+
 async def test_invalid_event_cursor_returns_400(tmp_path: Path) -> None:
     app = create_app(
         Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
