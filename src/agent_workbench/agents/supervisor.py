@@ -9,6 +9,8 @@ Scheduler 按 depends_on 分波派发并逐条写回 state.results（FUNC-02）�
 
 from __future__ import annotations
 
+import asyncio
+
 from pydantic import ValidationError
 
 from agent_workbench.agents.base import WorkerAgent
@@ -20,6 +22,7 @@ from agent_workbench.core.approval import ApprovalGate
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import (
     AgentPhase,
+    Citation,
     EventType,
     Message,
     Plan,
@@ -64,7 +67,9 @@ class Supervisor:
         self._gate = gate
         self._longterm = longterm_memory
 
-    async def run(self, state: State, resume: bool = False) -> State:
+    async def run(self, state: State) -> State:
+        # resume 语义完全由 state 承载：已完成 subtask（state.results）不重跑，
+        # 未完成的从头重建，无需额外 resume 标志。
         ctx = RunContext(state, self._bus, self._settings, "supervisor")
 
         async def body() -> None:
@@ -157,27 +162,42 @@ class Supervisor:
         """FUNC-05：程序化回访——以 reviewer 身份经注册表抓取引用 URL，核对摘录.
 
         抓取失败（页面不存在 / 出网拦截 / 超时）一律 verified=False，fail-closed。
+        L10：按 (url, selector) 去重，同一 URL 只回访一次；并发生成回访任务，
+        避免串行回访在引用较多时成为瓶颈。回访只决定「页面是否可取」，
+        verified 仍由各引用自身的 excerpt 非空且命中回访内容决定。
         """
+        # 按 (url, selector) 去重，映射到需要回填 verified 的引用对象列表
+        targets: dict[tuple[str, str | None], list[Citation]] = {}
         for result in state.results:
             for citation in result.citations:
-                if citation.selector:
-                    call = ToolCall(
-                        name="browser.extract",
-                        arguments={"url": citation.url, "selector": citation.selector},
-                    )
-                else:
-                    call = ToolCall(name="browser.fetch_page", arguments={"url": citation.url})
-                outcome = await self._registry.call(
-                    "reviewer", call, ToolContext(task_id=state.task.id, role="reviewer")
+                key = (citation.url, citation.selector)
+                targets.setdefault(key, []).append(citation)
+
+        async def verify_one(url: str, selector: str | None) -> str:
+            """回访单个 URL，成功返回未转义正文，失败返回空串."""
+            if selector:
+                call = ToolCall(
+                    name="browser.extract", arguments={"url": url, "selector": selector}
                 )
-                if outcome.error is not None or outcome.result is None:
-                    citation.verified = False
-                else:
-                    # M1：回访结果经 frame_untrusted 转义，须还原后再做子串匹配，
-                    # 否则摘录含 & < > 等字符时必判"未验证"。
-                    citation.verified = bool(citation.excerpt) and citation.excerpt in (
-                        WorkerAgent._unwrap_frame(outcome.result)
-                    )
+            else:
+                call = ToolCall(name="browser.fetch_page", arguments={"url": url})
+            outcome = await self._registry.call(
+                "reviewer", call, ToolContext(task_id=state.task.id, role="reviewer")
+            )
+            if outcome.error is not None or outcome.result is None:
+                return ""
+            # M1：回访结果经 frame_untrusted 转义，须还原后再做子串匹配，
+            # 否则摘录含 & < > 等字符时必判"未验证"。
+            return WorkerAgent._unwrap_frame(outcome.result)
+
+        contents = await asyncio.gather(
+            *(verify_one(url, selector) for url, selector in targets),
+            return_exceptions=True,
+        )
+        for (url, selector), content in zip(targets, contents, strict=True):
+            fetched = content if isinstance(content, str) else ""
+            for citation in targets[(url, selector)]:
+                citation.verified = bool(citation.excerpt) and citation.excerpt in fetched
 
     async def _inject_memories(self, state: State, view: list[Message]) -> list[Message]:
         """P3 §6：检索与当前目标相关的历史长期记忆，注入 supervisor 规划视图.

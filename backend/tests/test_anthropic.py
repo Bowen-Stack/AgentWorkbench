@@ -328,3 +328,68 @@ async def test_stream_usage_counts_input_plus_cumulative_output() -> None:
     response = await provider.generate_stream([Message(role="user", content="g")])
     # 正确：input 10 + 累计 output 25 = 35；错误实现会 10 + 0 + 25 或累加两次
     assert response.tokens == 35
+
+
+@respx.mock
+async def test_json_protocol_injects_tool_schema_as_system() -> None:
+    """M7：json 协议下不下发原生 tools，而是把工具 schema 注入首条 system 消息."""
+    route = respx.post(f"{BASE}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={"content": [{"type": "text", "text": "ok"}], "usage": {}},
+        )
+    )
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE, protocol="json")
+    await provider.generate(
+        [Message(role="user", content="g")],
+        tools=[{"type": "function", "function": {"name": "browser.fetch_page", "parameters": {}}}],
+    )
+    body = json.loads(route.calls.last.request.content)
+    assert "tools" not in body
+    assert "system" in body
+    assert "browser_fetch_page" in body["system"]
+    assert "可用工具" in body["system"]
+
+
+@respx.mock
+async def test_json_protocol_parses_tool_call_from_text() -> None:
+    """M7：json 协议下模型在文本里输出 JSON 工具调用，结束时解析为 ToolCall."""
+    respx.post(f"{BASE}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "text",
+                        "text": '{"name": "browser_fetch_page", "arguments": {"url": "u"}}',
+                    }
+                ],
+                "usage": {"input_tokens": 3, "output_tokens": 4},
+            },
+        )
+    )
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE, protocol="json")
+    response = await provider.generate(
+        [Message(role="user", content="g")],
+        tools=[{"type": "function", "function": {"name": "browser.fetch_page"}}],
+    )
+    assert response.tool_calls[0].name == "browser.fetch_page"
+    assert response.tool_calls[0].arguments == {"url": "u"}
+
+
+@respx.mock
+async def test_json_protocol_plain_answer_has_no_tool_calls() -> None:
+    """M7：json 协议下模型输出普通文本时，不应误判为工具调用."""
+    respx.post(f"{BASE}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={"content": [{"type": "text", "text": "最终回答"}], "usage": {}},
+        )
+    )
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE, protocol="json")
+    response = await provider.generate(
+        [Message(role="user", content="g")],
+        tools=[{"type": "function", "function": {"name": "browser.fetch_page"}}],
+    )
+    assert response.tool_calls == []
+    assert response.content == "最终回答"

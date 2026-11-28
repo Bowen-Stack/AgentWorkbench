@@ -247,7 +247,7 @@ def list_tasks(api: str = typer.Option(None, "--api", help="API base URL")) -> N
 
 @app.command()
 def cancel(
-    task_id: str = typer.Argument(help="任务 ID（前 8 位即可唯一匹配时可用全 ID）"),
+    task_id: str = typer.Argument(help="任务 ID（须提供完整 32 位十六进制 ID）"),
     api: str = typer.Option(None, "--api", help="API base URL"),
 ) -> None:
     """取消运行中的任务."""

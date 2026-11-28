@@ -44,10 +44,10 @@ class ReportCSPMiddleware:
 
 
 class BodySizeLimitMiddleware:
-    """请求体大小限制（SEC）：content-length 超限即 413，防超大 body 撑爆内存/DB.
+    """请求体大小限制（SEC）：content-length 超限或实际读取超限即 413.
 
-    content-length 缺失（chunked 传输）时不在此拦截，交由下游/ASGI server 兜底；
-    纯 ASGI 实现，security 层不依赖 fastapi。
+    L14：content-length 缺失（chunked 传输）时同样按实际累计字节数限流，
+    避免攻击者用 chunked 传输绕过 4MB 上限；纯 ASGI 实现，security 层不依赖 fastapi。
     """
 
     def __init__(
@@ -70,7 +70,21 @@ class BodySizeLimitMiddleware:
                     return
             except ValueError:
                 pass  # 非法 content-length 交下游处理
-        await self._app(scope, receive, send)
+
+        # L14：包裹 receive 累计实际 body 字节数，chunked 传输也能限流；
+        # 超限时返回 http.disconnect，让下游视同客户端中断。
+        received_bytes = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > self._max_bytes:
+                    return {"type": "http.disconnect"}
+            return message
+
+        await self._app(scope, limited_receive, send)
 
 
 def _header(scope: Scope, name: bytes) -> bytes | None:

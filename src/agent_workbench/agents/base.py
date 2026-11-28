@@ -32,7 +32,16 @@ class WorkerAgent:
         settings: Settings,
         gate: ApprovalGate,
     ) -> None:
-        self._runner = AgentRunner(provider, registry, bus, settings, gate, self.role)
+        # M11：worker 属研究模式，用更大的 research_max_steps 上限
+        self._runner = AgentRunner(
+            provider,
+            registry,
+            bus,
+            settings,
+            gate,
+            self.role,
+            max_steps=settings.research_max_steps,
+        )
         self._bus = bus
         self._artifacts_dir = settings.artifacts_dir
 

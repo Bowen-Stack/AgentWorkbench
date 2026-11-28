@@ -146,6 +146,12 @@ class SandboxRunPythonTool(Tool):
             user="65534:65534",
             cap_drop=["ALL"],
             security_opt=["no-new-privileges"],
+            # SEC-08：禁用共享 IPC 命名空间 + 限制文件句柄，防止跨容器 IPC 与 fd 耗尽
+            ipc_mode="private",
+            ulimits=[
+                {"name": "nofile", "soft": 1024, "hard": 4096},
+                {"name": "nproc", "soft": 128, "hard": 256},
+            ],
             working_dir="/work",
             volumes={str(workdir): {"bind": "/work", "mode": "rw"}},
         )
@@ -160,4 +166,8 @@ class SandboxRunPythonTool(Tool):
             logs = container.logs(stdout=True, stderr=True).decode(errors="replace")
         finally:
             container.remove(force=True)
+            # L1：释放 docker-py 客户端持有的连接池，避免每次沙箱任务泄漏 HTTP 连接
+            close = getattr(client, "close", None)
+            if close is not None:
+                close()
         return f"exit={exit_code} (docker: network=none, read-only)\n{logs[:6000]}"

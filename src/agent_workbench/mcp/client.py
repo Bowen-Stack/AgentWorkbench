@@ -30,8 +30,11 @@ from pydantic import BaseModel, Field
 from agent_workbench.mcp.rpc import Notification, Request
 from agent_workbench.mcp.transport import Transport
 
-# 本客户端声明的 MCP 协议版本
+# 本客户端声明的 MCP 协议版本；SUPPORTED_PROTOCOL_VERSIONS 为客户端能与之
+# 互操作的 server 版本集合（L7：握手时按集合匹配而非严格单版本相等，兼容后续
+# 日期版本号）。当前实现仅完全互操作 2024-11-05。
 PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({PROTOCOL_VERSION})
 
 
 class MCPError(Exception):
@@ -104,9 +107,11 @@ class MCPClient:
         )
 
         server_version = result.get("protocolVersion")
-        if server_version != PROTOCOL_VERSION:
+        # L7：按受支持版本集合匹配，server 版本不在集合内时报错（而非仅单版本相等）
+        if server_version not in SUPPORTED_PROTOCOL_VERSIONS:
             raise MCPError(
-                f"protocol version mismatch: client {PROTOCOL_VERSION} vs server {server_version}"
+                f"unsupported protocol version: client {PROTOCOL_VERSION} "
+                f"vs server {server_version}"
             )
 
         self._server_capabilities = result.get("capabilities", {})

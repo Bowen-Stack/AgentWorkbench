@@ -136,7 +136,8 @@ class Task(BaseModel):
 
 
 class SubTask(BaseModel):
-    id: str
+    # L21：子任务 id 限字母数字/下划线/连字符，1..64 字符，非法 id 在规划阶段即被拒绝
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     kind: Literal["research", "code", "review", "report"]
     description: str
     assignee: Literal["researcher", "coder", "reviewer"]

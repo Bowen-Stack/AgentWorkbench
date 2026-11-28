@@ -98,6 +98,9 @@ class TaskService:
         self._finalizers: set[asyncio.Task[None]] = set()
         # M10：resume 在检查与置状态之间有 await，用集合串行化并发调用，杜绝双启动
         self._resuming: set[str] = set()
+        # L25：用户主动取消的任务 id；主动取消应落 CANCELLED（终态），
+        # 而进程关闭/崩溃导致的 runner 取消才落 INTERRUPTED（可 resume）。
+        self._user_cancelled: set[str] = set()
         # H3：周期 gc 任务句柄（startup 启动，shutdown 取消）
         self._gc_task: asyncio.Task[None] | None = None
 
@@ -295,6 +298,8 @@ class TaskService:
         runner = self.runners.get(task_id)
         if runner is None or runner.done():
             raise TaskConflict("task not running")
+        # L25：标记用户主动取消，_on_runner_done 据此保持 CANCELLED 而非覆盖为 interrupted
+        self._user_cancelled.add(task_id)
         runner.cancel()
 
     def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
@@ -382,16 +387,19 @@ class TaskService:
 
     def _on_runner_done(self, task_id: str, runner: asyncio.Task[State]) -> None:
         if runner.cancelled():
-            # 取消 / 崩溃 = 执行被外力中止：持久化为 interrupted，允许 resume
-            state = self.states.get(task_id)
-            if state is not None:
-                state.set_status(TaskStatus.INTERRUPTED)
+            # L25：用户主动取消 → 保持 CANCELLED（RunContext.cancel 已落态）；
+            # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume。
+            if task_id not in self._user_cancelled:
+                state = self.states.get(task_id)
+                if state is not None:
+                    state.set_status(TaskStatus.INTERRUPTED)
         else:
             exc = runner.exception()
             if exc is not None:
                 logger.error(
                     "task runner escaped without terminal state", task_id=task_id, error=str(exc)
                 )
+        self._user_cancelled.discard(task_id)
         finalize = asyncio.create_task(self._finalize(task_id))
         self._finalizers.add(finalize)
         finalize.add_done_callback(self._finalizers.discard)

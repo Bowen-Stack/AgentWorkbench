@@ -125,6 +125,9 @@ async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.Mon
     assert captured["cap_drop"] == ["ALL"]
     assert captured["pids_limit"] == 128
     assert captured["security_opt"] == ["no-new-privileges"]
+    # SEC-08：IPC 命名空间隔离 + 文件句柄/进程数上限
+    assert captured["ipc_mode"] == "private"
+    assert captured["ulimits"][0]["name"] == "nofile"
 
 
 def test_non_loopback_bind_requires_api_key() -> None:

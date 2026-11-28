@@ -24,7 +24,7 @@ from typing import Any, Literal
 import httpx
 
 from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall, ToolErrorCode
-from agent_workbench.llm.provider import LLMProvider, LLMUnavailableError
+from agent_workbench.llm.provider import LLMProvider, LLMUnavailableError, parse_json_tool_calls
 from agent_workbench.observability.tracing import span
 
 _MAX_ATTEMPTS = 3
@@ -33,6 +33,14 @@ _HTTP_ERROR_MIN = 400
 _RATE_LIMIT_STATUS = 429
 _SERVER_ERROR_MIN = 500
 _UNAVAILABLE_STATUS = 503
+
+# M7：json 通道提示——Anthropic 配 tool_protocol=json 时不下发原生 tools，
+# 而是把工具 schema 作为首条 system 消息，结束时按 JSON 文本解析工具调用。
+_JSON_CHANNEL_PROMPT = (
+    "你可以调用工具。需要调用时，只输出一个 JSON 对象（不要其他文字）："
+    '{"name": "<tool_name>", "arguments": {...}}。'
+    "不需要调用工具时，直接输出给用户的最终回答。可用工具：\n"
+)
 
 
 def _to_anthropic_messages(messages: list[Message]) -> tuple[str, list[dict[str, Any]]]:
@@ -199,6 +207,12 @@ class AnthropicProvider(LLMProvider):
             payload["system"] = system
         if tools and self._protocol == "native":
             payload["tools"] = _to_anthropic_tools(tools)
+        elif tools and self._protocol == "json":
+            # M7：json 协议下 Anthropic 原生工具通道不可用，把工具 schema 作为
+            # 首条 system 消息下发（与 OpenAI json 通道一致），结束时按 JSON 文本解析。
+            schema_text = json.dumps(_to_anthropic_tools(tools), ensure_ascii=False)
+            json_system = _JSON_CHANNEL_PROMPT + schema_text
+            payload["system"] = json_system if not system else system + "\n\n" + json_system
         return payload
 
     async def generate(
@@ -212,6 +226,15 @@ class AnthropicProvider(LLMProvider):
         data = response.json()
         wire_to_internal = self._wire_map(tools)
         result = _parse_content(data.get("content", []), wire_to_internal)
+        # M7：json 协议下模型在文本里输出 JSON 工具调用，用 parse_json_tool_calls 解析
+        if self._protocol == "json" and result.content:
+            try:
+                calls = parse_json_tool_calls(result.content, frozenset(wire_to_internal))
+            except (json.JSONDecodeError, KeyError, TypeError):
+                calls = []
+            for call in calls:
+                call.name = wire_to_internal.get(call.name, call.name)
+            result.tool_calls = calls
         usage = data.get("usage", {})
         result.tokens = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
         return result
@@ -263,6 +286,15 @@ class AnthropicProvider(LLMProvider):
                 )
                 continue
             tool_calls.append(ToolCall(id=buf["id"], name=name, arguments=arguments))
+        # M7：json 协议下流式输出为纯文本，流结束后统一按 JSON 文本解析工具调用
+        if self._protocol == "json" and content:
+            try:
+                calls = parse_json_tool_calls(content, frozenset(wire_to_internal))
+            except (json.JSONDecodeError, KeyError, TypeError):
+                calls = []
+            for call in calls:
+                call.name = wire_to_internal.get(call.name, call.name)
+            tool_calls = calls
         return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)
 
     async def _iter_stream_events(self, payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:

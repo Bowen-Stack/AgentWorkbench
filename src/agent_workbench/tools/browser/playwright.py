@@ -130,6 +130,17 @@ def _parse_allowlist(raw: str) -> frozenset[str]:
     return frozenset(part.strip() for part in raw.split(",") if part.strip())
 
 
+def _host_allowed(hostname: str | None, allowlist: frozenset[str]) -> bool:
+    """L13：与 url_policy.ensure_url_allowed 一致的后缀匹配，支持子域.
+
+    host 精确等于域名，或为该域名的子域（`sub.example.com` 命中 `example.com`）。
+    """
+    if not hostname:
+        return False
+    host = hostname.lower()
+    return any(host == d or host.endswith("." + d) for d in allowlist)
+
+
 class FetchPageArgs(BaseModel):
     url: str = Field(description="要抓取的网页 URL（只读）")
 
@@ -181,7 +192,7 @@ class PlaywrightSearchTool(Tool):
         html = await self._browser.fetch_html(url)
         links = [unquote(m) for m in re.findall(r"uddg=([^&\"]+)", html)]
         if self._allowlist:
-            links = [u for u in links if (urlparse(u).hostname or "") in self._allowlist]
+            links = [u for u in links if _host_allowed(urlparse(u).hostname, self._allowlist)]
         deduped = list(dict.fromkeys(links))[:8]
         return "\n".join(deduped) if deduped else "(no results)"
 

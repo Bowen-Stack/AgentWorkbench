@@ -46,6 +46,7 @@ class AgentRunner:
         settings: Settings,
         gate: ApprovalGate,
         role: str,
+        max_steps: int | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -53,11 +54,14 @@ class AgentRunner:
         self._settings = settings
         self._gate = gate
         self._role = role
+        # M11：步数上限可按角色/模式覆盖（默认取 settings.max_steps）；
+        # 研究模式 worker 传更大的 research_max_steps，避免多 Agent 协作过早触顶。
+        self._max_steps = max_steps if max_steps is not None else settings.max_steps
 
     async def run(self, state: State, messages: list[Message], agent: str) -> str:
         task_id = state.task.id
         while True:
-            if state.steps >= self._settings.max_steps:
+            if state.steps >= self._max_steps:
                 raise MaxStepsError("max steps reached")
 
             response = await self._generate(state, messages, agent)
@@ -104,7 +108,7 @@ class AgentRunner:
                         payload={"name": call.name, "role": self._role, "reason": call.error},
                     )
                     await self._publish_tool_outcome(state, call, agent)
-                    messages.append(Message(role="tool", content=call.error, tool_call_id=call.id))
+                    await self._append_tool_message(messages, call.error, call.id)
                     continue
 
                 tool = self._registry.get(call.name)
@@ -112,7 +116,7 @@ class AgentRunner:
                 # L19：已置位的调用（如回放注入的错误）不进入审批，直接短路
                 if call.error is not None:
                     await self._publish_tool_outcome(state, call, agent)
-                    messages.append(Message(role="tool", content=call.error, tool_call_id=call.id))
+                    await self._append_tool_message(messages, call.error, call.id)
                     continue
                 if tool is not None and tool.risk == "high" and self._role in tool.allowed_roles:
                     status = await self._gate.request(state, call, agent)
@@ -121,18 +125,14 @@ class AgentRunner:
                             call.error = "approval timeout: call skipped"
                             call.error_code = ToolErrorCode.TIMEOUT
                             await self._publish_tool_outcome(state, call, agent)
-                            messages.append(
-                                Message(role="tool", content=call.error, tool_call_id=call.id)
-                            )
+                            await self._append_tool_message(messages, call.error, call.id)
                             continue
                         raise ApprovalTimeoutError(f"approval timeout for '{call.name}'")
                     if status == "rejected":
                         call.error = "approval rejected"
                         call.error_code = ToolErrorCode.APPROVAL_REJECTED
                         await self._publish_tool_outcome(state, call, agent)
-                        messages.append(
-                            Message(role="tool", content=call.error, tool_call_id=call.id)
-                        )
+                        await self._append_tool_message(messages, call.error, call.id)
                         continue
 
                 result = await self._registry.call(
@@ -146,14 +146,10 @@ class AgentRunner:
                         payload={"name": call.name, "role": self._role, "reason": result.error},
                     )
                 await self._publish_tool_outcome(state, result, agent)
-                messages.append(
-                    Message(
-                        role="tool",
-                        content=result.result
-                        if result.result is not None
-                        else (result.error or ""),
-                        tool_call_id=result.id,
-                    )
+                await self._append_tool_message(
+                    messages,
+                    result.result if result.result is not None else (result.error or ""),
+                    result.id,
                 )
 
     async def _generate(self, state: State, messages: list[Message], agent: str) -> LLMResponse:
@@ -178,6 +174,28 @@ class AgentRunner:
 
     async def account(self, state: State, response: LLMResponse, agent: str) -> None:
         await RunContext(state, self._bus, self._settings).account(response, agent)
+
+    def _truncate_tool_result(self, content: str) -> str:
+        """M11：对进入上下文的工具结果做字符预算，超出保留头尾、中间替换为截断说明.
+
+        防止单条超大工具结果撑爆小上下文窗口模型，导致后续调用 400。
+        """
+        limit = self._settings.tool_result_max_chars
+        if len(content) <= limit:
+            return content
+        head = limit // 2
+        tail = limit - head
+        return content[:head] + f"\n…[truncated, total {len(content)} chars]\n" + content[-tail:]
+
+    async def _append_tool_message(
+        self, messages: list[Message], content: str, tool_call_id: str
+    ) -> None:
+        """追加一条 tool 消息，内容经 M11 字符预算截断."""
+        messages.append(
+            Message(
+                role="tool", content=self._truncate_tool_result(content), tool_call_id=tool_call_id
+            )
+        )
 
     async def _publish_tool_outcome(self, state: State, call: ToolCall, agent: str) -> None:
         event_type = EventType.TOOL_FAILED if call.error else EventType.TOOL_RESULT
@@ -217,13 +235,14 @@ class Orchestrator:
 
     async def run(self, state: State) -> State:
         ctx = RunContext(state, self._bus, self._settings, self._role)
-        await ctx.begin()
         state.messages = [
             Message(role="system", content=GENERIC_SYSTEM_PROMPT),
             Message(role="user", content=state.task.goal),
         ]
 
         async def body() -> None:
+            # L26：begin() 移入 guard 内部，begin 阶段异常也被「任何异常必落终态」兜住
+            await ctx.begin()
             final = await self._runner.run(state, state.messages, self._role)
             state.messages.append(Message(role="assistant", content=final))
             await ctx.complete(final)

@@ -28,7 +28,7 @@ format:
 	cd frontend && npm run format
 
 typecheck:
-	$(PY) -m mypy --strict src/agent_workbench/core src/agent_workbench/llm
+	$(PY) -m mypy --strict src/agent_workbench
 	cd frontend && npm run typecheck
 
 coverage:

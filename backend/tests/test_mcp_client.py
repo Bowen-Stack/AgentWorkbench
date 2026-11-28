@@ -106,7 +106,7 @@ async def test_initialize_version_mismatch() -> None:
     responses["initialize"]["protocolVersion"] = "1999-01-01"
     transport = FakeTransport(responses)
     client = MCPClient(transport)
-    with pytest.raises(MCPError, match="protocol version mismatch"):
+    with pytest.raises(MCPError, match="unsupported protocol version"):
         await client.initialize()
 
 

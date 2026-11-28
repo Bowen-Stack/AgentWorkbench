@@ -19,7 +19,11 @@ class LLMUnavailableError(Exception):
 
 
 def extract_json_object(text: str) -> str:
-    """剥代码围栏并截取首个平衡的 { … }（FUNC-07：模型常见围栏输出）."""
+    """剥代码围栏并截取首个平衡的 { … }（FUNC-07：模型常见围栏输出）.
+
+    L5：括号扫描感知字符串字面量与转义，JSON 字符串值里的 ``{``/``}`` 不会
+    误判为结构括号；支持双引号字符串内的 ``\\"`` 转义。
+    """
     stripped = text.strip()
     if stripped.startswith("```"):
         stripped = stripped.strip("`")
@@ -33,10 +37,23 @@ def extract_json_object(text: str) -> str:
     if start == -1:
         return stripped
     depth = 0
+    in_string = False
+    escaped = False
     for index in range(start, len(stripped)):
-        if stripped[index] == "{":
+        char = stripped[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
             depth += 1
-        elif stripped[index] == "}":
+        elif char == "}":
             depth -= 1
             if depth == 0:
                 return stripped[start : index + 1]

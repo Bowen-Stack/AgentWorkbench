@@ -11,21 +11,29 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from agent_workbench.agents.context import ContextProjector
 from agent_workbench.api.service import TaskService
 from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import AgentEvent, EventType
 from agent_workbench.llm.factory import build_provider
+from agent_workbench.mcp.integration import (
+    close_mcp_clients,
+    load_mcp_tools,
+    parse_mcp_servers,
+)
 from agent_workbench.memory.checkpoint import CheckpointStore
 from agent_workbench.memory.longterm import LongTermMemory
 from agent_workbench.memory.persistence import EventStore, TaskRepository
 from agent_workbench.observability.metrics import LLMMetrics
+from agent_workbench.skill.registry import SkillRegistry
 from agent_workbench.tools import build_registry
 
 if TYPE_CHECKING:
     from agent_workbench.core.registry import ToolRegistry
     from agent_workbench.llm.provider import LLMProvider
+    from agent_workbench.mcp.client import MCPClient
     from agent_workbench.tools.browser.playwright import PlaywrightBrowser
 
 
@@ -78,6 +86,15 @@ class AppContainer:
         self.checkpoint = CheckpointStore(settings.checkpoint_db)
         # P3 §6：长期记忆独立库文件（避免与任务仓库 schema 混用）
         self.longterm_memory = LongTermMemory(settings.artifacts_dir / "longterm_memory.db")
+        # H1：Skill 注册表在容器构造时加载（skills_dir 非空时扫描），供 system prompt 增强
+        self.skill_registry = SkillRegistry()
+        if settings.skills_dir:
+            self.skill_registry.load_dir(settings.skills_dir)
+        # H1：把已加载 Skill 的知识渲染为增强文本，注入 ContextProjector 的 system prompt
+        rendered = self.skill_registry.render_all()
+        ContextProjector.skill_text = f"# 已加载技能\n{rendered}" if rendered else ""
+        # H1：MCP client 列表（startup 时连接，shutdown 时关闭）
+        self.mcp_clients: list[MCPClient] = []
         # ARCH-08：真实模型客户端只建一次；provider_factory 可被测试替换
         self.provider_factory: Callable[[Settings, str], LLMProvider] = build_provider
         self.shared_provider: LLMProvider | None = (
@@ -96,6 +113,15 @@ class AppContainer:
     async def startup(self) -> None:
         await self.service.load_persisted()
         await self.bus.start()
+        # H1：连接配置的 MCP server，工具注册进 registry（allowed_roles 显式授权）
+        if self.settings.mcp_servers.strip():
+            servers = parse_mcp_servers(self.settings.mcp_servers)
+            # 第三方 MCP 工具默认仅 supervisor 可调用（fail-closed），risk=high 需审批
+            self.mcp_clients = await load_mcp_tools(
+                self.registry,
+                servers,
+                allowed_roles=frozenset({"supervisor"}),
+            )
         # H3：保留策略随启动调度（延迟 1 分钟首跑，之后每小时一次）
         self.service.start_gc()
 
@@ -103,6 +129,10 @@ class AppContainer:
         self.service.stop_gc()
         await self.service.aclose()
         await self.bus.stop()
+        # H1：关闭 MCP client 连接（含 stdio 子进程终止）
+        if self.mcp_clients:
+            await close_mcp_clients(self.mcp_clients)
+            self.mcp_clients = []
         if self.browser is not None:
             await self.browser.close()
         if self.shared_provider is not None:

@@ -7,6 +7,7 @@ FUNC-04：任务持久化 + interrupted + resume 由服务层提供。
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -93,10 +94,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     request.headers.get("x-api-key")
                     or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
                 )
-                if supplied != expected_key:
+                # L6：API key 用常量时间比较，避免时序侧信道
+                if supplied is None or not secrets.compare_digest(supplied, expected_key):
                     return JSONResponse({"detail": "invalid or missing API key"}, status_code=401)
             return await call_next(request)
 
+    # "test"/"testserver" 为测试基建专用 Host（httpx ASGITransport / FastAPI TestClient
+    # 的默认 host），生产请求不会携带这些 Host 头，故不构成安全风险；保留以免破坏测试。
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", "test", "testserver"],

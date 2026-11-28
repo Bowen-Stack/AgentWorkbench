@@ -139,7 +139,7 @@ async def test_checkpoint_resume_skips_done_subtasks(tmp_path: Path) -> None:
 
     restored = await checkpoint.latest(state.task.id)
     try:
-        await supervisor.run(restored, resume=True)
+        await supervisor.run(restored)
     finally:
         await bus.stop()
 

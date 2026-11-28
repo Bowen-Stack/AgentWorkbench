@@ -192,8 +192,9 @@ def _parse_http_response(raw: str, expected_id: str | int) -> Response:
             return message
         raise TransportError("http response id mismatch")
 
-    # SSE 文本流：按空行切分事件块，提取 data 行
-    for block in stripped.split("\n\n"):
+    # SSE 文本流：按空行切分事件块（L8：统一 CRLF/LF 行结束，再切分），提取 data 行
+    normalized = stripped.replace("\r\n", "\n").replace("\r", "\n")
+    for block in normalized.split("\n\n"):
         data_lines = [line for line in block.split("\n") if line.startswith("data:")]
         if not data_lines:
             continue

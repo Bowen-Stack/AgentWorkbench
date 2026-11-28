@@ -16,6 +16,7 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agent_workbench.config import Settings, get_settings
 from agent_workbench.core.registry import ToolRegistry
@@ -32,12 +33,11 @@ from agent_workbench.eval.runner import (
 )
 from agent_workbench.eval.safety import run_inj05
 from agent_workbench.llm.factory import build_provider
-from agent_workbench.tools.browser.playwright import (
-    PlaywrightBrowser,
-    PlaywrightExtractTool,
-    PlaywrightFetchPageTool,
-    PlaywrightSearchTool,
-)
+
+# D6：playwright 是可选依赖（browser extra），最小安装下 `python -m agent_workbench.eval`
+# 离线模式也不应因顶层导入 playwright 而失败；改为在真正需要时按需导入。
+if TYPE_CHECKING:
+    from agent_workbench.tools.browser.playwright import PlaywrightBrowser
 
 
 def _print_table(reports: list[CaseReport]) -> None:
@@ -67,6 +67,13 @@ def _case_settings(settings: Settings, run_root: Path, task_id: str) -> Settings
 
 
 def _real_registry(browser: PlaywrightBrowser, settings: Settings) -> ToolRegistry:
+    # D6：按需导入 playwright 工具，避免最小安装离线模式顶层导入失败
+    from agent_workbench.tools.browser.playwright import (  # noqa: PLC0415
+        PlaywrightExtractTool,
+        PlaywrightFetchPageTool,
+        PlaywrightSearchTool,
+    )
+
     registry = ToolRegistry()
     registry.register(PlaywrightFetchPageTool(browser, settings.browser_max_content_chars))
     registry.register(PlaywrightSearchTool(browser))
@@ -79,11 +86,15 @@ async def _nightly() -> bool:
     provider = build_provider(settings, "research")
     judge = LLMJudge(provider)
     run_root = _run_dir("eval-nightly")
-    browser = (
-        PlaywrightBrowser(headless=settings.browser_headless, allow_loopback=True)
-        if settings.browser_mode == "playwright"
-        else None
-    )
+    if settings.browser_mode == "playwright":
+        # D6：按需导入 playwright，仅真实浏览器模式才加载可选依赖
+        from agent_workbench.tools.browser.playwright import PlaywrightBrowser  # noqa: PLC0415
+
+        browser: PlaywrightBrowser | None = PlaywrightBrowser(
+            headless=settings.browser_headless, allow_loopback=True
+        )
+    else:
+        browser = None
     try:
         if browser is None:
             reports = []

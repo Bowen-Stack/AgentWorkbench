@@ -28,6 +28,8 @@ class ApprovalGate:
         self._timeout_s = timeout_s
         self._pending: dict[str, tuple[ApprovalRequest, asyncio.Future[bool]]] = {}
         self._pending_events: dict[str, asyncio.Event] = {}
+        # L24：被顶替（而非用户决定）的 approval id 集合，用于审计事件 operator 写 "superseded"
+        self._superseded: set[str] = set()
 
     def pending_request(self, task_id: str) -> ApprovalRequest | None:
         entry = self._pending.get(task_id)
@@ -69,6 +71,8 @@ class ApprovalGate:
         try:
             approved = await asyncio.wait_for(asyncio.shield(future), self._timeout_s)
             status: ApprovalStatus = "approved" if approved else "rejected"
+            # L24：被顶替的审批其决定非用户作出，审计 operator 应写 "superseded"
+            operator = "superseded" if request.id in self._superseded else "user"
             await self._bus.publish(
                 task_id,
                 EventType.APPROVAL_DECIDED,
@@ -77,7 +81,7 @@ class ApprovalGate:
                     "approval_id": request.id,
                     "name": call.name,
                     "decision": status,
-                    "operator": "user",
+                    "operator": operator,
                 },
             )
         except TimeoutError:
@@ -89,9 +93,12 @@ class ApprovalGate:
                 payload={"approval_id": request.id, "name": call.name},
             )
         finally:
+            self._superseded.discard(request.id)
             entry = self._pending.get(task_id)
             if entry is not None and entry[0].id == request.id:
                 del self._pending[task_id]
+                # L3：仅清空事件槽（不删除键），避免并发时序下误删后续请求的事件；
+                # 键的最终回收由 _supersede 在下一次 request 时完成。
                 self._pending_events.get(task_id, asyncio.Event()).clear()
 
         call.approval = status
@@ -111,7 +118,12 @@ class ApprovalGate:
     async def _supersede(self, task_id: str) -> None:
         entry = self._pending.pop(task_id, None)
         if entry is not None and not entry[1].done():
+            # L24：标记为被顶替，使旧 request 的审计事件 operator 正确记 "superseded"
+            self._superseded.add(entry[0].id)
             entry[1].set_result(False)
+        # L3 说明：_pending_events 的键不复用会破坏 wait_pending 的「同一 Event 对象
+        # set/clear 复用」语义（并发等待者持有旧引用，删除后新 set 到新对象导致永久等待），
+        # 故这里只 clear 不 del。每任务一个 Event 对象的内存占用有界且可忽略。
         self._pending_events.get(task_id, asyncio.Event()).clear()
 
     async def _transition(self, state: State, target: AgentPhase) -> None:

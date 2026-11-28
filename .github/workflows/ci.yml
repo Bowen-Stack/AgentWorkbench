@@ -47,7 +47,7 @@ jobs:
       - name: Format check
         run: ruff format --check src backend/tests
       - name: Type check
-        run: mypy --strict src/agent_workbench/core src/agent_workbench/llm
+        run: mypy --strict src/agent_workbench
       - name: Layering
         run: lint-imports
       - name: Dependency audit (pip-audit / OSV)
@@ -114,7 +114,11 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install backend
-        run: pip install -e ".[dev]"
+        run: |
+          pip install uv
+          uv export --frozen --no-hashes --all-extras -o requirements.lock
+          pip install -r requirements.lock
+          pip install -e . --no-deps
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"

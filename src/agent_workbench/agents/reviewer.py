@@ -25,7 +25,16 @@ class Reviewer:
         gate: ApprovalGate,
     ) -> None:
         self._provider = provider
-        self._runner = AgentRunner(provider, registry, bus, settings, gate, "reviewer")
+        # M11：reviewer 属研究模式，用更大的 research_max_steps 上限
+        self._runner = AgentRunner(
+            provider,
+            registry,
+            bus,
+            settings,
+            gate,
+            "reviewer",
+            max_steps=settings.research_max_steps,
+        )
         self._bus = bus
 
     async def review(self, state: State, draft: str) -> ReviewVerdict:

@@ -16,10 +16,21 @@ from agent_workbench.security.sanitize import frame_untrusted
 
 
 class ContextProjector:
+    # H1：Skill 知识增强文本（容器启动时由 SkillRuntime 渲染后注入），
+    # 非空时追加到各角色 system prompt 之后，扩展 Agent 的领域知识边界。
+    skill_text: str = ""
+
+    @classmethod
+    def _system(cls, base: str) -> str:
+        """构造 system prompt，追加已加载的 Skill 知识（H1）."""
+        if cls.skill_text:
+            return f"{base}\n\n{cls.skill_text}"
+        return base
+
     @staticmethod
     def supervisor(state: State, include_content: bool = False) -> list[Message]:
         messages = [
-            Message(role="system", content=SUPERVISOR_SYSTEM),
+            Message(role="system", content=ContextProjector._system(SUPERVISOR_SYSTEM)),
             Message(
                 role="user",
                 content=f"任务目标：{state.task.goal}（task_id={state.task.id}）",
@@ -46,8 +57,9 @@ class ContextProjector:
 
     @staticmethod
     def worker(state: State, subtask: SubTask) -> list[Message]:
+        system_prompt = ContextProjector._system(ROLE_PROMPTS[subtask.assignee])
         messages = [
-            Message(role="system", content=ROLE_PROMPTS[subtask.assignee]),
+            Message(role="system", content=system_prompt),
             Message(role="user", content=f"任务背景（一句话）：{state.task.goal[:100]}"),
             Message(role="user", content=f"你的子任务 [{subtask.id}]：{subtask.description}"),
         ]
@@ -71,7 +83,7 @@ class ContextProjector:
     def reviewer(state: State, draft: str) -> list[Message]:
         citations = [c.model_dump() for r in state.results for c in r.citations]
         return [
-            Message(role="system", content=ROLE_PROMPTS["reviewer"]),
+            Message(role="system", content=ContextProjector._system(ROLE_PROMPTS["reviewer"])),
             Message(role="user", content=f"任务目标：{state.task.goal}"),
             Message(
                 role="user", content="报告草稿：\n" + frame_untrusted("agent://supervisor", draft)

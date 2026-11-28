@@ -5,6 +5,7 @@ env 文件加载顺序：ops/env/local.env → .env（后者覆盖前者）；�
 
 from __future__ import annotations
 
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -31,18 +32,26 @@ class Settings(BaseSettings):
     llm_stream_usage: Literal["auto", "on", "off"] = "auto"
 
     max_steps: int = Field(default=20, ge=1)
+    # M11：研究模式的步数上限。研究模式规划 + 全部子任务 + 汇总 + 评审 + 修订
+    # 共享同一任务级步数计数，20 步对多 Agent 协作过于紧张（评测代码曾单独放宽到 40）。
+    research_max_steps: int = Field(default=40, ge=1)
     budget_tokens: int = Field(default=200_000, gt=0)
     concurrency: int = Field(default=2, ge=1)
     approval_timeout_s: int = Field(default=300, ge=0)
     approval_timeout_action: Literal["fail", "reject"] = "fail"
     review_max_rounds: int = Field(default=2, ge=1)
     browser_max_content_chars: int = Field(default=20_000, gt=0)
+    # M11：单条工具结果进入上下文的字符预算。超出部分保留头尾、中间替换为截断说明，
+    # 防止大工具结果（沙箱输出/artifact）在低上下文窗口模型（如 8k）上几步就触发 400。
+    tool_result_max_chars: int = Field(default=8_000, gt=0)
     browser_mode: Literal["fake", "playwright"] = "fake"
     browser_headless: bool = True
     browser_domain_allowlist: str = ""
     sandbox_mode: Literal["docker", "local"] = "docker"
     sandbox_mem_limit: str = "512m"
     sandbox_timeout_s: int = Field(default=120, ge=1)
+    # L22：沙箱镜像。开发默认用可变 tag；生产建议固定为 @sha256: 形式 digest，
+    # 避免可变 tag 在镜像仓库更新后引入不可控的沙箱环境变化。
     sandbox_image: str = "python:3.12-slim"
     allow_insecure_sandbox: bool = False
 
@@ -52,6 +61,11 @@ class Settings(BaseSettings):
 
     # P3 §2 Skill：领域能力包目录（每个子目录含 SKILL.md）。默认空 = 不加载，保持离线可跑。
     skills_dir: str = ""
+
+    # H1：LLM 轨迹录制/回放开关。live = 直连真实 provider；
+    # record = 直连并追加录制到 llm_replay_file；replay = 离线回放（不调真实模型）。
+    llm_mode: Literal["live", "record", "replay"] = "live"
+    llm_replay_file: Path = Path("artifacts/llm_replay.jsonl")
 
     artifacts_dir: Path = Path("artifacts")
     checkpoint_db: Path = Path("artifacts/checkpoints.db")
@@ -117,13 +131,29 @@ class Settings(BaseSettings):
                 "AW_API_KEY must be set when AW_API_HOST is not a loopback address "
                 "(the API would otherwise be exposed without authentication)"
             )
-        # M7：anthropic 配 json 工具协议尚未实现（工具不下发给模型，静默不可用），先拒绝
-        if self.llm_provider == "anthropic" and self.tool_protocol == "json":
-            raise ValueError(
-                "AW_TOOL_PROTOCOL=json is not supported with AW_LLM_PROVIDER=anthropic "
-                "(tools are not sent to the model in json mode); use native"
-            )
+        self._check_subsystems(repo_root)
         return self
+
+    def _check_subsystems(self, repo_root: Path) -> None:
+        """H1：校验并规范化 MCP / Skill 配置（独立方法，避免 _check_coherent 分支过多）.
+
+        注：MCP 校验在 config 层内联（不 import mcp 包），因 config 是分层最底层，
+        反向依赖 mcp 会破坏 import-linter 分层契约；校验逻辑与 mcp.parse_mcp_servers 等价。
+        """
+        # MCP 配置在加载即校验（非法 JSON 或非数组立即报错，而非静默忽略）
+        if self.mcp_servers.strip():
+            try:
+                data = json.loads(self.mcp_servers)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid AW_MCP_SERVERS JSON: {exc}") from exc
+            if not isinstance(data, list):
+                raise ValueError("AW_MCP_SERVERS must be a JSON array")
+            for item in data:
+                if not isinstance(item, dict) or ("url" not in item and "command" not in item):
+                    raise ValueError("each MCP server entry needs 'url' or 'command'")
+        # skills_dir 相对仓库根解析为绝对路径（与数据目录口径一致）
+        if self.skills_dir and not Path(self.skills_dir).is_absolute():
+            self.skills_dir = str((repo_root / self.skills_dir).resolve())
 
 
 @lru_cache

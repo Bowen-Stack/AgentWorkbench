@@ -7,7 +7,7 @@ from pathlib import Path
 from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
 from agent_workbench.core.bus import MessageBus
-from agent_workbench.core.loop import Orchestrator
+from agent_workbench.core.loop import AgentRunner, Orchestrator
 from agent_workbench.core.models import EventType, LLMResponse, Task, TaskStatus, ToolCall
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider
@@ -114,3 +114,33 @@ async def test_unpermitted_tool_blocked_but_loop_continues(tmp_path: Path) -> No
     assert EventType.TOOL_FAILED in types
     tool_message = next(m for m in state.messages if m.role == "tool")
     assert "not permitted" in tool_message.content
+
+
+async def test_tool_result_truncated_to_budget(tmp_path: Path) -> None:
+    """M11：超大工具结果进入上下文时按字符预算截断，保留头尾."""
+    settings = _settings(tmp_path, tool_result_max_chars=100)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        gate = ApprovalGate(bus, settings.approval_timeout_s)
+        runner = AgentRunner(
+            MockProvider(script=[]), default_registry(tmp_path), bus, settings, gate, "researcher"
+        )
+        big = "x" * 500
+        truncated = runner._truncate_tool_result(big)
+        assert len(truncated) < len(big)
+        assert "truncated" in truncated
+        assert truncated.startswith("x" * 50)
+        assert truncated.endswith("x" * 50)
+        # 不超过预算 + 截断说明的合理余量
+        assert len(truncated) <= 100 + 64
+    finally:
+        await bus.stop()
+
+
+def test_research_max_steps_defaults_to_40() -> None:
+    """M11：研究模式步数上限默认 40，高于单循环的 20."""
+    settings = Settings(llm_api_key=None, artifacts_dir=Path("."))
+    assert settings.research_max_steps == 40
+    assert settings.max_steps == 20
+    assert settings.research_max_steps > settings.max_steps

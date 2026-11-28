@@ -73,7 +73,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  listTasks: () => request<Task[]>('/api/v1/tasks'),
+  // L30：列表支持 limit/offset 分页，避免一次性拉全量
+  listTasks: (params?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const query = qs.toString()
+    return request<Task[]>(`/api/v1/tasks${query ? `?${query}` : ''}`)
+  },
   getStats: () => request<Stats>('/api/v1/stats'),
   getTask: (id: string) => request<Task>(`/api/v1/tasks/${id}`),
   createTask: (input: TaskCreate) =>

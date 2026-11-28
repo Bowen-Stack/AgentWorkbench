@@ -187,7 +187,7 @@ async def test_citation_verification_fails_closed(tmp_path: Path) -> None:
         Result(subtask_id="s2", agent="coder", summary="s", content="c"),
     ]
     try:
-        await supervisor.run(state, resume=True)
+        await supervisor.run(state)
     finally:
         await bus.stop()
 

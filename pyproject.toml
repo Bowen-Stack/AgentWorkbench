@@ -58,9 +58,14 @@ exclude_type_checking_imports = true
 name = "layered-dependencies"
 type = "layers"
 layers = [
+    "agent_workbench.prompt",
+    "agent_workbench.eval",
     "agent_workbench.api",
+    "agent_workbench.cli",
     "agent_workbench.agents",
     "agent_workbench.memory",
+    "agent_workbench.mcp",
+    "agent_workbench.skill",
     "agent_workbench.tools",
     "agent_workbench.llm",
     "agent_workbench.core",
