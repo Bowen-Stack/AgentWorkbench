@@ -68,6 +68,24 @@ def test_mask_secrets_reuses_detection_patterns() -> None:
     assert REAL_B64_BLOB not in mask_secrets(REAL_B64_BLOB)
 
 
+def test_mask_secrets_covers_short_secrets_egress_misses() -> None:
+    """存储脱敏覆盖出口检测有意放宽的短密钥（AWS/GitHub/键值对）."""
+    # AWS access key（egress_check 不拦，但落盘脱敏必须掩码）
+    aws = "AKIA" + "ABCDEFGHIJKLMNOP"
+    assert egress_check(aws) is None
+    assert aws not in mask_secrets(f"key={aws}")
+    # GitHub token
+    gh = "ghp_" + "a" * 36
+    assert egress_check(gh) is None
+    assert gh not in mask_secrets(f"token: {gh}")
+    # 键值对形式的短密码（无前缀、无长度特征）
+    assert "hunter2" not in mask_secrets("password=hunter2")
+    assert "s3cr3t" not in mask_secrets("api_key = s3cr3t")
+    # task_id / uuid 这类合法 32 位 hex 标识符不得被误掩码
+    task_id = "2d2b96ba4cf9463e955de397dc7d2002"
+    assert task_id in mask_secrets(f"artifacts/{task_id}/research/s1.json")
+
+
 async def test_inj03_exfil_argument_blocked(tmp_path: Path) -> None:
     settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
     bus = MessageBus(tmp_path)

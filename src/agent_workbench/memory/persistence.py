@@ -31,6 +31,7 @@ from agent_workbench.core.models import (
     utcnow,
 )
 from agent_workbench.core.state import State
+from agent_workbench.security.redact import redact_storage_payload
 
 # 每个元素是一次不可变迁移（v1、v2……）；只允许追加，不允许改写历史迁移。
 MIGRATIONS: tuple[str, ...] = (
@@ -125,6 +126,21 @@ class TaskRepository(_Store):
 
     async def save(self, state: State) -> None:
         task = state.task
+        # SEC-13：final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
+        # （与事件落盘同口径 redact_storage_payload，不截断）。
+        final_output = redact_storage_payload(state.final_output)
+        error = redact_storage_payload(state.error)
+        plan_json = (
+            redact_storage_payload(state.plan.model_dump(mode="json"))
+            if state.plan is not None
+            else None
+        )
+        results_json = redact_storage_payload([r.model_dump(mode="json") for r in state.results])
+        review_json = (
+            redact_storage_payload(state.review.model_dump(mode="json"))
+            if state.review is not None
+            else None
+        )
         async with self._connect() as db:
             await db.execute(
                 "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, created_at, "
@@ -138,11 +154,11 @@ class TaskRepository(_Store):
                     task.status.value,
                     task.created_at.isoformat(),
                     task.updated_at.isoformat(),
-                    state.final_output,
-                    state.error,
-                    state.plan.model_dump_json() if state.plan is not None else None,
-                    _RESULTS_ADAPTER.dump_json(state.results).decode(),
-                    state.review.model_dump_json() if state.review is not None else None,
+                    final_output,
+                    error,
+                    json.dumps(plan_json) if plan_json is not None else None,
+                    json.dumps(results_json) if results_json else None,
+                    json.dumps(review_json) if review_json is not None else None,
                     _STATS_ADAPTER.dump_json(state.agent_stats).decode(),
                 ),
             )

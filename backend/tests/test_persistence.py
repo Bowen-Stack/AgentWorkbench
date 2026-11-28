@@ -25,6 +25,7 @@ from agent_workbench.core.models import (
     AgentStats,
     EventType,
     LLMResponse,
+    Message,
     Plan,
     Result,
     ReviewRecord,
@@ -228,6 +229,60 @@ async def test_checkpoint_seq_is_monotonic_not_steps(tmp_path: Path) -> None:
 
 
 # ---- 启动恢复 ----
+
+
+async def test_checkpoint_redacts_secrets_before_persisting(tmp_path: Path) -> None:
+    """SEC-13：checkpoint 含 messages/final_output，落盘前必须脱敏，密钥不明文进 SQLite."""
+    checkpoint = CheckpointStore(tmp_path / "ck.db")
+    state = State(task=Task(title="t", goal="g"))
+    state.messages = [
+        Message(role="tool", content="Authorization: Bearer " + "x" * 24),
+        Message(role="assistant", content="结论里复述了密钥 AKIA" + "ABCDEFGHIJKLMNOP"),
+    ]
+    state.final_output = "报告草稿 api_key = hunter2 结尾"
+    await checkpoint.save(state)
+
+    async with aiosqlite.connect(tmp_path / "ck.db") as db:
+        cursor = await db.execute(
+            "SELECT state_json FROM checkpoints WHERE task_id = ?", (state.task.id,)
+        )
+        row = await cursor.fetchone()
+    assert row is not None
+    raw = row[0]
+    assert "x" * 24 not in raw
+    assert "AKIAABCDEFGHIJKLMNOP" not in raw
+    assert "hunter2" not in raw
+    assert "***redacted***" in raw
+
+
+async def test_repository_redacts_final_output_before_persisting(tmp_path: Path) -> None:
+    """SEC-13：任务仓库落盘同样脱敏 final_output/plan/results 里的密钥."""
+    repo = TaskRepository(tmp_path / "repo.db")
+    state = State(task=Task(title="t", goal="g"))
+    state.final_output = "报告含 token = " + "ghp_" + "a" * 36
+    state.plan = Plan(
+        subtasks=[SubTask(id="s1", kind="research", description="d", assignee="researcher")],
+        termination_criterion="c",
+    )
+    state.results = [
+        Result(
+            subtask_id="s1",
+            agent="researcher",
+            summary="s",
+            content="抓取结果里有 password=secret123",
+        )
+    ]
+    await repo.save(state)
+
+    async with aiosqlite.connect(tmp_path / "repo.db") as db:
+        cursor = await db.execute(
+            "SELECT final_output, results_json FROM tasks WHERE id = ?", (state.task.id,)
+        )
+        row = await cursor.fetchone()
+    assert row is not None
+    assert "ghp_" not in row[0]
+    assert "secret123" not in row[1]
+    assert "***redacted***" in row[0]
 
 
 async def test_startup_marks_interrupted_and_replays_events(tmp_path: Path) -> None:

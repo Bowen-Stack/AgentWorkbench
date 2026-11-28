@@ -85,7 +85,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def require_api_key(
             request: Request, call_next: Callable[[Request], Awaitable[Response]]
         ) -> Response:
-            if request.url.path.startswith("/api/"):
+            # SEC：/metrics 暴露任务数/token 用量等业务指标，与 /api/ 同样需认证；
+            # 探针（/healthz /livez /readyz）保持免认证，供编排系统探测存活/就绪。
+            if request.url.path.startswith("/api/") or request.url.path == "/metrics":
                 supplied = (
                     request.headers.get("x-api-key")
                     or request.headers.get("authorization", "").removeprefix("Bearer ").strip()

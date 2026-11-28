@@ -76,10 +76,13 @@ async def load_mcp_tools(
     servers: list[dict[str, Any]],
     *,
     allowed_roles: frozenset[str] | None = None,
-    risk: RiskLevel = "low",
+    risk: RiskLevel = "high",
 ) -> list[MCPClient]:
     """连接所有 MCP server，把其工具注册进 registry，返回已连接的 client 列表.
 
+    SEC：第三方 MCP 工具默认 `risk="high"`（fail-closed），默认需人工审批；
+    调用方只有明确信任某 server 时才显式传 `risk="low"`。`allowed_roles` 默认
+    为空（无角色可调用），同样需要调用方显式授权，避免第三方工具裸奔接入。
     client 列表由调用方持有（任务结束时 close），避免连接泄漏。
     """
     clients: list[MCPClient] = []

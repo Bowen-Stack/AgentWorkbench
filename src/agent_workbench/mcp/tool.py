@@ -77,7 +77,7 @@ def create_mcp_tool(  # noqa: PLR0913 -- 参数均为可选治理配置，非坏
     definition: ToolDefinition,
     call: MCPToolCallable,
     *,
-    risk: RiskLevel = "low",
+    risk: RiskLevel = "high",
     allowed_roles: frozenset[str] | None = None,
     timeout_s: float = 30.0,
     name_prefix: str = "mcp",
@@ -86,6 +86,9 @@ def create_mcp_tool(  # noqa: PLR0913 -- 参数均为可选治理配置，非坏
 
     生成的类名与工具名对齐（含前缀，避免与 builtin 工具重名），
     `run` 闭包捕获 `call` 与 `definition.name`，执行时转发给 MCP client。
+
+    SEC：第三方 MCP 工具默认 `risk="high"`（fail-closed）——外部 server 暴露的
+    工具能力未知，默认需人工审批；仅当调用方明确信任某工具时才显式降为 `low`。
     """
     allowed_roles = allowed_roles if allowed_roles is not None else frozenset()
     args_model = _json_schema_to_model(f"{definition.name}_args", definition.inputSchema)
