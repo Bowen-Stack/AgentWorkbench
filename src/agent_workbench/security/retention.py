@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -15,6 +16,8 @@ from typing import Any
 
 DEFAULT_RETENTION_DAYS = 30
 _SECONDS_PER_DAY = 86_400
+# 仅清理 32 位 hex 命名的任务目录，避免误删 artifacts 下其他含 trace.jsonl 的目录
+_TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
 
 
 def retention_days(settings: Any = None) -> int:
@@ -47,7 +50,12 @@ def purge_expired_traces(
         return removed
     for task_dir in sorted(root.iterdir()):
         trace = task_dir / "trace.jsonl"
-        if task_dir.is_dir() and trace.is_file() and trace.stat().st_mtime < cutoff:
+        if (
+            _TASK_DIR_RE.fullmatch(task_dir.name)
+            and task_dir.is_dir()
+            and trace.is_file()
+            and trace.stat().st_mtime < cutoff
+        ):
             shutil.rmtree(task_dir)
             removed.append(task_dir)
     return removed

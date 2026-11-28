@@ -107,6 +107,10 @@ class Settings(BaseSettings):
                     "(model-generated code would run unsandboxed on this machine); "
                     "use docker, or explicitly set AW_ALLOW_INSECURE_SANDBOX=true"
                 )
+        # SEC-07 加固：真实模型判据与 factory 的「有 key = 真实、无 key = mock」约定耦合。
+        # 若未来新增无需 key 的本地 provider（如免密 vLLM），必须在 factory 与本处同步
+        # 更新该判据，否则 local 沙箱防线会被静默绕过。当前无 key 一律退回 MockProvider，
+        # 不产生模型生成代码，故 local 沙箱此时是安全的离线开发降级。
         if self.api_host not in {"127.0.0.1", "localhost", "::1"} and self.api_key is None:
             raise ValueError(
                 "AW_API_KEY must be set when AW_API_HOST is not a loopback address "

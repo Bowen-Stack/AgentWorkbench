@@ -7,6 +7,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
+from agent_workbench.security.egress import mask_secrets
 from agent_workbench.tools.builtin.artifacts import resolve_safe
 
 
@@ -41,5 +42,6 @@ class WriteReportTool(Tool):
         while (report_dir / f"{stem}-v{version:03d}{suffix}").exists():
             version += 1
         target = report_dir / f"{stem}-v{version:03d}{suffix}"
-        target.write_text(content, encoding="utf-8")
+        # SEC-13：落盘前掩码秘密材料，避免模型复述的密钥明文写入产物
+        target.write_text(mask_secrets(content), encoding="utf-8")
         return f"written: {task_id}/report/{target.name}"

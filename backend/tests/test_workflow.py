@@ -451,7 +451,11 @@ async def test_longterm_memory_injected_into_planning_view(tmp_path: Path) -> No
 
     assert state.task.status is TaskStatus.COMPLETED
     # 规划视图应包含注入的历史记忆
-    plan_calls = [req for req in provider.requests if "任务拆解计划" in (req[0][-1].content if req[0] else "")]
+    plan_calls = [
+        req
+        for req in provider.requests
+        if "任务拆解计划" in (req[0][-1].content if req[0] else "")
+    ]
     assert plan_calls, "规划请求未被捕获"
     joined = "\n".join(m.content for m in plan_calls[0][0])
     assert "历史相关经验" in joined

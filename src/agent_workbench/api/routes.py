@@ -19,6 +19,7 @@ from agent_workbench.api.service import TaskConflict, TaskNotFound, TaskService
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import TERMINAL_EVENT_TYPES, AgentEvent, Task, TaskStatus
 from agent_workbench.core.state import State
+from agent_workbench.security.redact import redact_event_payload
 
 
 class TaskCreate(BaseModel):
@@ -40,7 +41,10 @@ def _state_or_404(service: TaskService, task_id: str) -> State:
 
 
 def _sse_event(event: AgentEvent) -> dict[str, str]:
-    return {"event": event.type.value, "id": str(event.seq), "data": event.model_dump_json()}
+    # SEC-13：SSE 实时通道同样脱敏，避免密钥经 TOOL_CALLED.arguments / AGENT_STREAM.delta
+    # 绕过落盘脱敏链明文推送到浏览器（落盘口径见 bus._writer 的 redact_storage_payload）。
+    safe = event.model_copy(update={"payload": redact_event_payload(event.payload)})
+    return {"event": safe.type.value, "id": str(safe.seq), "data": safe.model_dump_json()}
 
 
 def register_task_routes(app: FastAPI, service: TaskService) -> None:

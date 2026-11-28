@@ -95,21 +95,27 @@ def test_retention_days_sources(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_purge_expired_traces(tmp_path: Path) -> None:
     now = time.time()
-    old = tmp_path / "old-task"
+    old = tmp_path / ("a" * 32)
     old.mkdir()
     (old / "trace.jsonl").write_text("{}\n", encoding="utf-8")
     os.utime(old / "trace.jsonl", (now - 40 * 86_400, now - 40 * 86_400))
-    fresh = tmp_path / "fresh-task"
+    fresh = tmp_path / ("b" * 32)
     fresh.mkdir()
     (fresh / "trace.jsonl").write_text("{}\n", encoding="utf-8")
-    no_trace = tmp_path / "no-trace"
+    no_trace = tmp_path / ("c" * 32)
     no_trace.mkdir()
+    # 非任务目录（非 32 位 hex 命名）即使含 trace.jsonl 也不得被清理
+    foreign = tmp_path / "not-a-task-id"
+    foreign.mkdir()
+    (foreign / "trace.jsonl").write_text("{}\n", encoding="utf-8")
+    os.utime(foreign / "trace.jsonl", (now - 40 * 86_400, now - 40 * 86_400))
 
     removed = purge_expired_traces(tmp_path, days=30, now=now)
     assert removed == [old]
     assert not old.exists()
     assert fresh.exists()
     assert no_trace.exists()
+    assert foreign.exists()
     assert purge_expired_traces(tmp_path, days=0, now=now) == []
     assert purge_expired_traces(tmp_path / "missing", days=30, now=now) == []
 

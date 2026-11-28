@@ -79,7 +79,12 @@ async def test_tool_use_parsing_and_wire_name_roundtrip() -> None:
             json={
                 "content": [
                     {"type": "text", "text": "我来查"},
-                    {"type": "tool_use", "id": "tu_1", "name": "browser_fetch_page", "input": {"url": "u"}},
+                    {
+                        "type": "tool_use",
+                        "id": "tu_1",
+                        "name": "browser_fetch_page",
+                        "input": {"url": "u"},
+                    },
                 ],
                 "usage": {"input_tokens": 3, "output_tokens": 4},
             },
@@ -130,17 +135,46 @@ async def test_assistant_tool_calls_serialized_as_tool_use_blocks() -> None:
 
 @respx.mock
 async def test_streaming_emits_delta_chunks_and_done() -> None:
-    route = respx.post(f"{BASE}/v1/messages").mock(
+    respx.post(f"{BASE}/v1/messages").mock(
         return_value=httpx.Response(
             200,
             content="".join(
                 [
-                    _sse_event({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
-                    _sse_event({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
-                    _sse_event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "你"}}),
-                    _sse_event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "好"}}),
+                    _sse_event(
+                        {
+                            "type": "message_start",
+                            "message": {"usage": {"input_tokens": 10, "output_tokens": 1}},
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "content_block_start",
+                            "index": 0,
+                            "content_block": {"type": "text"},
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": "你"},
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": "好"},
+                        }
+                    ),
                     _sse_event({"type": "content_block_stop", "index": 0}),
-                    _sse_event({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}),
+                    _sse_event(
+                        {
+                            "type": "message_delta",
+                            "delta": {"stop_reason": "end_turn"},
+                            "usage": {"output_tokens": 2},
+                        }
+                    ),
                     _sse_event({"type": "message_stop"}),
                 ]
             ),
@@ -163,17 +197,45 @@ async def test_streaming_emits_delta_chunks_and_done() -> None:
 
 @respx.mock
 async def test_streaming_tool_use_accumulates_input() -> None:
-    route = respx.post(f"{BASE}/v1/messages").mock(
+    respx.post(f"{BASE}/v1/messages").mock(
         return_value=httpx.Response(
             200,
             content="".join(
                 [
                     _sse_event({"type": "message_start", "message": {"usage": {}}}),
-                    _sse_event({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_1", "name": "browser_fetch_page"}}),
-                    _sse_event({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"url":'}}),
-                    _sse_event({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '"u"}'}}),
+                    _sse_event(
+                        {
+                            "type": "content_block_start",
+                            "index": 0,
+                            "content_block": {
+                                "type": "tool_use",
+                                "id": "tu_1",
+                                "name": "browser_fetch_page",
+                            },
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "input_json_delta", "partial_json": '{"url":'},
+                        }
+                    ),
+                    _sse_event(
+                        {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "input_json_delta", "partial_json": '"u"}'},
+                        }
+                    ),
                     _sse_event({"type": "content_block_stop", "index": 0}),
-                    _sse_event({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}}),
+                    _sse_event(
+                        {
+                            "type": "message_delta",
+                            "delta": {"stop_reason": "tool_use"},
+                            "usage": {"output_tokens": 1},
+                        }
+                    ),
                     _sse_event({"type": "message_stop"}),
                 ]
             ),

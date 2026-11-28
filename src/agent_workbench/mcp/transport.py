@@ -61,6 +61,10 @@ class StdioTransport(Transport):
     `readline`/`write` 可调用对象，避免真的起子进程。
     """
 
+    # REL-05：单次读行超时（秒）。server 挂起/僵死时不永久阻塞调用方，
+    # 由上层 ToolRegistry 的 wait_for 兜底取消，这里再给一层读侧保护。
+    _READ_TIMEOUT_S = 30.0
+
     def __init__(self, readline: Any, write: Any) -> None:
         self._readline = readline
         self._write = write
@@ -74,7 +78,10 @@ class StdioTransport(Transport):
         await self._write(payload.encode("utf-8"))
         # 逐行读取，直到读到一条能匹配本请求 id 的响应（跳过通知）
         while True:
-            line = await self._readline()
+            try:
+                line = await asyncio.wait_for(self._readline(), self._READ_TIMEOUT_S)
+            except TimeoutError:
+                raise TransportError("stdio server timed out without response") from None
             if not line:
                 raise TransportError("stdio server closed without response")
             message = decode(line.decode("utf-8").rstrip("\n"))

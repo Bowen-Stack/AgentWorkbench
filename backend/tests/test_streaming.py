@@ -174,7 +174,9 @@ async def test_openai_streaming_accumulates_deltas() -> None:
 @respx.mock
 async def test_openai_streaming_native_tool_call_accumulation() -> None:
     # 工具调用增量：先 name，再分片 arguments
-    def _tool_chunk(part: str | None, name: str | None, args: str | None, finish: str | None) -> str:
+    def _tool_chunk(
+        part: str | None, name: str | None, args: str | None, finish: str | None
+    ) -> str:
         delta: dict = {}
         if part is not None:
             delta["content"] = part
