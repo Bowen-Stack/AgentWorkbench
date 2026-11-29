@@ -31,7 +31,7 @@
 ## 4. 安全相关改动
 
 先读 [SECURITY.md](SECURITY.md)；任何防线行为变化必须同步更新该文档与回归用例；
-漏洞报告联系方式待项目负责人提供。
+漏洞报告请通过 [GitHub Security Advisories](https://github.com/ybw0405-study/AgentWorkbench/security/advisories/new) 提交。
 
 ## 5. 阶段复检
 
