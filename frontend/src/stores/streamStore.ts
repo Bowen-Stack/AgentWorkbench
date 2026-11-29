@@ -13,10 +13,13 @@ interface StreamState {
   error: string | null
   /** M9: set when a sequence gap is detected (server dropped events for a slow client). */
   gap: boolean
+  /** AW-05: incremented on resume to force useSSE effect re-run and reconnect. */
+  reconnectCounter: number
   setConnection: (state: ConnectionState) => void
   setError: (error: string | null) => void
   append: (incoming: AgentEvent[]) => void
   reset: () => void
+  incrementReconnect: () => void
 }
 
 export const useStreamStore = create<StreamState>((set) => ({
@@ -26,6 +29,7 @@ export const useStreamStore = create<StreamState>((set) => ({
   terminal: false,
   error: null,
   gap: false,
+  reconnectCounter: 0,
   setConnection: (connection) => set({ connection }),
   setError: (error) => set({ error }),
   append: (incoming) =>
@@ -46,7 +50,7 @@ export const useStreamStore = create<StreamState>((set) => ({
       return {
         events,
         lastSeq,
-        gap: hasGap,
+        gap: state.gap || hasGap,
         terminal: state.terminal || fresh.some((e) => isTerminal(e.type)),
       }
     }),
@@ -59,4 +63,11 @@ export const useStreamStore = create<StreamState>((set) => ({
       error: null,
       gap: false,
     }),
+  incrementReconnect: () =>
+    set((state) => ({
+      reconnectCounter: state.reconnectCounter + 1,
+      terminal: false,
+      connection: 'connecting',
+      error: null,
+    })),
 }))

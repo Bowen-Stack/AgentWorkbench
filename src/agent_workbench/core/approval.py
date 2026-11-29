@@ -126,6 +126,11 @@ class ApprovalGate:
         # 故这里只 clear 不 del。每任务一个 Event 对象的内存占用有界且可忽略。
         self._pending_events.get(task_id, asyncio.Event()).clear()
 
+    def cleanup_task(self, task_id: str) -> None:
+        """AW-16：任务删除时清理关联的 Event 对象，防止长生命周期进程内存累积."""
+        self._pending_events.pop(task_id, None)
+        self._pending.pop(task_id, None)
+
     async def _transition(self, state: State, target: AgentPhase) -> None:
         machine = StateMachine(state.phase)
         previous = machine.transition(target)

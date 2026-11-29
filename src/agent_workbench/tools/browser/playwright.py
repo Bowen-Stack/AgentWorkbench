@@ -40,13 +40,17 @@ class PlaywrightBrowser:
         self._headless = headless
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
+        self._ensure_lock = asyncio.Lock()
         self.allowlist = _parse_allowlist(allowlist)
         self.allow_loopback = allow_loopback
 
     async def _ensure(self) -> Browser:
         if self._browser is None:
-            self._playwright = await async_playwright().start()
-            self._browser = await self._playwright.chromium.launch(headless=self._headless)
+            async with self._ensure_lock:
+                # 锁内双检：可能在等待锁期间已被另一协程初始化
+                if self._browser is None:
+                    self._playwright = await async_playwright().start()
+                    self._browser = await self._playwright.chromium.launch(headless=self._headless)
         return self._browser
 
     async def close(self) -> None:

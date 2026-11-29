@@ -96,6 +96,9 @@ def create_mcp_tool(  # noqa: PLR0913 -- 参数均为可选治理配置，非坏
 
     async def run(self: Tool, **kwargs: Any) -> str:
         result = await call(definition.name, kwargs)
+        # AW-13：MCP 工具返回 isError=true 时必须抛异常，不能当正常内容交给模型
+        if result.isError:
+            raise RuntimeError(f"MCP tool {definition.name} returned error: {result.text()}")
         return result.text()
 
     namespace: dict[str, Any] = {
