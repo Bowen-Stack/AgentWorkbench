@@ -305,6 +305,7 @@ class AnthropicProvider(LLMProvider):
         """
         for attempt in range(_MAX_ATTEMPTS):
             response = None
+            yielded = False
             try:
                 async with self._client.stream(
                     "POST", _MESSAGES_PATH, json=payload, headers=self._headers

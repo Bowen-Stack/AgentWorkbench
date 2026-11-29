@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
+import structlog
 from pydantic import ValidationError
 
 from agent_workbench.agents.base import WorkerAgent
@@ -38,10 +39,13 @@ from agent_workbench.llm.provider import LLMProvider, extract_json_object
 from agent_workbench.memory.checkpoint import CheckpointStore
 from agent_workbench.memory.longterm import LongTermMemory, MemoryItem
 from agent_workbench.memory.retrieval import recall
+from agent_workbench.security.redact import redact_storage_payload
 from agent_workbench.security.sanitize import frame_untrusted
 
 REVIEW_NOT_PASSED_HEADER = "未通过评审 [REVIEW NOT PASSED]\n\n"
 _MEMORY_SUMMARY_CHARS = 200
+
+logger = structlog.get_logger()
 
 
 class Supervisor:
@@ -108,8 +112,14 @@ class Supervisor:
             if state.review is not None and not state.review.approved:
                 draft = REVIEW_NOT_PASSED_HEADER + draft
             await ctx.complete(draft)
-            await self._save(state)
-            await self._persist_memory(state, draft)
+            # N1：post-complete 的持久化/记忆写入失败不应触发 fail()——
+            # 状态已不可逆地进入 COMPLETED，尝试 FAILED 会抛 IllegalTransitionError。
+            # 此处只做补偿日志，由 _finalize 重试持久化。
+            try:
+                await self._save(state)
+                await self._persist_memory(state, draft)
+            except Exception:
+                logger.warning("post-complete save/memory failed, will retry in finalize", task_id=state.task.id)
 
         return await ctx.guard(body)
 
@@ -190,8 +200,15 @@ class Supervisor:
             # 否则摘录含 & < > 等字符时必判"未验证"。
             return WorkerAgent._unwrap_frame(outcome.result)
 
+        # AW-09：回访并发上限——避免引用较多时同时创建大量页面和外部请求
+        sem = asyncio.Semaphore(5)
+
+        async def bounded_verify(url: str, selector: str | None) -> str:
+            async with sem:
+                return await verify_one(url, selector)
+
         contents = await asyncio.gather(
-            *(verify_one(url, selector) for url, selector in targets),
+            *(bounded_verify(url, selector) for url, selector in targets),
             return_exceptions=True,
         )
         for (url, selector), content in zip(targets, contents, strict=True):
@@ -207,10 +224,10 @@ class Supervisor:
         """
         if self._longterm is None:
             return view
-        memories = await recall(self._longterm, state.task.goal, limit=3, threshold=0.0)
+        memories = await recall(self._longterm, state.task.goal, limit=3, threshold=0.1)
         if not memories:
             return view
-        lines = [f"- {m.content}" for m in memories]
+        lines = [f"- {redact_storage_payload(m.content)}" for m in memories]
         view.append(
             Message(
                 role="user",
@@ -229,7 +246,7 @@ class Supervisor:
             summary = summary[:_MEMORY_SUMMARY_CHARS] + "…"
         await self._longterm.add(
             MemoryItem(
-                content=f"任务「{state.task.title}」结论：{summary}",
+                content=redact_storage_payload(f"任务「{state.task.title}」结论：{summary}"),
                 task_id=state.task.id,
                 agent="supervisor",
                 tags=["task_conclusion"],

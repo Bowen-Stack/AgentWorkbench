@@ -32,6 +32,7 @@ class CheckpointStore:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA busy_timeout=5000")
             await db.execute(_SCHEMA)
+            await db.execute("BEGIN IMMEDIATE")
             # FUNC-04：独立单调序号，不再用共享的 state.steps 作主键（覆盖风险）
             cursor = await db.execute(
                 "SELECT COALESCE(MAX(seq), 0) FROM checkpoints WHERE task_id = ?",

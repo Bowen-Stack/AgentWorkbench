@@ -13,6 +13,7 @@ import { useStreamStore } from '../stores/streamStore'
  */
 export function useSSE(taskId: string | undefined): void {
   const reset = useStreamStore((s) => s.reset)
+  const reconnectCounter = useStreamStore((s) => s.reconnectCounter)
 
   useEffect(() => {
     if (!taskId) return
@@ -96,5 +97,5 @@ export function useSSE(taskId: string | undefined): void {
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [taskId, reset])
+  }, [taskId, reset, reconnectCounter])
 }

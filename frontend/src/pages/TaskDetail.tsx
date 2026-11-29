@@ -34,9 +34,13 @@ const CONNECTION_LABEL: Record<string, string> = {
 
 function agentPhase(events: AgentEvent[], agent: string): 'idle' | 'running' | 'done' | 'failed' {
   const own = events.filter((e) => e.agent === agent)
-  if (own.some((e) => e.type === 'agent.failed')) return 'failed'
-  if (own.some((e) => e.type === 'agent.completed')) return 'done'
-  if (own.some((e) => e.type === 'agent.started')) return 'running'
+  // AW-15：以最后一个事件为准——多子任务同 role 时，
+  // 第一个 completed 不应覆盖后续 started 的运行中状态。
+  for (let i = own.length - 1; i >= 0; i--) {
+    if (own[i].type === 'agent.failed') return 'failed'
+    if (own[i].type === 'agent.completed') return 'done'
+    if (own[i].type === 'agent.started') return 'running'
+  }
   return 'idle'
 }
 
@@ -95,9 +99,9 @@ export function TaskDetail() {
   const resume = useMutation({
     mutationFn: () => api.resumeTask(id!),
     onSuccess: () => {
-      // H4: reset the stream store before resuming, otherwise the stale
-      // terminal event keeps terminal=true and SSE won't reconnect.
-      useStreamStore.getState().reset()
+      // AW-05: increment reconnect counter to force useSSE effect re-run,
+      // so the SSE connection is re-established after resume.
+      useStreamStore.getState().incrementReconnect()
       invalidate()
     },
   })

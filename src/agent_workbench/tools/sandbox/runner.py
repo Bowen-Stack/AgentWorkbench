@@ -83,10 +83,37 @@ class SandboxRunPythonTool(Tool):
             **extra,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), self._timeout_s)
-        except TimeoutError:
-            await self._kill_tree(proc)
-            raise
+            # AW-10：流式读取 stdout/stderr，到上限即截断，避免进程输出撑爆内存
+            stdout_chunks: list[bytes] = []
+            stderr_chunks: list[bytes] = []
+            stdout_size = 0
+            stderr_size = 0
+            MAX_STDOUT = 4000
+            MAX_STDERR = 2000
+
+            async def read_stream(stream: asyncio.StreamReader, chunks: list[bytes], limit: int) -> int:
+                total = 0
+                while True:
+                    chunk = await stream.read(4096)
+                    if not chunk:
+                        break
+                    remaining = limit - total
+                    if remaining > 0:
+                        chunks.append(chunk[:remaining])
+                    total += len(chunk)
+                return total
+
+            stdout_task = asyncio.create_task(read_stream(proc.stdout, stdout_chunks, MAX_STDOUT))
+            stderr_task = asyncio.create_task(read_stream(proc.stderr, stderr_chunks, MAX_STDERR))
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(stdout_task, stderr_task), self._timeout_s
+                )
+            except TimeoutError:
+                await self._kill_tree(proc)
+                raise
+            stdout = b"".join(stdout_chunks)
+            stderr = b"".join(stderr_chunks)
         return (
             f"exit={proc.returncode} (local 降级模式：无禁网隔离)\n"
             f"stdout:\n{stdout.decode(errors='replace')[:4000]}\n"
@@ -163,7 +190,19 @@ class SandboxRunPythonTool(Tool):
             except Exception as exc:  # docker-py 超时异常类型不一，一律 kill
                 container.kill()
                 raise TimeoutError(f"sandbox exceeded {self._timeout_s}s") from exc
-            logs = container.logs(stdout=True, stderr=True).decode(errors="replace")
+            # AW-10：流式读取日志，到上限即截断
+            log_stream = container.logs(stdout=True, stderr=True, stream=True)
+            log_chunks: list[bytes] = []
+            log_size = 0
+            MAX_LOG = 6000
+            for chunk in log_stream:
+                remaining = MAX_LOG - log_size
+                if remaining <= 0:
+                    break
+                data = chunk if isinstance(chunk, bytes) else chunk.encode()
+                log_chunks.append(data[:remaining])
+                log_size += len(data)
+            logs = b"".join(log_chunks).decode(errors="replace")
         finally:
             container.remove(force=True)
             # L1：释放 docker-py 客户端持有的连接池，避免每次沙箱任务泄漏 HTTP 连接

@@ -193,8 +193,7 @@ artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺�
 - 浏览器为只读工具集，不支持点击等交互（P3 决策项）。
 - golden set 仅 3 个同构任务；nightly 真模型门禁仍使用 fixture 网页（TEST-05，P2）。
 - 离线指标只代表链路回归，不代表模型泛化能力。
-- 统计接口仍为全量扫描、事件历史常驻内存（REL-03，P2）。
-- 数据目录相对进程工作目录（REL-10，P2）。
+- 引用回访有并发上限（Semaphore=5），但引用数极多时仍可能耗时较长。
 
 完整清单与修复方案见 [docs/AUDIT.md](docs/AUDIT.md)。
 
@@ -222,7 +221,7 @@ AgentWorkbench/
 └── pyproject.toml
 ```
 
-运行时产物统一写入 `artifacts/`（相对**进程工作目录**）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
+运行时产物统一写入 `artifacts/`（路径由 `Settings.artifacts_dir` 配置，默认相对进程工作目录）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
 `{task_id}/research/` 为 Researcher 数据产物，`{task_id}/report/` 为版本化报告，`checkpoints.db` 为 SQLite checkpoint。
 
 ## 文档

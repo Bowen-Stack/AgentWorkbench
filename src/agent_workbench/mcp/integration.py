@@ -58,7 +58,12 @@ async def _connect_server(server: dict[str, Any]) -> MCPClient:
         transport = await stdio_transport(command)
 
     client = MCPClient(transport)
-    await client.initialize()
+    try:
+        await client.initialize()
+    except Exception:
+        # AW-12：握手失败时关闭 transport，防止 stdio 进程/HTTP 连接泄漏
+        await transport.close()
+        raise
     return client
 
 

@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import socket
-from ipaddress import IPv4Address, IPv6Address, ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from urllib.parse import urlparse
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
+
+# AW-14：CGNAT 共享地址空间（RFC 6598）——云厂商内部服务（如元数据 API）
+# 可能在此段，Python ipaddress.is_private 不覆盖，需显式拦截。
+_CGNAT = ip_network("100.64.0.0/10")
 
 
 class UrlBlockedError(ValueError):
@@ -32,6 +36,7 @@ def _is_blocked(addr: IPv4Address | IPv6Address) -> bool:
         or addr.is_reserved
         or addr.is_multicast
         or addr.is_unspecified
+        or addr in _CGNAT
     )
 
 

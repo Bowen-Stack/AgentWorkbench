@@ -79,6 +79,41 @@ class StdioTransport(Transport):
         self._proc = proc
         self._drain = drain
         self._closed = False
+        # AW-11：单 reader + 请求路由——所有响应由同一个后台 reader 读取，
+        # 按 request.id 分发到对应的 Future，消除并发请求互吞响应的问题。
+        self._pending: dict[str, asyncio.Future[Response]] = {}
+        self._reader_task: asyncio.Task[None] | None = None
+
+    def _ensure_reader(self) -> None:
+        """确保后台 reader 正在运行（懒启动）."""
+        if self._reader_task is None or self._reader_task.done():
+            self._reader_task = asyncio.create_task(self._read_loop())
+
+    async def _read_loop(self) -> None:
+        """后台 reader：持续读取 stdout，按 request.id 路由到等待中的 Future."""
+        while not self._closed:
+            try:
+                line = await asyncio.wait_for(self._readline(), self._READ_TIMEOUT_S)
+            except TimeoutError:
+                # 超时不退出——可能只是暂时没有数据
+                continue
+            except Exception:
+                break
+            if not line:
+                break
+            try:
+                message = decode(line.decode("utf-8").rstrip("\n"))
+            except Exception:
+                continue
+            if isinstance(message, Response) and message.id in self._pending:
+                future = self._pending.pop(message.id)
+                if not future.done():
+                    future.set_result(message)
+        # reader 退出时，取消所有等待中的请求
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(TransportError("stdio reader terminated"))
+        self._pending.clear()
 
     async def _write_and_drain(self, data: bytes) -> None:
         await self._write(data)
@@ -89,21 +124,21 @@ class StdioTransport(Transport):
     async def send(self, request: Request) -> Response:
         if self._closed:
             raise TransportError("transport closed")
-        # 单行编码 + 换行结尾（换行分帧，见模块 docstring）
-        payload = encode(request) + "\n"
-        await self._write_and_drain(payload.encode("utf-8"))
-        # 逐行读取，直到读到一条能匹配本请求 id 的响应（跳过通知）
-        while True:
-            try:
-                line = await asyncio.wait_for(self._readline(), self._READ_TIMEOUT_S)
-            except TimeoutError:
-                raise TransportError("stdio server timed out without response") from None
-            if not line:
-                raise TransportError("stdio server closed without response")
-            message = decode(line.decode("utf-8").rstrip("\n"))
-            if isinstance(message, Response) and message.id == request.id:
-                return message
-            # 通知（无 id）直接丢弃；不匹配的响应继续读（并发场景）
+        self._ensure_reader()
+        # 注册 Future，由后台 reader 路由响应
+        future: asyncio.Future[Response] = asyncio.Future()
+        self._pending[request.id] = future
+        try:
+            # 单行编码 + 换行结尾（换行分帧，见模块 docstring）
+            payload = encode(request) + "\n"
+            await self._write_and_drain(payload.encode("utf-8"))
+            return await asyncio.wait_for(future, self._READ_TIMEOUT_S)
+        except TimeoutError:
+            self._pending.pop(request.id, None)
+            raise TransportError("stdio server timed out without response") from None
+        except Exception:
+            self._pending.pop(request.id, None)
+            raise
 
     async def send_notification(self, notification: Notification) -> None:
         if self._closed:
