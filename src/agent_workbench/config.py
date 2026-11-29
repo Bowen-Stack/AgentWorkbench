@@ -96,9 +96,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_coherent(self) -> Settings:
-        # REL-10：相对数据路径一律相对**仓库根目录**解析为绝对路径（不是进程 cwd），
-        # 避免从 frontend/ 等目录启动时数据漂移；启动日志会打印生效路径。
-        repo_root = Path(__file__).resolve().parents[2]
+        # REL-10：相对数据路径解析为绝对路径，避免从 frontend/ 等目录启动时数据漂移。
+        # 可编辑安装时 __file__ 位于 src/agent_workbench/config.py，parents[2] 即仓库根；
+        # wheel 安装（如 Docker 镜像）时 __file__ 位于 site-packages，不能再用 parents[2]
+        # 定位仓库根，否则会把 artifacts 写到 Python 安装目录下导致 PermissionError。
+        _here = Path(__file__).resolve()
+        if "site-packages" in _here.parts:
+            # 容器/生产安装：相对进程工作目录（Docker WORKDIR=/app）解析
+            repo_root = Path.cwd()
+        else:
+            # 本地开发：相对仓库根目录解析
+            repo_root = _here.parents[2]
         if not self.artifacts_dir.is_absolute():
             self.artifacts_dir = (repo_root / self.artifacts_dir).resolve()
         if "checkpoint_db" not in self.model_fields_set:
