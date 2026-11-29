@@ -56,7 +56,7 @@ cli (Typer / Rich)            ──HTTP/SSE──┤
 6. 总线单消费者把每个事件 append 到 `artifacts/{task_id}/trace.jsonl`；SSE 订阅者只读广播队列。
 
 **不变量**：seq 按 task 单调递增；终态事件是最后一个事件；任何未预期异常到达终态；
-重启恢复**尚未实现**（FUNC-04，P1）。
+重启恢复已实现：启动时将未到终态的任务标记为 `interrupted`，可通过 `POST /tasks/{id}/resume` 续跑（FUNC-04，P1 已关闭）。
 
 ## 4. 前端结构
 

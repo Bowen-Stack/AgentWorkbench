@@ -20,8 +20,8 @@
 | SSRF / 本地文件读取 | 模型给出的 URL | L2 URL 策略（协议 + DNS + 逐请求拦截） |
 | 数据外泄 | 工具参数夹带上下文 | L4 出网启发式（有误报，SEC-11） |
 | 恶意代码执行 | coder 沙箱 | L6 禁网容器 + 审批 |
-| 跨任务横向读取 | artifact 工具 | **未关闭**（SEC-05，P1） |
-| agent 间注入传递 | 下游结果进入上级上下文 | **未关闭**（SEC-10，P1） |
+| 跨任务横向读取 | artifact 工具 | 已收口（SEC-05）：ToolContext 注入 task_id，`resolve_safe` 限制本任务目录，trace.jsonl 与 *.db 不可读 |
+| agent 间注入传递 | 下游结果进入上级上下文 | 已收口（SEC-10）：agent 间数据传递全部加 `<untrusted_source>` 框架，伪造闭合标签转义（INJ-06） |
 
 ## 3. 六层防线（L1–L6）
 
@@ -73,8 +73,8 @@ AW_API_HOST=127.0.0.1
 # 绝不设置 AW_ALLOW_INSECURE_SANDBOX=true，除非你清楚后果
 ```
 
-## 7. 未关闭缺口（按排期）
+## 7. 未关闭缺口
 
-P1：SEC-05 跨任务读取、SEC-06 报告覆盖内部文件、SEC-08 容器加固、SEC-09 绑定护栏与认证、
-SEC-10 agent 间不可信框架。P2：SEC-11 误报、SEC-12 真解析器、SEC-13 轨迹脱敏与保留期、
-SEC-14 报告页外链图片、SEC-15 CI 供应链。详见 AUDIT.md 第 5.5 节与 ROADMAP.md。
+P0/P1/P2 安全项已全部关闭（SEC-01 ~ SEC-15，详见 AUDIT.md 第 6 节）。剩余工作为持续加固与 P3 产品化决策：
+正则净化替换为真解析器后的边界复测、出网检测误报率优化、轨迹保留策略运营化、多用户场景下的威胁模型重评等。
+详见 ROADMAP.md 第 6 节。
