@@ -86,8 +86,6 @@ class SandboxRunPythonTool(Tool):
             # AW-10：流式读取 stdout/stderr，到上限即截断，避免进程输出撑爆内存
             stdout_chunks: list[bytes] = []
             stderr_chunks: list[bytes] = []
-            stdout_size = 0
-            stderr_size = 0
             MAX_STDOUT = 4000
             MAX_STDERR = 2000
 
@@ -106,19 +104,24 @@ class SandboxRunPythonTool(Tool):
             stdout_task = asyncio.create_task(read_stream(proc.stdout, stdout_chunks, MAX_STDOUT))
             stderr_task = asyncio.create_task(read_stream(proc.stderr, stderr_chunks, MAX_STDERR))
             try:
+                # 同时等待流读取完毕与进程退出，否则 returncode 可能仍是 None
                 await asyncio.wait_for(
-                    asyncio.gather(stdout_task, stderr_task), self._timeout_s
+                    asyncio.gather(stdout_task, stderr_task, proc.wait()), self._timeout_s
                 )
             except TimeoutError:
                 await self._kill_tree(proc)
                 raise
             stdout = b"".join(stdout_chunks)
             stderr = b"".join(stderr_chunks)
-        return (
-            f"exit={proc.returncode} (local 降级模式：无禁网隔离)\n"
-            f"stdout:\n{stdout.decode(errors='replace')[:4000]}\n"
-            f"stderr:\n{stderr.decode(errors='replace')[:2000]}"
-        )
+            return (
+                f"exit={proc.returncode} (local 降级模式：无禁网隔离)\n"
+                f"stdout:\n{stdout.decode(errors='replace')[:4000]}\n"
+                f"stderr:\n{stderr.decode(errors='replace')[:2000]}"
+            )
+        finally:
+            # 异常或取消时确保子进程与管道被回收
+            if proc.returncode is None:
+                await self._kill_tree(proc)
 
     async def _kill_tree(self, proc: asyncio.subprocess.Process) -> None:
         """REL-08：超时杀进程树并回收管道（避免 unclosed transport 告警）.

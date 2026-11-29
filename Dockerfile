@@ -24,6 +24,11 @@ RUN useradd --create-home --uid 10001 awb \
     && chown -R awb:awb /app
 USER awb
 EXPOSE 8000
+# 容器内默认数据目录：与 WORKDIR 和命名卷挂载点保持一致，避免 wheel 安装后
+# 相对路径被解析到 Python 安装目录。
+ENV AW_ARTIFACTS_DIR=/app/artifacts \
+    AW_CHECKPOINT_DB=/app/artifacts/checkpoints.db \
+    AW_STATE_DB=/app/artifacts/workbench.db
 # 存活探针：/healthz 能响应即存活；不就绪探针由编排层另行配置 /readyz。
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)" || exit 1
