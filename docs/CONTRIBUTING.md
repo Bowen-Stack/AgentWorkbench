@@ -6,7 +6,7 @@
 
 1. 读 [INDEX.md](INDEX.md) 选择阅读顺序；动手修问题先读 [AUDIT.md](AUDIT.md) 对应条目与 [ROADMAP.md](ROADMAP.md)。
 2. 本地跑通（[OPERATIONS.md](OPERATIONS.md) 第 2 节），确认 `pytest backend/tests -q` 与 `cd frontend && npm test` 全绿。
-3. **不跳阶段**：P1 的大改动不早于 P0 完成；P2 的结构清理不早于 P1 轨道 A/B 完成。
+3. 当前 P0/P1/P2 修复阶段已全部完成，新改动直接按代码现状、测试门禁与文档同步要求评估。
 
 ## 2. 一个 PR 的要求
 

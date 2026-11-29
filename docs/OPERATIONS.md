@@ -5,7 +5,7 @@
 
 ## 1. 环境要求
 
-- Python ≥3.12（本机验证 3.14；CI 3.12）；Node ≥22.12（Vite 8 要求；本机验证 24）。
+- Python ≥3.12（本机验证 3.14；CI 矩阵 ubuntu/windows × Python 3.12/3.13）；Node ≥22.12（Vite 8 要求；本机验证 24）。
 - 可选：Docker daemon（禁网沙箱）、Playwright Chromium（`playwright install chromium`，真实浏览器模式）。
 - 缺少可选项时自动降级：无 daemon → docker 用例 skip（CI 有 daemon、预拉镜像且固定 digest）；
   本机无 chromium → 浏览器用例 skip（CI 安装 chromium，安全用例实际执行）。
@@ -64,7 +64,7 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_SANDBOX_TIMEOUT_S | 120 | ≥1 | 沙箱超时 |
 | AW_SANDBOX_IMAGE | python:3.12-slim | | 沙箱镜像 |
 | AW_ALLOW_INSECURE_SANDBOX | false | bool | 显式豁免真实 key+local 拒绝 |
-| AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根（相对工作目录，REL-10 待修） |
+| AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根；相对路径相对仓库根目录解析为绝对路径（REL-10 已关闭） |
 | AW_CHECKPOINT_DB | artifacts/checkpoints.db | 路径 | checkpoint 数据库 |
 | AW_STATE_DB | artifacts/workbench.db | 路径 | 任务/事件持久化库（FUNC-04，WAL + schema 版本） |
 | AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY（SEC-09） |

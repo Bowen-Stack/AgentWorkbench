@@ -89,14 +89,14 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 
 - artifacts/ 为运行时产物根：`{task_id}/trace.jsonl`、`{task_id}/sandbox/`、报告与 checkpoint 数据库。
 - checkpoint（`src/agent_workbench/memory/checkpoint.py`）：SQLite WAL + busy_timeout，编排循环独占写。
-  **现状：只写不读**；启动加载、`interrupted` 状态与 `resume` 接口属 FUNC-04（P1）。
+  任务仓库与事件存储已落地，启动时加载未到终态任务并标记为 `interrupted`，支持 `resume` 续跑（FUNC-04，P1 已关闭）。
 - 产物治理（保留策略、gc 命令）属 HYG-05（P2）。
 
 ## 11. 可观测性
 
 - structlog 结构化日志（`src/agent_workbench/observability/logging.py`）：事件落盘即日志，绑定 task_id / type / seq。
 - 可选 OTel 追踪（`src/agent_workbench/observability/tracing.py`）：`AW_OTEL_ENABLED=false` 时零开销 no-op；
-  **现状仅控制台导出**；OTLP 导出器与 /metrics 属 OBS-01（P1）。
+  配置 `AW_OTEL_ENDPOINT` 后走 OTLP HTTP 导出，同时暴露 `/metrics`（OBS-01，P1 已关闭）。
 - 日志关联 ID（request id / trace id 绑定）属 OBS-02（P1）。
 
 ## 12. 评测与回放
@@ -111,7 +111,8 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
   （P0 SEC-07，`AW_ALLOW_INSECURE_SANDBOX=true` 显式豁免）。
 - 出网检测是启发式，存在误报（SEC-11，P2）；HTML 净化依赖正则，存在绕过（SEC-12，P2）。
 - Docker 调用在 `asyncio.to_thread` 中，取消协程不会中断线程内调用（跑到自身超时为止）。
-- 交互式浏览、DAG 画布、token 级流式输出：**未实现**，属 P3 决策（FUNC-12）。
+- 交互式浏览、DAG 画布：**未实现**，属 P3 决策（FUNC-12）。
+- token 级流式输出：已实现 `generate_stream` + `agent.stream` 事件（ADR-0014，2026-11-28）。
 
 ## 附录 A · 环境变量
 
