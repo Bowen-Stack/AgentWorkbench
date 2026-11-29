@@ -105,6 +105,22 @@ npm ci
 npm run dev          # http://localhost:5173 ，/api 代理到 127.0.0.1:8000
 ```
 
+### 一键启动（Windows PowerShell）
+
+依赖装好后，用 `scripts/start-dev.ps1` 一条命令同时拉起后端 + 前端（无需手动开两个终端）：
+
+```powershell
+cd AgentWorkbench
+.\scripts\start-dev.ps1              # 本地模式：后端 :8000 + 前端 :5173
+.\scripts\start-dev.ps1 -Containers  # 全容器模式：单镜像 docker（前端由后端托管，仅 :8000）
+.\scripts\stop-dev.ps1               # 停止（-Containers 连容器一起停）
+```
+
+- **本地模式**：源码直跑，改代码即时热更新，适合日常开发调试。
+- **容器模式**：构建产物单容器交付，模拟生产部署，不依赖本机 Python / Node。
+- LLM 密钥自动派生：未设 `AW_LLM_API_KEY` 时，脚本会按 `DASHSCOPE_API_KEY` → `DEEPSEEK_API_KEY` 顺序从环境变量派生，两者都没有则走 MockProvider 离线兜底。
+- 日志与 pid 写入 `logs/`（已 gitignore）。
+
 ### 单镜像部署
 
 ```bash

@@ -16,6 +16,13 @@ services:
       AW_SANDBOX_MODE: docker
       AW_ARTIFACTS_DIR: /app/artifacts
       AW_CHECKPOINT_DB: /app/artifacts/checkpoints.db
+      # LLM（可选）：start-dev.ps1 已把 DASHSCOPE/DEEPSEEK 密钥派生为 AW_LLM_*，
+      # compose up 时插值注入容器；为空则容器内走 mock provider 离线兜底。
+      AW_LLM_BASE_URL: ${AW_LLM_BASE_URL:-}
+      AW_LLM_API_KEY: ${AW_LLM_API_KEY:-}
+      AW_LLM_MODEL: ${AW_LLM_MODEL:-}
+      AW_LLM_PROVIDER: ${AW_LLM_PROVIDER:-}
+      AW_TOOL_PROTOCOL: ${AW_TOOL_PROTOCOL:-native}
     restart: unless-stopped
 
   sandbox-image:
