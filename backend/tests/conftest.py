@@ -10,5 +10,7 @@ import sys
 from pathlib import Path
 
 _BACKEND = str(Path(__file__).resolve().parents[1])
+_SRC = str(Path(__file__).resolve().parents[2] / "src")
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
+sys.path.insert(0, _SRC)

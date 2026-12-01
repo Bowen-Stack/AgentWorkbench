@@ -34,7 +34,7 @@
 
 | 性质 | 文档 | 含义 |
 |---|---|---|
-| **实测** | AUDIT、API、OPERATIONS | 每一条都能用命令或 `文件:行号` 复现；AUDIT 附录 B 给出了全部复现命令 |
+| **实测** | AUDIT、API、OPERATIONS | 每一条都能用命令或 `文件:行号` 复现；AUDIT 附录 B 给出了全部复现命令。**实测数据为 2026-11-26 基线**，当前行为以最新代码为准。 |
 | **重建** | PLAN、ARCHITECTURE 中的 ADR | 原计划书已不在仓库里。章节号与代码引用保持一致，内容按当前代码的实际行为反推；"设计意图"是推断，"现状"是事实 |
 | **建议** | ROADMAP、SECURITY 的配置基线、CONTRIBUTING 的流程 | 是应当采用的做法，尚未在仓库里生效；数值型门禁由项目负责人批准后生效 |
 
@@ -60,10 +60,10 @@
 |---|---|---|
 | ~~`LICENSE`~~ | 已添加：MIT，Copyright (c) 2026 袁博文（P0 关闭） | [AUDIT HYG-02](AUDIT.md#hyg-02) |
 | ~~`CHANGELOG.md`~~ | 已建立，含 P0 复检记录；每阶段结束续记 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
-| 行为准则、`.editorconfig`、pre-commit、issue / PR 模板、`dependabot.yml` | 社区与质量基础设施 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
+| ~~行为准则、`.editorconfig`、pre-commit、issue / PR 模板、`dependabot.yml`~~ | 已交付（P2 HYG-04）；dependabot 更新 PR 待评审 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
 | 漏洞报告的联系方式 | [SECURITY.md](SECURITY.md) 第 1 节目前是占位 | 待您提供 |
 | 计划书原文 | 体检后丢失的六份文档已按 P0 后代码重建；如果您手头还有原件，请用它替换 [PLAN.md](PLAN.md) 的重建版 | — |
-| 主分支保护 | 私有仓库在 GitHub Free 下不可用；转公开或升级后启用 | [AUDIT HYG-01](AUDIT.md#hyg-01) |
+| 主分支保护 | 仓库已转公开，可在 GitHub 设置中启用分支保护 | [AUDIT HYG-01](AUDIT.md#hyg-01) |
 
 ## 6. 维护规则
 

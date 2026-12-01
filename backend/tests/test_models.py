@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.core.models import (
+from agent_workbench.core.models import (
     AgentEvent,
     EventType,
     Message,

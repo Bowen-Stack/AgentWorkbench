@@ -9,7 +9,11 @@ import json
 import sys
 from pathlib import Path
 
-TARGETS = {"app/core": 95.0, "app/security": 95.0, "app/llm/openai_compat.py": 80.0}
+TARGETS = {
+    "agent_workbench/core": 95.0,
+    "agent_workbench/security": 95.0,
+    "agent_workbench/llm/openai_compat.py": 80.0,
+}
 OVERALL = 85.0
 
 
@@ -19,7 +23,7 @@ def main(path: Path) -> int:
     ok = totals["percent_covered"] >= OVERALL
     print(f"{'ok' if ok else 'FAIL'} overall: {totals['percent_covered']:.2f}% (min {OVERALL}%)")
     files = {
-        n.replace("\\", "/").removeprefix("backend/"): f for n, f in report["files"].items()
+        n.replace("\\", "/").removeprefix("src/"): f for n, f in report["files"].items()
     }
     for prefix, minimum in TARGETS.items():
         matched = [f for n, f in files.items() if n == prefix or n.startswith(prefix + "/")]

@@ -9,8 +9,9 @@ import json
 from pathlib import Path
 
 import pytest
-from app.core.bus import MessageBus
-from app.core.models import AgentEvent, EventType
+
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.models import AgentEvent, EventType
 
 
 async def test_seq_monotonic_and_history(tmp_path: Path) -> None:

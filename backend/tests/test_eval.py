@@ -7,11 +7,12 @@ import time
 from pathlib import Path
 
 import httpx
-from app.core.models import Citation, Result
-from app.eval.fixtures import serve_pages
-from app.eval.golden import GOLDEN_SET, make_script
-from app.eval.judge import OfflineJudge, verify_citations
-from app.eval.runner import cleanup_eval_artifacts, gate, localize_task, run_offline
+
+from agent_workbench.core.models import Citation, Result
+from agent_workbench.eval.fixtures import serve_pages
+from agent_workbench.eval.golden import GOLDEN_SET, make_script
+from agent_workbench.eval.judge import OfflineJudge, verify_citations
+from agent_workbench.eval.runner import cleanup_eval_artifacts, gate, localize_task, run_offline
 
 
 async def test_offline_golden_gate(tmp_path: Path) -> None:

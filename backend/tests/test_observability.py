@@ -5,10 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import httpx
-from app.api.main import create_app
-from app.config import Settings
-from app.observability.tracing import configure_tracing, span
 from opentelemetry import trace
+
+from agent_workbench.api.main import create_app
+from agent_workbench.config import Settings
+from agent_workbench.observability.tracing import configure_tracing, span
 
 
 async def test_metrics_endpoint_and_request_id(tmp_path: Path) -> None:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from app.agents.context import ContextProjector
-from app.core.models import Citation, Plan, Result, SubTask, Task
-from app.core.state import State
+from agent_workbench.agents.context import ContextProjector
+from agent_workbench.core.models import Citation, Plan, Result, SubTask, Task
+from agent_workbench.core.state import State
 
 LONG_CONTENT = "全文细节" * 100
 

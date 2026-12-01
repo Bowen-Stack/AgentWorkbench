@@ -114,7 +114,7 @@ async function expectNoSeriousViolations(page: Page, context: string): Promise<v
 }
 
 test('TaskList (empty) has no serious/critical accessibility violations', async ({ page }) => {
-  await page.route('**/api/v1/tasks', (route) => route.fulfill({ json: [] }))
+  await page.route(/\/api\/v1\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: [] }))
   await page.route('**/api/v1/stats', (route) => route.fulfill({ json: EMPTY_STATS }))
   await page.goto('/')
   await expect(page.getByText('暂无遥测数据')).toBeVisible()
@@ -122,7 +122,7 @@ test('TaskList (empty) has no serious/critical accessibility violations', async 
 })
 
 test('TaskList (populated) has no serious/critical accessibility violations', async ({ page }) => {
-  await page.route('**/api/v1/tasks', (route) => route.fulfill({ json: TASKS }))
+  await page.route(/\/api\/v1\/tasks(?:\?.*)?$/, (route) => route.fulfill({ json: TASKS }))
   await page.route('**/api/v1/stats', (route) => route.fulfill({ json: POPULATED_STATS }))
   await page.goto('/')
   await expect(page.getByText('调研 2026 年 LLM Agent 框架趋势').first()).toBeVisible()

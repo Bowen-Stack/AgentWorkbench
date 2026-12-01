@@ -1,17 +1,17 @@
 """最小冒烟测试：包可导入、版本号存在。
 
-M1 起将逐步替换为 core/llm/tools/security 的单元测试（见 docs/PLAN.md §14）。
+包导入与版本号冒烟；功能回归见各专题测试模块。
 """
 
 from __future__ import annotations
 
-import app
+import agent_workbench
 
 
 def test_package_importable() -> None:
-    assert app is not None
+    assert agent_workbench is not None
 
 
 def test_version_defined() -> None:
-    assert isinstance(app.__version__, str)
-    assert app.__version__ != ""
+    assert isinstance(agent_workbench.__version__, str)
+    assert agent_workbench.__version__ != ""

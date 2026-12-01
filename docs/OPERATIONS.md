@@ -1,11 +1,11 @@
 # 运行与配置
 
-> 逐项对照 `backend/app/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
+> 逐项对照 `src/agent_workbench/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
 > PLAN.md 附录 A 与 `ops/env/local.env.example`。
 
 ## 1. 环境要求
 
-- Python ≥3.12（本机验证 3.14；CI 3.12）；Node ≥22.12（Vite 8 要求；本机验证 24）。
+- Python ≥3.12（本机验证 3.14；CI 矩阵 ubuntu/windows × Python 3.12/3.13）；Node ≥22.22.2（与锁定 jsdom/ESLint 的 engine 要求一致；本机验证 24）。
 - 可选：Docker daemon（禁网沙箱）、Playwright Chromium（`playwright install chromium`，真实浏览器模式）。
 - 缺少可选项时自动降级：无 daemon → docker 用例 skip（CI 有 daemon、预拉镜像且固定 digest）；
   本机无 chromium → 浏览器用例 skip（CI 安装 chromium，安全用例实际执行）。
@@ -13,16 +13,17 @@
 ## 2. 本地跑通
 
 ```bash
-pip install -e ".[dev]"
-playwright install chromium        # 可选
+pip install -e ".[dev]"          # 含 browser/sandbox/otel extras；最小安装见下
+playwright install chromium        # 仅 playwright 模式需要
+# 最小安装：pip install -e . ；按需 pip install -e ".[browser]" / ".[sandbox]" / ".[otel]"
 cp ops/env/local.env.example ops/env/local.env   # 填 key 后走真实模型；不填走 mock
-agent-workbench serve              # 或 python -m uvicorn app.api.main:app
+agent-workbench serve              # 或 python -m uvicorn agent_workbench.api.main:create_app
 cd frontend && npm ci && npm run dev
 agent-workbench research "调研目标"  # thin client，自动探活/拉起 API
 agent-workbench list               # 任务列表（含 interrupted，可 resume）
 agent-workbench cancel <task_id>   # 取消运行中任务
 agent-workbench approve <task_id> [--reject] [--approval-id ID]  # 人工签字（FUNC-13）
-python -m app.eval                 # 离线评测；--nightly 需真实 key
+python -m agent_workbench.eval                 # 离线评测；--nightly 需真实 key
 python docs/audit/probes.py        # 体检探针复跑
 python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 ```
@@ -40,48 +41,66 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 - 真实 key + `AW_SANDBOX_MODE=local` → 启动拒绝，除非 `AW_ALLOW_INSECURE_SANDBOX=true`。
 - CLI `--env-file <path>` 覆盖 env 文件（经 `AW_ENV_FILE` 传递给自动拉起的 uvicorn 子进程）。
 
-## 4. 环境变量全表
+## 4. 环境变量全表（与 `src/agent_workbench/config.py` 的 `Settings` 一一对应）
 
 | 变量 | 默认 | 约束/取值 | 说明 |
 |---|---|---|---|
 | AW_LLM_BASE_URL | None | 配 key 时必填非空 | OpenAI 兼容端点 |
 | AW_LLM_API_KEY | None | SecretStr | 配置后走真实模型 |
 | AW_LLM_MODEL | gpt-4o-mini | | 模型名 |
+| AW_LLM_PROVIDER | openai | openai\|anthropic\|ollama | provider 路由（anthropic 默认官方端点） |
+| AW_LLM_MODE | live | live\|record\|replay | 轨迹录制/离线回放 |
+| AW_LLM_REPLAY_FILE | artifacts/llm_replay.jsonl | 路径 | record/replay 轨迹文件 |
+| AW_LLM_STREAM_USAGE | auto | auto\|on\|off | 流式 usage 请求策略 |
 | AW_TOOL_PROTOCOL | native | native\|json | 工具调用双通道 |
 | AW_MAX_STEPS | 20 | ≥1 | 单 runner 步数上限 |
+| AW_RESEARCH_MAX_STEPS | 40 | ≥1 | 研究模式共享步数上限 |
 | AW_BUDGET_TOKENS | 200000 | >0 | token 预算 |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
-| AW_APPROVAL_TIMEOUT_ACTION | fail | fail\|reject | reject=超时跳过该次调用继续任务（FUNC-10） |
+| AW_APPROVAL_TIMEOUT_ACTION | fail | fail\|reject | reject=超时跳过该次调用继续任务 |
 | AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
-| AW_BROWSER_MAX_CONTENT_CHARS | 20000 | >0 | 抓取正文截断 |
+| AW_TOOL_RESULT_MAX_CHARS | 8000 | >0 | 单条工具结果进入上下文的字符预算 |
 | AW_BROWSER_MODE | fake | fake\|playwright | 浏览器实现 |
 | AW_BROWSER_HEADLESS | true | bool | 无头 |
+| AW_BROWSER_MAX_CONTENT_CHARS | 20000 | >0 | 抓取正文截断 |
 | AW_BROWSER_DOMAIN_ALLOWLIST | "" | 逗号分隔域 | 空=不限；子域后缀匹配 |
 | AW_SANDBOX_MODE | docker | docker\|local | local 无隔离（见 SECURITY） |
+| AW_SANDBOX_IMAGE | python:3.12-slim | | 沙箱镜像；生产建议 @sha256 digest |
 | AW_SANDBOX_MEM_LIMIT | 512m | | docker 内存上限 |
 | AW_SANDBOX_TIMEOUT_S | 120 | ≥1 | 沙箱超时 |
-| AW_SANDBOX_IMAGE | python:3.12-slim | | 沙箱镜像 |
 | AW_ALLOW_INSECURE_SANDBOX | false | bool | 显式豁免真实 key+local 拒绝 |
-| AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根（相对工作目录，REL-10 待修） |
+| AW_MCP_SERVERS | "" | JSON 数组 | MCP server 列表（stdio `command` 或 http `url`） |
+| AW_SKILLS_DIR | "" | 路径 | Skill 目录（空=不加载） |
+| AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根；相对路径相对仓库根解析为绝对路径 |
 | AW_CHECKPOINT_DB | artifacts/checkpoints.db | 路径 | checkpoint 数据库 |
-| AW_STATE_DB | artifacts/workbench.db | 路径 | 任务/事件持久化库（FUNC-04，WAL + schema 版本） |
-| AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY（SEC-09） |
+| AW_STATE_DB | artifacts/workbench.db | 路径 | 任务/事件持久化库（WAL + schema 版本） |
+| AW_HISTORY_LIMIT | 500 | ≥1 | 总线每任务内存历史窗口 |
+| AW_SSE_QUEUE_SIZE | 256 | ≥1 | SSE 订阅队列上限，溢出丢最旧 |
+| AW_RETENTION_DAYS | 30 | ≥1 | 终态任务与产物保留天数（gc 清理） |
+| AW_COST_PER_1K_TOKENS | 0.0 | ≥0 | 成本估算单价（0=不估算） |
+| AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY |
 | AW_API_PORT | 8000 | 1–65535 | |
 | AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填 |
 | AW_LOG_LEVEL | INFO | | 日志级别 |
 | AW_OTEL_ENABLED | false | bool | OTel 追踪开关 |
-| AW_OTEL_ENDPOINT | None | URL | 配置后走 OTLP HTTP 导出，否则控制台（OBS-01） |
+| AW_OTEL_ENDPOINT | None | URL | OTLP HTTP 导出端点 |
 | AW_ENV_FILE | — | 路径（meta） | CLI --env-file 内部使用，非 Settings 字段 |
 
-已删除的死配置：`AW_BROWSER_ALLOW_CLICK`、`AW_LLMFUSE_ENABLED`（P0 FUNC-06；能力本身属 P3 决策）。
+已删除的死配置：`AW_BROWSER_ALLOW_CLICK`、`AW_LLMFUSE_ENABLED`（P0 FUNC-06）；`AW_TRACE_RETENTION_DAYS`（C-H-004：从未接入生产清理，误设会在 extra=forbid 下报错提醒清理）。
 
 ## 5. 部署
 
 - 开发机双进程：uvicorn + vite dev（代理 /api）。
-- 单镜像（HYG-03 已交付）：`docker build -t agent-workbench .` 后一个容器同时提供 API 与看板
-  （FastAPI StaticFiles 托管 frontend/dist）；`docker compose -f ops/docker-compose.yml up app`
-  编排应用与沙箱 docker socket；CI 的 image 工作流构建并冒烟验证。
+- 单镜像（HYG-03）：`docker build -t agent-workbench .`。镜像内 `AW_API_HOST=0.0.0.0`
+  与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY`**（见 C-G-001）；不设置会拒绝启动。
+- Compose（推荐）：`docker compose -f ops/docker-compose.yml up -d`。编排包含
+  `sandbox-daemon`（rootless dind，仅内部 `aw-sandbox` 网络可达，不发布端口），
+  app 保持非 root 且不挂载宿主机 Docker socket；沙箱代码/产物经 put_archive/get_archive
+  传输。`AW_SANDBOX_IMAGE` 同时约束 app 与预热服务；生产建议固定 digest。
+  rootless daemon 不继承宿主机 Docker 的 registry mirror；如部署网络需要镜像站，可在
+  `docker compose up` 时显式设置 Compose 专用 `AW_SANDBOX_REGISTRY_MIRROR=https://…/`。
+  它不是应用 `Settings` 字段，不应写入应用 env 文件；默认不配置任何第三方镜像站。
 - 常用命令收纳于 Makefile（install/dev/test/lint/format/typecheck/coverage/e2e/size/build/image/eval/probes）；
   Node 版本见 `.nvmrc`。
 

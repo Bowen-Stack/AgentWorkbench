@@ -89,8 +89,15 @@ export function TaskList() {
   const [goal, setGoal] = useState('')
   const [mode, setMode] = useState<TaskMode>('research')
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('全部')
+  // L30：分页状态，列表按 limit/offset 拉取，避免一次性加载全量
+  const pageSize = 50
+  const [page, setPage] = useState(0)
 
-  const tasks = useQuery({ queryKey: ['tasks'], queryFn: api.listTasks, refetchInterval: 3000 })
+  const tasks = useQuery({
+    queryKey: ['tasks', pageSize, page],
+    queryFn: () => api.listTasks({ limit: pageSize, offset: page * pageSize }),
+    refetchInterval: 3000,
+  })
   const stats = useQuery({ queryKey: ['stats'], queryFn: api.getStats, refetchInterval: 2000 })
 
   const create = useMutation({
@@ -103,7 +110,8 @@ export function TaskList() {
     },
   })
 
-  const all = tasks.data ?? []
+  // L30：稳定 all 引用，避免每次渲染新建空数组导致下游 useMemo 失效
+  const all = useMemo(() => tasks.data ?? [], [tasks.data])
   const s = stats.data
   const successRate = s && s.tasks > 0 ? (s.completed / s.tasks) * 100 : null
   // 环形图展示「预算健康度」：剩余额度占比，越满越健康。
@@ -125,20 +133,28 @@ export function TaskList() {
   const sparkHeights =
     sparkValues.length >= 2 ? sparkValues.map((v) => 18 + (v / sparkMax) * 82) : []
 
-  const taskItems: GalleryItem[] = all.map((task) => ({
-    id: task.id,
-    title: task.title,
-    sub: `${task.mode} · ${task.status} · ${new Date(task.created_at).toLocaleDateString()}`,
-    cat: task.status === 'completed' ? '报告' : task.mode === 'research' ? '调研' : '代码',
-    color: '#4f46e5',
-    grad: 'linear-gradient(135deg,#e0e7ff,#cffafe)',
-    ink: '#312e81',
-    href: `/task/${task.id}`,
-  }))
+  // L30：taskItems 一并纳入 useMemo，避免每次渲染新建数组导致下游 memo 失效
+  const taskItems: GalleryItem[] = useMemo(
+    () =>
+      all.map((task) => ({
+        id: task.id,
+        title: task.title,
+        sub: `${task.mode} · ${task.status} · ${new Date(task.created_at).toLocaleDateString()}`,
+        cat: task.status === 'completed' ? '报告' : task.mode === 'research' ? '调研' : '代码',
+        color: '#4f46e5',
+        grad: 'linear-gradient(135deg,#e0e7ff,#cffafe)',
+        ink: '#312e81',
+        href: `/task/${task.id}`,
+      })),
+    [all],
+  )
 
   const galleryItems = useMemo(() => {
     return filter === '全部' ? taskItems : taskItems.filter((item) => item.cat === filter)
   }, [taskItems, filter])
+
+  // L30：当前页是否还有更多（等于页大小时可能还有下一页）
+  const hasMore = all.length === pageSize
 
   const terminalLines = useMemo(() => {
     const recent = s?.recent ?? []
@@ -695,6 +711,23 @@ export function TaskList() {
                   )}
                 </tbody>
               </table>
+            </div>
+            <div className="mt-3 flex items-center justify-between">
+              <span className="micro text-muted">
+                第 {page + 1} 页 · 每页 {pageSize} 条
+              </span>
+              <div className="flex gap-2">
+                <button
+                  className="pill"
+                  disabled={page === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                >
+                  ← 上一页
+                </button>
+                <button className="pill" disabled={!hasMore} onClick={() => setPage((p) => p + 1)}>
+                  下一页 →
+                </button>
+              </div>
             </div>
           </HudPanel>
         </Reveal>

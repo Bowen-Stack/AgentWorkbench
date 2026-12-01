@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from app.core.models import AgentPhase
-from app.core.state import IllegalTransitionError, StateMachine
+
+from agent_workbench.core.models import AgentPhase
+from agent_workbench.core.state import IllegalTransitionError, StateMachine
 
 
 def test_happy_path() -> None:

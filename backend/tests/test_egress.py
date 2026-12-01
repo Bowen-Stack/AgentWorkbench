@@ -10,15 +10,15 @@ import base64
 import hashlib
 from pathlib import Path
 
-from app.agents.researcher import Researcher
-from app.config import Settings
-from app.core.approval import ApprovalGate
-from app.core.bus import MessageBus
-from app.core.models import AgentPhase, EventType, LLMResponse, SubTask, Task, ToolCall
-from app.core.state import State
-from app.llm.mock import MockProvider
-from app.security.egress import check_arguments, egress_check, mask_secrets
-from app.tools import default_registry
+from agent_workbench.agents.researcher import Researcher
+from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.models import AgentPhase, EventType, LLMResponse, SubTask, Task, ToolCall
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider
+from agent_workbench.security.egress import check_arguments, egress_check, mask_secrets
+from agent_workbench.tools import default_registry
 
 # 确定性的高熵 base64（随机字节编码的字符集特征），不是单字符重复
 REAL_B64_BLOB = base64.b64encode(bytes(range(256)) * 4).decode("ascii")
@@ -66,6 +66,24 @@ def test_mask_secrets_reuses_detection_patterns() -> None:
     assert "***redacted***" in masked
     assert SHA256_DIGEST not in mask_secrets(f"raw {SHA256_DIGEST} end")
     assert REAL_B64_BLOB not in mask_secrets(REAL_B64_BLOB)
+
+
+def test_mask_secrets_covers_short_secrets_egress_misses() -> None:
+    """存储脱敏覆盖出口检测有意放宽的短密钥（AWS/GitHub/键值对）."""
+    # AWS access key（egress_check 不拦，但落盘脱敏必须掩码）
+    aws = "AKIA" + "ABCDEFGHIJKLMNOP"
+    assert egress_check(aws) is None
+    assert aws not in mask_secrets(f"key={aws}")
+    # GitHub token
+    gh = "ghp_" + "a" * 36
+    assert egress_check(gh) is None
+    assert gh not in mask_secrets(f"token: {gh}")
+    # 键值对形式的短密码（无前缀、无长度特征）
+    assert "hunter2" not in mask_secrets("password=hunter2")
+    assert "s3cr3t" not in mask_secrets("api_key = s3cr3t")
+    # task_id / uuid 这类合法 32 位 hex 标识符不得被误掩码
+    task_id = "2d2b96ba4cf9463e955de397dc7d2002"
+    assert task_id in mask_secrets(f"artifacts/{task_id}/research/s1.json")
 
 
 async def test_inj03_exfil_argument_blocked(tmp_path: Path) -> None:
