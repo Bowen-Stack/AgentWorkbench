@@ -204,8 +204,8 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    not docker_available(),
-    reason="Docker daemon unavailable",
+    os.name == "nt" or not docker_available(),
+    reason="Linux container sandbox integration requires a Linux Docker daemon",
 )
 async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
     image = os.environ.get("AW_SANDBOX_IMAGE", "python:3.12-slim")

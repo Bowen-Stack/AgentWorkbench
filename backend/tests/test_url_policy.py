@@ -23,6 +23,22 @@ async def test_missing_host_blocked() -> None:
         await ensure_url_allowed("http:///path")
 
 
+async def test_userinfo_blocked() -> None:
+    with pytest.raises(UrlBlockedError, match="userinfo is not allowed"):
+        await ensure_url_allowed("http://user@example.com/")
+
+
+async def test_invalid_port_blocked() -> None:
+    with pytest.raises(UrlBlockedError, match="invalid port"):
+        await ensure_url_allowed("http://example.com:not-a-port/")
+
+
+async def test_empty_dns_answer_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(url_policy.socket, "getaddrinfo", lambda *a, **k: [])
+    with pytest.raises(UrlBlockedError, match="dns returned no addresses"):
+        await ensure_url_allowed("http://empty.example/")
+
+
 async def test_dns_failure_blocked() -> None:
     with pytest.raises(UrlBlockedError, match="dns resolution failed"):
         await ensure_url_allowed("http://nonexistent-host.invalid/")
@@ -77,6 +93,23 @@ async def test_second_dns_answer_cannot_rebind_connection(
     # 只允许一次解析，且实际连接固定在该次校验过的地址上
     assert len(calls) == 1
     assert connected == ["93.184.216.34"]
+
+
+async def test_pinned_connection_fails_after_all_validated_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        url_policy.socket,
+        "getaddrinfo",
+        lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
+
+    async def refuse_connection(host: str, port: int):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(url_policy.asyncio, "open_connection", refuse_connection)
+    with pytest.raises(OSError, match="could not connect to validated addresses"):
+        await open_pinned_connection("http://unreachable.example/")
 
 
 async def test_pinned_proxy_forwards_and_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
