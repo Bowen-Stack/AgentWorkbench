@@ -128,7 +128,7 @@ export function TaskDetail() {
             {status}
           </span>
           {status === 'pending' && (
-            <button disabled={start.isPending} onClick={() => start.mutate()} className="btn-hud">
+            <button disabled={start.isPending} onClick={() => start.mutate()} className="btn">
               开始 ▸
             </button>
           )}
@@ -136,18 +136,18 @@ export function TaskDetail() {
             <button
               disabled={cancel.isPending}
               onClick={() => cancel.mutate()}
-              className="btn-ghost"
+              className="btn ghost"
             >
               中止
             </button>
           )}
           {status === 'interrupted' && (
-            <button disabled={resume.isPending} onClick={() => resume.mutate()} className="btn-hud">
+            <button disabled={resume.isPending} onClick={() => resume.mutate()} className="btn">
               续跑 ▸
             </button>
           )}
           {status === 'completed' && (
-            <Link to={`/task/${id}/report`} className="btn-hud">
+            <Link to={`/task/${id}/report`} className="btn">
               查看报告 ▸
             </Link>
           )}
