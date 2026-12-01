@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-from agent_workbench.core.models import LLMResponse, Message, ToolCall
+from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
 class LLMUnavailableError(Exception):
@@ -16,7 +19,11 @@ class LLMUnavailableError(Exception):
 
 
 def extract_json_object(text: str) -> str:
-    """剥代码围栏并截取首个平衡的 { … }（FUNC-07：模型常见围栏输出）."""
+    """剥代码围栏并截取首个平衡的 { … }（FUNC-07：模型常见围栏输出）.
+
+    L5：括号扫描感知字符串字面量与转义，JSON 字符串值里的 ``{``/``}`` 不会
+    误判为结构括号；支持双引号字符串内的 ``\\"`` 转义。
+    """
     stripped = text.strip()
     if stripped.startswith("```"):
         stripped = stripped.strip("`")
@@ -30,10 +37,23 @@ def extract_json_object(text: str) -> str:
     if start == -1:
         return stripped
     depth = 0
+    in_string = False
+    escaped = False
     for index in range(start, len(stripped)):
-        if stripped[index] == "{":
+        char = stripped[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
             depth += 1
-        elif stripped[index] == "}":
+        elif char == "}":
             depth -= 1
             if depth == 0:
                 return stripped[start : index + 1]
@@ -47,14 +67,31 @@ class LLMProvider(ABC):
     ) -> LLMResponse:
         """单轮生成；tools 为 OpenAI function-calling JSON Schema 列表."""
 
+    async def generate_stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        on_chunk: Callable[[StreamChunk], Awaitable[None]] | None = None,
+    ) -> LLMResponse:
+        """token 级流式生成（P3 §4），默认回退到一次性 generate.
+
+        默认实现把 `generate` 的结果拆成一个内容 chunk + 一个 done chunk，
+        保证任何未实现真流式的 provider 也能被编排层统一按流式路径驱动
+        （非流式回退不破坏既有调用方）。
+        """
+        response = await self.generate(messages, tools)
+        if on_chunk is not None:
+            await on_chunk(StreamChunk(delta=response.content or "", tokens=response.tokens))
+            await on_chunk(StreamChunk(done=True, tokens=response.tokens))
+        return response
+
     async def aclose(self) -> None:  # noqa: B027 -- 可选生命周期钩子，默认 no-op
         """释放客户端资源（ARCH-08）；lifespan 关闭时调用."""
 
-    async def generate_structured(
-        self, messages: list[Message], schema: type[BaseModel]
-    ) -> BaseModel:
+    async def generate_structured(self, messages: list[Message], schema: type[_ModelT]) -> _ModelT:
         response = await self.generate(messages)
-        return schema.model_validate_json(response.content or "")
+        # M12：剥代码围栏后再解析，模型带 ```json 输出时不崩溃
+        return schema.model_validate_json(extract_json_object(response.content or ""))
 
 
 def parse_json_tool_calls(

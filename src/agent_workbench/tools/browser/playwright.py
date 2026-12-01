@@ -14,15 +14,17 @@ import re
 from urllib.parse import quote, unquote, urlparse
 
 import structlog
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Browser, Page, Playwright, async_playwright
 from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
 from agent_workbench.security.sanitize import frame_untrusted, sanitize_html
-from agent_workbench.security.url_policy import UrlBlockedError, ensure_url_allowed
+from agent_workbench.security.url_policy import ensure_url_allowed
+from agent_workbench.tools.browser.proxy import PinnedEgressProxy
 
 logger = structlog.get_logger()
+
+_HTTP_ERROR_MIN = 400
 
 
 class PlaywrightBrowser:
@@ -35,15 +37,23 @@ class PlaywrightBrowser:
         self, headless: bool = True, allowlist: str = "", allow_loopback: bool = False
     ) -> None:
         self._headless = headless
-        self._playwright = None
-        self._browser = None
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
+        self._ensure_lock = asyncio.Lock()
         self.allowlist = _parse_allowlist(allowlist)
         self.allow_loopback = allow_loopback
+        self._egress_proxy = PinnedEgressProxy(self.allowlist, self.allow_loopback)
 
-    async def _ensure(self):
+    async def _ensure(self) -> Browser:
         if self._browser is None:
-            self._playwright = await async_playwright().start()
-            self._browser = await self._playwright.chromium.launch(headless=self._headless)
+            async with self._ensure_lock:
+                # 锁内双检：可能在等待锁期间已被另一协程初始化
+                if self._browser is None:
+                    self._playwright = await async_playwright().start()
+                    proxy_url = await self._egress_proxy.start()
+                    self._browser = await self._playwright.chromium.launch(
+                        headless=self._headless, proxy={"server": proxy_url}
+                    )
         return self._browser
 
     async def close(self) -> None:
@@ -53,42 +63,27 @@ class PlaywrightBrowser:
         if self._playwright is not None:
             await self._playwright.stop()
             self._playwright = None
+        await self._egress_proxy.close()
 
-    async def _resolve_paused(self, client, params: dict) -> None:
-        request_id = params["requestId"]
-        try:
-            await ensure_url_allowed(
-                params["request"]["url"], self.allowlist, allow_loopback=self.allow_loopback
-            )
-        except UrlBlockedError:
-            action = {"errorReason": "BlockedByClient"}
-            method = "Fetch.failRequest"
-        else:
-            action = {}
-            method = "Fetch.continueRequest"
-        try:
-            await client.send(method, {"requestId": request_id, **action})
-        except PlaywrightError:
-            logger.debug("cdp request resolution dropped (page closed)", request_id=request_id)
-
-    async def _new_page(self, url: str):
+    async def _new_page(self, url: str) -> Page:
         await ensure_url_allowed(url, self.allowlist, allow_loopback=self.allow_loopback)
         browser = await self._ensure()
-        page = await browser.new_page()
-        # page.route 不拦截服务端重定向链；CDP Fetch 对每个请求（含 302 目标）都暂停校验
-        client = await page.context.new_cdp_session(page)
-        await client.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
-        client.on(
-            "Fetch.requestPaused",
-            lambda params: asyncio.create_task(self._resolve_paused(client, params)),
-        )
-        return page
+        # The proxy, not Chromium DNS, owns resolution for every request and redirect.
+        return await browser.new_page()
+
+    @staticmethod
+    async def _goto(page: Page, url: str, timeout_ms: int) -> None:
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        # 404/5xx 错误页不是来源：当作工具错误，避免错误页正文被当作证据引用
+        if response is None or response.status >= _HTTP_ERROR_MIN:
+            status = response.status if response is not None else "no response"
+            raise ValueError(f"HTTP {status} for {url}")
 
     async def fetch_html(self, url: str, timeout_ms: int = 20_000) -> str:
         page = await self._new_page(url)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-            return await page.content()
+            await self._goto(page, url, timeout_ms)
+            return str(await page.content())
         finally:
             await page.close()
 
@@ -99,15 +94,15 @@ class PlaywrightBrowser:
         """
         page = await self._new_page(url)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-            return await page.inner_text("body")
+            await self._goto(page, url, timeout_ms)
+            return str(await page.inner_text("body"))
         finally:
             await page.close()
 
     async def extract_texts(self, url: str, selector: str, timeout_ms: int = 20_000) -> list[str]:
         page = await self._new_page(url)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            await self._goto(page, url, timeout_ms)
             elements = await page.query_selector_all(selector)
             texts = [(await el.text_content()) or "" for el in elements]
             return [t.strip() for t in texts if t.strip()]
@@ -117,6 +112,17 @@ class PlaywrightBrowser:
 
 def _parse_allowlist(raw: str) -> frozenset[str]:
     return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _host_allowed(hostname: str | None, allowlist: frozenset[str]) -> bool:
+    """L13：与 url_policy.ensure_url_allowed 一致的后缀匹配，支持子域.
+
+    host 精确等于域名，或为该域名的子域（`sub.example.com` 命中 `example.com`）。
+    """
+    if not hostname:
+        return False
+    host = hostname.lower()
+    return any(host == d or host.endswith("." + d) for d in allowlist)
 
 
 class FetchPageArgs(BaseModel):
@@ -145,7 +151,8 @@ class PlaywrightFetchPageTool(Tool):
         self._max_chars = max_chars
         self._allowlist = _parse_allowlist(allowlist)
 
-    async def run(self, url: str) -> str:
+    # args_model 驱动参数（url），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
+    async def run(self, url: str) -> str:  # type: ignore[override]
         await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
         text = await self._browser.fetch_text(url)
         return frame_untrusted(url, sanitize_html(text, self._max_chars))
@@ -163,12 +170,13 @@ class PlaywrightSearchTool(Tool):
         self._browser = browser
         self._allowlist = _parse_allowlist(allowlist)
 
-    async def run(self, query: str) -> str:
+    # args_model 驱动参数（query），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
+    async def run(self, query: str) -> str:  # type: ignore[override]
         url = f"https://html.duckduckgo.com/html/?q={quote(query)}"
         html = await self._browser.fetch_html(url)
         links = [unquote(m) for m in re.findall(r"uddg=([^&\"]+)", html)]
         if self._allowlist:
-            links = [u for u in links if (urlparse(u).hostname or "") in self._allowlist]
+            links = [u for u in links if _host_allowed(urlparse(u).hostname, self._allowlist)]
         deduped = list(dict.fromkeys(links))[:8]
         return "\n".join(deduped) if deduped else "(no results)"
 
@@ -186,7 +194,8 @@ class PlaywrightExtractTool(Tool):
         self._max_chars = max_chars
         self._allowlist = _parse_allowlist(allowlist)
 
-    async def run(self, url: str, selector: str) -> str:
+    # args_model 驱动参数（url/selector），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
+    async def run(self, url: str, selector: str) -> str:  # type: ignore[override]
         await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
         texts = await self._browser.extract_texts(url, selector)
         joined = "\n".join(texts)[: self._max_chars]

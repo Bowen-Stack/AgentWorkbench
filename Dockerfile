@@ -1,16 +1,39 @@
+# syntax=docker/dockerfile:1
 # 单镜像交付（HYG-03）：构建前端 → FastAPI StaticFiles 托管 → 一个容器提供 API + 看板
-FROM node:22-alpine AS frontend
+# 基础镜像按 digest 固定，杜绝 tag 漂移；升级时用 docker buildx imagetools inspect 解析最新值。
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS frontend
 WORKDIR /fe
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir uv \n    && uv export --frozen --no-hashes --all-extras -o requirements.lock \n    && pip install --no-cache-dir -r requirements.lock \n    && pip install --no-cache-dir . --no-deps
+# uv 版本固定（C-E-008）：--frozen 只锁解析输入，不锁导出工具本身；升级时与
+# uv.lock 重导出、镜像构建一起验证。
+RUN pip install --no-cache-dir uv==0.8.11 && uv export --frozen --no-hashes --all-extras -o requirements.lock && pip install --no-cache-dir -r requirements.lock && pip install --no-cache-dir . --no-deps
 COPY --from=frontend /fe/dist ./frontend/dist
+# L22：以非 root 用户运行（容器内建用户 + 数据目录写入权限）。
+# 必须显式创建 /app/artifacts 并 chown：docker-compose 把命名卷挂到该路径，
+# 若镜像里目录不存在，Docker 会以 root 创建挂载点，导致 awb 用户无法在其中
+# 建 SQLite（unable to open database file）。镜像里有该目录且属主正确时，
+# 命名卷首次挂载会继承 awb:awb，非 root 进程才能写入。
+RUN useradd --create-home --uid 10001 awb \
+    && mkdir -p /app/artifacts \
+    && chown -R awb:awb /app
+USER awb
 EXPOSE 8000
+# 容器内默认数据目录：与 WORKDIR 和命名卷挂载点保持一致，避免 wheel 安装后
+# 相对路径被解析到 Python 安装目录。
+ENV AW_ARTIFACTS_DIR=/app/artifacts \
+    AW_CHECKPOINT_DB=/app/artifacts/checkpoints.db \
+    AW_STATE_DB=/app/artifacts/workbench.db
+# C-G-001：镜像内与 CMD 保持同一绑定地址，Settings 校验据此强制 AW_API_KEY。
+ENV AW_API_HOST=0.0.0.0
+# 存活探针：/healthz 能响应即存活；不就绪探针由编排层另行配置 /readyz。
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)" || exit 1
 CMD ["python", "-m", "uvicorn", "--factory", "agent_workbench.api.main:create_app", "--host", "0.0.0.0", "--port", "8000"]

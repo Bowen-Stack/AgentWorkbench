@@ -7,6 +7,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
+from agent_workbench.security.egress import mask_secrets
 from agent_workbench.tools.builtin.artifacts import resolve_safe
 
 
@@ -29,7 +30,10 @@ class WriteReportTool(Tool):
     def __init__(self, artifacts_dir: Path) -> None:
         self._root = Path(artifacts_dir)
 
-    async def run(self, content: str, task_id: str, filename: str = "report.md") -> str:
+    # args_model 驱动参数（content/filename），task_id 来自 context_fields；见 core/tool.py 说明
+    async def run(  # type: ignore[override]
+        self, content: str, task_id: str, filename: str = "report.md"
+    ) -> str:
         report_dir = resolve_safe(self._root / task_id, "report")
         report_dir.mkdir(parents=True, exist_ok=True)
         name = Path(filename).name
@@ -38,5 +42,6 @@ class WriteReportTool(Tool):
         while (report_dir / f"{stem}-v{version:03d}{suffix}").exists():
             version += 1
         target = report_dir / f"{stem}-v{version:03d}{suffix}"
-        target.write_text(content, encoding="utf-8")
+        # SEC-13：落盘前掩码秘密材料，避免模型复述的密钥明文写入产物
+        target.write_text(mask_secrets(content), encoding="utf-8")
         return f"written: {task_id}/report/{target.name}"

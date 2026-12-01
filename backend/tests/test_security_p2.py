@@ -17,7 +17,7 @@ from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
 from agent_workbench.core import approval
 from agent_workbench.core.models import EventType
-from agent_workbench.security.http import REPORT_CSP, ReportCSPMiddleware
+from agent_workbench.security.http import APP_CSP, REPORT_CSP, SecurityHeadersMiddleware
 from agent_workbench.security.redact import redact_event_payload, redact_payload
 from agent_workbench.security.retention import (
     DEFAULT_RETENTION_DAYS,
@@ -48,6 +48,30 @@ def test_redact_payload_masks_secret_keys_and_truncates() -> None:
     assert out["count"] == 3
 
 
+def test_redact_payload_key_match_is_word_boundary_based() -> None:
+    """键名匹配用词边界：不误伤 tokenizer/monkey/keyboard/tokens_used，且覆盖缩写形式."""
+    out = redact_payload(
+        {
+            "apikey": "x",  # 无分隔符也命中
+            "passwd": "x",  # 缩写命中
+            "accessKey": "x",  # 驼峰命中
+            "tokenizer": "keep",
+            "monkey": "keep",
+            "keyboard": "keep",
+            "tokens_used": 42,  # 计数值不掩码
+            "tool_call_id": "keep",
+        }
+    )
+    assert out["apikey"] == "***redacted***"
+    assert out["passwd"] == "***redacted***"
+    assert out["accessKey"] == "***redacted***"
+    assert out["tokenizer"] == "keep"
+    assert out["monkey"] == "keep"
+    assert out["keyboard"] == "keep"
+    assert out["tokens_used"] == 42
+    assert out["tool_call_id"] == "keep"
+
+
 def test_redact_event_payload_masks_secret_values() -> None:
     blob = base64.b64encode(bytes(range(256)) * 4).decode("ascii")
     payload = {
@@ -71,45 +95,42 @@ def test_approval_uses_security_redact() -> None:
 
 
 def test_retention_days_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AW_TRACE_RETENTION_DAYS", raising=False)
-    assert retention_days() == DEFAULT_RETENTION_DAYS
+    # C-H-004：AW_TRACE_RETENTION_DAYS 从未接入生产，已移除；保留期与 Settings.retention_days 同源
     monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "7")
-    assert retention_days() == 7
-    assert retention_days(Settings(artifacts_dir=Path("."))) == 7
-
-    class WithField:
-        trace_retention_days = 3
-
-    assert retention_days(WithField()) == 3
+    assert retention_days() == DEFAULT_RETENTION_DAYS
+    assert retention_days(Settings(artifacts_dir=Path("."))) == DEFAULT_RETENTION_DAYS
+    settings = Settings(artifacts_dir=Path("."), retention_days=5)
+    assert retention_days(settings) == 5
 
     class GeneralRetention:
         retention_days = 9
 
-    monkeypatch.delenv("AW_TRACE_RETENTION_DAYS", raising=False)
     assert retention_days(GeneralRetention()) == 9
-    monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "not-a-number")
-    assert retention_days() == DEFAULT_RETENTION_DAYS
-    monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "0")
-    assert retention_days() == DEFAULT_RETENTION_DAYS
 
 
 def test_purge_expired_traces(tmp_path: Path) -> None:
     now = time.time()
-    old = tmp_path / "old-task"
+    old = tmp_path / ("a" * 32)
     old.mkdir()
     (old / "trace.jsonl").write_text("{}\n", encoding="utf-8")
     os.utime(old / "trace.jsonl", (now - 40 * 86_400, now - 40 * 86_400))
-    fresh = tmp_path / "fresh-task"
+    fresh = tmp_path / ("b" * 32)
     fresh.mkdir()
     (fresh / "trace.jsonl").write_text("{}\n", encoding="utf-8")
-    no_trace = tmp_path / "no-trace"
+    no_trace = tmp_path / ("c" * 32)
     no_trace.mkdir()
+    # 非任务目录（非 32 位 hex 命名）即使含 trace.jsonl 也不得被清理
+    foreign = tmp_path / "not-a-task-id"
+    foreign.mkdir()
+    (foreign / "trace.jsonl").write_text("{}\n", encoding="utf-8")
+    os.utime(foreign / "trace.jsonl", (now - 40 * 86_400, now - 40 * 86_400))
 
     removed = purge_expired_traces(tmp_path, days=30, now=now)
     assert removed == [old]
     assert not old.exists()
     assert fresh.exists()
     assert no_trace.exists()
+    assert foreign.exists()
     assert purge_expired_traces(tmp_path, days=0, now=now) == []
     assert purge_expired_traces(tmp_path / "missing", days=30, now=now) == []
 
@@ -119,7 +140,7 @@ def test_purge_expired_traces(tmp_path: Path) -> None:
 
 def test_report_csp_middleware_paths() -> None:
     app = FastAPI()
-    app.add_middleware(ReportCSPMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
 
     @app.get("/api/v1/tasks/{task_id}/report")
     async def report(task_id: str) -> dict[str, str]:
@@ -133,8 +154,15 @@ def test_report_csp_middleware_paths() -> None:
     resp = client.get("/api/v1/tasks/abc123/report")
     assert resp.headers["content-security-policy"] == REPORT_CSP
     assert "img-src 'self' data:" in resp.headers["content-security-policy"]
-    assert "content-security-policy" not in client.get("/healthz").headers
-    assert "content-security-policy" not in client.get("/api/v1/tasks/abc123/report/extra").headers
+    assert resp.headers["x-frame-options"] == "DENY"
+    # C-G-003：所有浏览器可达路径都必须有反点击劫持头
+    health = client.get("/healthz")
+    assert health.headers["content-security-policy"] == APP_CSP
+    assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
+    assert health.headers["x-frame-options"] == "DENY"
+    extra = client.get("/api/v1/tasks/abc123/report/extra")
+    assert extra.headers["content-security-policy"] == APP_CSP
+    assert extra.headers["x-frame-options"] == "DENY"
 
 
 async def test_report_response_carries_csp(tmp_path: Path) -> None:
@@ -148,7 +176,9 @@ async def test_report_response_carries_csp(tmp_path: Path) -> None:
             task_id = created.json()["id"]
             resp = await client.get(f"/api/v1/tasks/{task_id}/report")
             assert resp.headers["content-security-policy"] == REPORT_CSP
-            assert "content-security-policy" not in (await client.get("/healthz")).headers
+            health = await client.get("/healthz")
+            assert health.headers["content-security-policy"] == APP_CSP
+            assert health.headers["x-frame-options"] == "DENY"
 
 
 # ---- SEC-11：统计拆分 ----

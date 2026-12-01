@@ -12,11 +12,17 @@ from typing import Any
 
 from agent_workbench.security.egress import mask_secrets
 
-_SECRET_KEY_RE = re.compile(r"key|token|secret|password|credential", re.IGNORECASE)
-# 落盘口径用词边界匹配，避免误掩 tokens_used / tool_call_id 等非秘密键
-_STORAGE_SECRET_KEY_RE = re.compile(
-    r"(?:^|_)(?:api_key|key|token|secret|password|credential)(?:$|_)", re.IGNORECASE
+# 审批/展示口径的密钥键匹配：用词边界避免误掩 keyboard/monkey/tokenizer 等正常词，
+# 同时覆盖 apikey/accessKey/passwd/pwd 等真实密钥键的缩写与驼峰形式。
+# 注意 token 是高频歧义词（token 计数、token 化），仅当其作为独立键时才视为秘密；
+# 复数 tokens 是「用量计数」的典型键，不得掩码；credential(s) 始终是秘密。
+# L9：审批口径与落盘口径共用同一正则，消除逐字重复、保证口径一致。
+_SECRET_KEY_RE = re.compile(
+    r"(?:^|_)(?:api_?key|access_?key|private_?key|secret_?key|key|token|secret|"
+    r"password|passwd|pwd|credentials?)(?:$|_)",
+    re.IGNORECASE,
 )
+_STORAGE_SECRET_KEY_RE = _SECRET_KEY_RE
 _MAX_ARG_CHARS = 4000
 _REDACTED = "***redacted***"
 

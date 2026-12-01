@@ -19,6 +19,12 @@
     - P8 读取的"机密文件"是脚本自己生成的一段标记文本。
 
 编号沿用编写探针时的原始标签，因此不连续（没有 P12 / P14 / P15 / P18）。
+
+兼容性说明
+    本脚本基于 2026-11-26 的代码结构编写。ARCH-02 / FUNC-04 之后，内部结构已演进
+    （如 AppContainer、TaskService、TaskRepository）。直接复跑前请确认与当前
+    `api/main.py` / `AppContainer` 的兼容性；已修复的问题建议优先在 backend/tests/
+    中维护正式回归用例。
 """
 
 from __future__ import annotations

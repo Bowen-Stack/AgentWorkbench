@@ -36,7 +36,8 @@ class FakeFetchPageTool(Tool):
         self._max_chars = max_chars
         self._pages = dict(DEFAULT_PAGES if pages is None else pages)
 
-    async def run(self, url: str) -> str:
+    # args_model 驱动参数（url），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
+    async def run(self, url: str) -> str:  # type: ignore[override]
         html = self._pages.get(url)
         if html is None:
             raise ValueError(f"page not in fake browser fixtures: {url}")

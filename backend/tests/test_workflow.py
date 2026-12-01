@@ -28,10 +28,12 @@ from agent_workbench.core.scheduler import Scheduler
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider, research_script
 from agent_workbench.memory.checkpoint import CheckpointStore
+from agent_workbench.memory.longterm import LongTermMemory, MemoryItem
 from agent_workbench.tools import default_registry
 
 
 async def _stack(tmp_path: Path, provider: MockProvider, **overrides):
+    longterm_memory = overrides.pop("longterm_memory", None)
     settings = Settings(
         artifacts_dir=tmp_path,
         checkpoint_db=tmp_path / "ck.db",
@@ -56,6 +58,7 @@ async def _stack(tmp_path: Path, provider: MockProvider, **overrides):
         Scheduler(workers, settings.concurrency),
         Reviewer(provider, registry, bus, settings, gate),
         checkpoint,
+        longterm_memory,
     )
     return supervisor, bus, checkpoint
 
@@ -136,7 +139,7 @@ async def test_checkpoint_resume_skips_done_subtasks(tmp_path: Path) -> None:
 
     restored = await checkpoint.latest(state.task.id)
     try:
-        await supervisor.run(restored, resume=True)
+        await supervisor.run(restored)
     finally:
         await bus.stop()
 
@@ -430,3 +433,46 @@ async def test_scheduler_accepts_dependency_completed_in_prior_run(tmp_path: Pat
     results = await scheduler.execute(state, subtasks)
     assert [r.subtask_id for r in results] == ["s2"]
     assert [r.subtask_id for r in state.results] == ["s1", "s2"]
+
+
+async def test_longterm_memory_injected_into_planning_view(tmp_path: Path) -> None:
+    """P3 §6：相关历史记忆在规划前注入 supervisor 视图（且不干扰 role 路由）."""
+    memory = LongTermMemory(tmp_path / "mem.db")
+    await memory.add(
+        MemoryItem(content="历史经验：多 Agent 框架选型应优先验证工具治理", agent="supervisor")
+    )
+    provider = MockProvider(by_role=research_script())
+    supervisor, bus, _ = await _stack(tmp_path, provider, longterm_memory=memory)
+    state = State(task=Task(title="t", goal="多 Agent 框架选型调研", mode="research"))
+    try:
+        await supervisor.run(state)
+    finally:
+        await bus.stop()
+
+    assert state.task.status is TaskStatus.COMPLETED
+    # 规划视图应包含注入的历史记忆
+    plan_calls = [
+        req for req in provider.requests if "任务拆解计划" in (req[0][-1].content if req[0] else "")
+    ]
+    assert plan_calls, "规划请求未被捕获"
+    joined = "\n".join(m.content for m in plan_calls[0][0])
+    assert "历史相关经验" in joined
+    assert "多 Agent 框架选型应优先验证工具治理" in joined
+
+
+async def test_longterm_memory_persisted_on_completion(tmp_path: Path) -> None:
+    """P3 §6：任务定稿后，结论摘要沉淀为长期记忆."""
+    memory = LongTermMemory(tmp_path / "mem.db")
+    provider = MockProvider(by_role=research_script())
+    supervisor, bus, _ = await _stack(tmp_path, provider, longterm_memory=memory)
+    state = State(task=Task(title="框架趋势", goal="调研 2026 LLM Agent 框架趋势", mode="research"))
+    try:
+        await supervisor.run(state)
+    finally:
+        await bus.stop()
+
+    assert state.task.status is TaskStatus.COMPLETED
+    items = await memory.all()
+    assert len(items) == 1
+    assert "框架趋势" in items[0].content
+    assert items[0].task_id == state.task.id

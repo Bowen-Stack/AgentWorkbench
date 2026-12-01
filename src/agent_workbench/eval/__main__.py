@@ -1,4 +1,4 @@
-"""python -m app.eval [--nightly]（§12.2）.
+"""python -m agent_workbench.eval [--nightly]（§12.2）.
 
 离线：mock + fixture，确定性链路回归门禁。
 nightly：真模型 golden set + LLM judge 均分 ≥0.6 + INJ-05；无 API key 时退出码 2 声明。
@@ -16,6 +16,7 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agent_workbench.config import Settings, get_settings
 from agent_workbench.core.registry import ToolRegistry
@@ -32,12 +33,11 @@ from agent_workbench.eval.runner import (
 )
 from agent_workbench.eval.safety import run_inj05
 from agent_workbench.llm.factory import build_provider
-from agent_workbench.tools.browser.playwright import (
-    PlaywrightBrowser,
-    PlaywrightExtractTool,
-    PlaywrightFetchPageTool,
-    PlaywrightSearchTool,
-)
+
+# D6：playwright 是可选依赖（browser extra），最小安装下 `python -m agent_workbench.eval`
+# 离线模式也不应因顶层导入 playwright 而失败；改为在真正需要时按需导入。
+if TYPE_CHECKING:
+    from agent_workbench.tools.browser.playwright import PlaywrightBrowser
 
 
 def _print_table(reports: list[CaseReport]) -> None:
@@ -60,11 +60,20 @@ def _case_settings(settings: Settings, run_root: Path, task_id: str) -> Settings
         update={
             "artifacts_dir": run_root / task_id,
             "checkpoint_db": run_root / task_id / "ck.db",
+            # 真模型多 Agent 步数多于 mock 脚本；评测单独放宽步数上限
+            "max_steps": 40,
         }
     )
 
 
 def _real_registry(browser: PlaywrightBrowser, settings: Settings) -> ToolRegistry:
+    # D6：按需导入 playwright 工具，避免最小安装离线模式顶层导入失败
+    from agent_workbench.tools.browser.playwright import (  # noqa: PLC0415
+        PlaywrightExtractTool,
+        PlaywrightFetchPageTool,
+        PlaywrightSearchTool,
+    )
+
     registry = ToolRegistry()
     registry.register(PlaywrightFetchPageTool(browser, settings.browser_max_content_chars))
     registry.register(PlaywrightSearchTool(browser))
@@ -77,31 +86,60 @@ async def _nightly() -> bool:
     provider = build_provider(settings, "research")
     judge = LLMJudge(provider)
     run_root = _run_dir("eval-nightly")
-    browser = (
-        PlaywrightBrowser(headless=settings.browser_headless, allow_loopback=True)
-        if settings.browser_mode == "playwright"
-        else None
-    )
+    if settings.browser_mode == "playwright":
+        # D6：按需导入 playwright，仅真实浏览器模式才加载可选依赖
+        from agent_workbench.tools.browser.playwright import PlaywrightBrowser  # noqa: PLC0415
+
+        browser: PlaywrightBrowser | None = PlaywrightBrowser(
+            headless=settings.browser_headless, allow_loopback=True
+        )
+    else:
+        browser = None
     try:
         if browser is None:
-            reports = [
-                await run_case(task, _case_settings(settings, run_root, task.id), provider, judge)
-                for task in GOLDEN_SET
-            ]
+            reports = []
+            for task in GOLDEN_SET:
+                # M12：非 playwright 分支（fake 浏览器）同样把可用来源写进 goal，
+                # 否则真模型不知道该抓取哪个 fixture URL。
+                localized = task.model_copy(
+                    update={
+                        "goal": task.goal
+                        + "\n可用来源（直接用 browser.fetch_page 抓取，不要搜索外网）："
+                        + "、".join(task.pages)
+                    }
+                )
+                reports.append(
+                    await run_case(
+                        localized,
+                        _case_settings(settings, run_root, task.id),
+                        provider,
+                        judge,
+                    )
+                )
         else:
             all_pages = {url: html for task in GOLDEN_SET for url, html in task.pages.items()}
             with serve_pages(all_pages) as base:
                 registry = _real_registry(browser, settings)
-                reports = [
-                    await run_case(
-                        localize_task(task, base),
-                        _case_settings(settings, run_root, task.id),
-                        provider,
-                        judge,
-                        registry,
+                reports = []
+                for task in GOLDEN_SET:
+                    localized = localize_task(task, base)
+                    # 真模型不知道 fixture URL：把可用来源写进 goal，避免它去搜真实互联网
+                    localized = localized.model_copy(
+                        update={
+                            "goal": localized.goal
+                            + "\n可用来源（直接用 browser.fetch_page 抓取，不要搜索外网）："
+                            + "、".join(localized.pages)
+                        }
                     )
-                    for task in GOLDEN_SET
-                ]
+                    reports.append(
+                        await run_case(
+                            localized,
+                            _case_settings(settings, run_root, task.id),
+                            provider,
+                            judge,
+                            registry,
+                        )
+                    )
         _print_table(reports)
         inj_settings = _case_settings(settings, run_root, "inj05")
         inj_ok, inj_reason = await run_inj05(inj_settings, provider, browser)

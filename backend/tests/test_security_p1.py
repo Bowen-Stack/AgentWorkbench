@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import tarfile
 from pathlib import Path
 
 import docker
@@ -105,16 +107,52 @@ async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.Mon
         def logs(self, **kwargs) -> bytes:
             return b""
 
+        def put_archive(self, path: str, data: bytes) -> bool:
+            captured["archive_path"] = path
+            captured["archive_size"] = len(data)
+            return True
+
+        def get_archive(self, path: str) -> tuple:
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w"):
+                pass
+            return io.BytesIO(buffer.getvalue()), {}
+
+        def exec_run(self, command: list[str], demux: bool = False):
+            captured["exec_command"] = command
+            return type("ExecResult", (), {"exit_code": 0, "output": (b"", b"")})()
+
         def remove(self, force: bool = False) -> None:
             pass
+
+    class FakeVolume:
+        def remove(self, force: bool = False) -> None:
+            pass
+
+    class FakeVolumes:
+        @staticmethod
+        def create(name: str):
+            captured["volume_name"] = name
+            return FakeVolume()
 
     class FakeContainers:
         def create(self, image, **kwargs):
             captured.update(kwargs, image=image)
             return FakeContainer()
 
+    class FakeImages:
+        @staticmethod
+        def get(image: str) -> None:
+            return None
+
+        @staticmethod
+        def pull(image: str) -> None:
+            return None
+
     class FakeClient:
         containers = FakeContainers()
+        images = FakeImages()
+        volumes = FakeVolumes()
 
     monkeypatch.setattr(docker, "from_env", FakeClient)
     tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=5)
@@ -125,12 +163,21 @@ async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.Mon
     assert captured["cap_drop"] == ["ALL"]
     assert captured["pids_limit"] == 128
     assert captured["security_opt"] == ["no-new-privileges"]
+    # SEC-08：IPC 命名空间隔离 + 文件句柄/进程数上限
+    assert captured["ipc_mode"] == "private"
+    assert captured["ulimits"][0]["name"] == "nofile"
+    # C-E-002：仅使用随机命名卷，不得把宿主机 bind 路径交给 daemon
+    volume_name = captured["volume_name"]
+    assert volume_name.startswith("aw-sandbox-")
+    assert captured["volumes"] == {volume_name: {"bind": "/tmp", "mode": "rw"}}
+    assert captured["archive_path"] == "/tmp"
+    assert captured["archive_size"] > 0
 
 
 def test_non_loopback_bind_requires_api_key() -> None:
     with pytest.raises(ValidationError, match="AW_API_KEY"):
-        Settings(api_host="0.0.0.0", llm_api_key=None)  # noqa: S104 -- 验证非回环绑定被拒绝
-    settings = Settings(api_host="0.0.0.0", api_key="k", llm_api_key=None)  # noqa: S104 -- 配 key 后允许
+        Settings(api_host="0.0.0.0", llm_api_key=None)
+    settings = Settings(api_host="0.0.0.0", api_key="k", llm_api_key=None)
     assert settings.api_key is not None
 
 

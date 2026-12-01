@@ -15,7 +15,7 @@ import shutil
 import time
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import structlog
 from pydantic import BaseModel
@@ -48,6 +48,8 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
 _TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
 
 
@@ -73,9 +75,7 @@ class TimedProvider(LLMProvider):
         )
         return response
 
-    async def generate_structured(
-        self, messages: list[Message], schema: type[BaseModel]
-    ) -> BaseModel:
+    async def generate_structured(self, messages: list[Message], schema: type[_ModelT]) -> _ModelT:
         started = time.perf_counter()
         result = await self._inner.generate_structured(messages, schema)
         self._metrics.record(self._task_id, int((time.perf_counter() - started) * 1000), 0)
@@ -96,6 +96,15 @@ class TaskService:
         self.states: dict[str, State] = {}
         self.runners: dict[str, asyncio.Task[State]] = {}
         self._finalizers: set[asyncio.Task[None]] = set()
+        # M10：resume 在检查与置状态之间有 await，用集合串行化并发调用，杜绝双启动
+        self._resuming: set[str] = set()
+        # L25：用户主动取消的任务 id；主动取消应落 CANCELLED（终态），
+        # 而进程关闭/崩溃导致的 runner 取消才落 INTERRUPTED（可 resume）。
+        self._user_cancelled: set[str] = set()
+        # AW-01：per-task 锁串行化 checkpoint + repository 写，防止并发 seq 碰撞
+        self._task_locks: dict[str, asyncio.Lock] = {}
+        # H3：周期 gc 任务句柄（startup 启动，shutdown 取消）
+        self._gc_task: asyncio.Task[None] | None = None
 
     @property
     def bus(self) -> MessageBus:
@@ -108,6 +117,7 @@ class TaskService:
         interrupted = await self._c.repository.mark_interrupted()
         for state in await self._c.repository.load_all():
             self.states[state.task.id] = state
+        # Counters need the complete event stream; MessageBus retains only the recent window.
         for task_id, events in (await self._c.event_store.load_all()).items():
             self.bus.load_history(task_id, events)
         if interrupted:
@@ -121,7 +131,7 @@ class TaskService:
             raise TaskNotFound("task not found")
         return state
 
-    async def list(
+    async def list_tasks(
         self,
         limit: int = 50,
         offset: int = 0,
@@ -194,10 +204,14 @@ class TaskService:
         await self._c.repository.delete(task_id)
         await self._c.event_store.delete(task_id)
         await self._c.checkpoint.delete(task_id)
+        self._c.gate.cleanup_task(task_id)
         self.bus.forget(task_id)
         self._c.llm_metrics.forget(task_id)
         self.states.pop(task_id, None)
         self.runners.pop(task_id, None)
+        self._task_locks.pop(task_id, None)
+        self._resuming.discard(task_id)
+        self._user_cancelled.discard(task_id)
 
     async def gc(self, retention_days: int | None = None) -> dict[str, Any]:
         """HYG-05：清理超过保留期的终态任务（DB 行 + 产物目录）.
@@ -240,47 +254,75 @@ class TaskService:
         return state.task
 
     async def start(self, task_id: str) -> Task:
-        state = self.get(task_id)
-        if state.task.status is not TaskStatus.PENDING:
-            raise TaskConflict("task already started")
-        state.set_status(TaskStatus.RUNNING)
-        await self._c.repository.save(state)
-        structlog.contextvars.bind_contextvars(task_id=task_id)
-        self._launch(state)
-        return state.task
+        lock = self._task_locks.setdefault(task_id, asyncio.Lock())
+        async with lock:
+            state = self.get(task_id)
+            if state.task.status is not TaskStatus.PENDING:
+                raise TaskConflict("task already started")
+            # Own the transition before the first await: a second caller sees RUNNING.
+            state.set_status(TaskStatus.RUNNING)
+            try:
+                await self._c.repository.save(state)
+                structlog.contextvars.bind_contextvars(task_id=task_id)
+                self._launch(state)
+            except Exception:
+                state.set_status(TaskStatus.PENDING)
+                raise
+            return state.task
 
     async def resume(self, task_id: str) -> Task:
         """FUNC-04：从仓库加载 plan/results，只续跑未完成的子任务."""
-        current = self.get(task_id)
-        runner = self.runners.get(task_id)
-        if runner is not None and not runner.done():
-            raise TaskConflict("task is running")
-        if current.task.status is not TaskStatus.INTERRUPTED:
-            raise TaskConflict("task is not interrupted")
-        state = await self._c.repository.load(task_id)
-        if state is None:
-            raise TaskNotFound("task not found")
-        # checkpoint 补充预算计数与消息历史；plan/results 以任务仓库为准
-        snapshot = await self._c.checkpoint.latest(task_id)
-        if snapshot is not None:
-            state.messages = snapshot.messages
-            state.steps = snapshot.steps
-            state.tokens_used = snapshot.tokens_used
-            state.artifacts = snapshot.artifacts
-        state.phase = AgentPhase.PENDING
-        state.set_status(TaskStatus.RUNNING)
-        await self._c.repository.save(state)
-        self.bus.reopen(task_id)
-        self.states[task_id] = state
-        structlog.contextvars.bind_contextvars(task_id=task_id)
-        self._launch(state)
-        return state.task
+        # M10：并发调用串行化——若已在续跑中则直接冲突，避免第二个 runner 覆盖
+        if task_id in self._resuming:
+            raise TaskConflict("task resume already in progress")
+        self._resuming.add(task_id)
+        lock = self._task_locks.setdefault(task_id, asyncio.Lock())
+        try:
+            await lock.acquire()
+        except BaseException:
+            self._resuming.discard(task_id)
+            raise
+        try:
+            current = self.get(task_id)
+            runner = self.runners.get(task_id)
+            if runner is not None and not runner.done():
+                raise TaskConflict("task is running")
+            if current.task.status is not TaskStatus.INTERRUPTED:
+                raise TaskConflict("task is not interrupted")
+            state = await self._c.repository.load(task_id)
+            if state is None:
+                raise TaskNotFound("task not found")
+            # checkpoint 补充预算计数与消息历史；plan/results 以任务仓库为准
+            snapshot = await self._c.checkpoint.latest(task_id)
+            if snapshot is not None:
+                state.messages = snapshot.messages
+                state.steps = snapshot.steps
+                state.tokens_used = snapshot.tokens_used
+                state.artifacts = snapshot.artifacts
+            state.phase = AgentPhase.PENDING
+            try:
+                await self._c.repository.save(state)
+            except Exception:
+                state.set_status(TaskStatus.INTERRUPTED)
+                raise
+            state.set_status(TaskStatus.RUNNING)
+            await self._c.repository.save(state)
+            self.bus.reopen(task_id)
+            self.states[task_id] = state
+            structlog.contextvars.bind_contextvars(task_id=task_id)
+            self._launch(state)
+            return state.task
+        finally:
+            lock.release()
+            self._resuming.discard(task_id)
 
     def cancel(self, task_id: str) -> None:
         self.get(task_id)
         runner = self.runners.get(task_id)
         if runner is None or runner.done():
             raise TaskConflict("task not running")
+        # L25：标记用户主动取消，_on_runner_done 据此保持 CANCELLED 而非覆盖为 interrupted
+        self._user_cancelled.add(task_id)
         runner.cancel()
 
     def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
@@ -289,12 +331,44 @@ class TaskService:
 
     async def aclose(self) -> None:
         """关停：取消在跑任务并等待收尾落盘（interrupted 可续跑）."""
+        self.stop_gc()
         for runner in self.runners.values():
             runner.cancel()
         if self.runners:
             await asyncio.gather(*self.runners.values(), return_exceptions=True)
+        # Task done callbacks run on the next loop turn and register the finalizers.
+        # Yield once before snapshotting the set, otherwise shutdown can close SQLite
+        # while a just-created finalizer is still writing on its worker thread.
+        await asyncio.sleep(0)
         if self._finalizers:
             await asyncio.gather(*tuple(self._finalizers), return_exceptions=True)
+
+    # ---- H3：周期 gc（保留策略随启动/关停自动调度） ----
+
+    def start_gc(self) -> None:
+        """启动周期 gc：延迟 1 分钟后跑一次，之后每小时一次."""
+        if self._gc_task is None:
+            self._gc_task = asyncio.create_task(self._gc_loop())
+
+    def stop_gc(self) -> None:
+        task = self._gc_task
+        if task is not None:
+            task.cancel()
+            self._gc_task = None
+
+    async def _gc_loop(self) -> None:
+        try:
+            await asyncio.sleep(60)  # 启动后延迟 1 分钟，避免与 load_persisted 竞争
+            while True:
+                try:
+                    result = await self.gc()
+                    if result["removed"]:
+                        logger.info("periodic gc removed tasks", removed=result["removed"])
+                except Exception as exc:  # noqa: BLE001 -- periodic GC must stay alive
+                    logger.error("periodic gc failed", error=str(exc))
+                await asyncio.sleep(3600)  # 每小时一次
+        except asyncio.CancelledError:
+            return
 
     # ---- 编排装配 ----
 
@@ -318,6 +392,7 @@ class TaskService:
                 Scheduler(workers, settings.concurrency, on_result=self._on_subtask_result),
                 Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate),
                 self._c.checkpoint,
+                self._c.longterm_memory,
             )
         return Orchestrator(provider, self._c.registry, self.bus, settings, self._c.gate)
 
@@ -325,36 +400,55 @@ class TaskService:
         task_id = state.task.id
         stack = self._build_stack(state.task.mode, task_id)
         runner = asyncio.create_task(stack.run(state))
-        runner.add_done_callback(lambda t, tid=task_id: self._on_runner_done(tid, t))
+
+        def _on_done(t: asyncio.Task[State], tid: str = task_id) -> None:
+            self._on_runner_done(tid, t)
+
+        runner.add_done_callback(_on_done)
         self.runners[task_id] = runner
 
     async def _on_subtask_result(self, state: State, result: Result) -> None:
         """Scheduler 回调：每个子任务完成即落 checkpoint + 任务仓库（FUNC-04）."""
-        await self._c.checkpoint.save(state)
-        await self._c.repository.save(state)
+        lock = self._task_locks.setdefault(state.task.id, asyncio.Lock())
+        async with lock:
+            await self._c.checkpoint.save(state)
+            await self._c.repository.save(state)
 
     def _on_runner_done(self, task_id: str, runner: asyncio.Task[State]) -> None:
         if runner.cancelled():
-            # 取消 / 崩溃 = 执行被外力中止：持久化为 interrupted，允许 resume
-            state = self.states.get(task_id)
-            if state is not None:
-                state.set_status(TaskStatus.INTERRUPTED)
+            # L25：用户主动取消 → 保持 CANCELLED（RunContext.cancel 已落态）；
+            # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume。
+            if task_id not in self._user_cancelled:
+                state = self.states.get(task_id)
+                if state is not None:
+                    state.set_status(TaskStatus.INTERRUPTED)
         else:
             exc = runner.exception()
             if exc is not None:
                 logger.error(
                     "task runner escaped without terminal state", task_id=task_id, error=str(exc)
                 )
+        self._user_cancelled.discard(task_id)
         finalize = asyncio.create_task(self._finalize(task_id))
         self._finalizers.add(finalize)
-        finalize.add_done_callback(self._finalizers.discard)
+
+        def _on_finalize_done(t: asyncio.Task[None], tid: str = task_id) -> None:
+            self._finalizers.discard(t)
+            if not t.cancelled():
+                exc = t.exception()
+                if exc is not None:
+                    logger.error("finalize persistence failed", task_id=tid, error=str(exc))
+
+        finalize.add_done_callback(_on_finalize_done)
 
     async def _finalize(self, task_id: str) -> None:
         state = self.states.get(task_id)
         if state is None:
             return
-        await self._c.checkpoint.save(state)
-        await self._c.repository.save(state)
+        lock = self._task_locks.setdefault(task_id, asyncio.Lock())
+        async with lock:
+            await self._c.checkpoint.save(state)
+            await self._c.repository.save(state)
 
     # ---- 统计（REL-03：事件侧全部来自总线增量计数器，不再扫描历史） ----
 

@@ -1,35 +1,36 @@
-"""轨迹保留策略（SEC-13）：保留期读取 + 过期任务目录清理.
+"""轨迹保留策略：统一走 `Settings.retention_days`（C-H-004 修复）.
 
-保留期优先级：Settings.trace_retention_days → 环境变量 AW_TRACE_RETENTION_DAYS
-→ Settings.retention_days（HYG-05 通用保留期，config 负责人已落字段）→ 默认 30 天。
-清理以 trace.jsonl 的最后写入时间为龄期依据；无轨迹的目录不动。
+生产清理路径唯一：`TaskService.gc()`（周期任务 + CLI `agent-workbench gc`）。
+本模块不再读取独立的 `AW_TRACE_RETENTION_DAYS`——它从未接入生产清理，只会造成
+“配置了但无效”的误配置面。旧部署若设置了该变量，pydantic-settings 的
+extra=forbid 会在启动时报 unknown env var，提醒清理。
+
+独立入口 `purge_expired_traces` 保留给显式的离线清理场景（按 trace.jsonl mtime），
+默认保留期与生产 `retention_days` 同源，避免第二套口径。
 """
 
 from __future__ import annotations
 
-import os
+import re
 import shutil
 import time
 from pathlib import Path
 from typing import Any
 
-DEFAULT_RETENTION_DAYS = 30
 _SECONDS_PER_DAY = 86_400
+DEFAULT_RETENTION_DAYS = 30
+# 仅清理 32 位 hex 命名的任务目录，避免误删 artifacts 下其他含 trace.jsonl 的目录
+_TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
 
 
 def retention_days(settings: Any = None) -> int:
-    value = getattr(settings, "trace_retention_days", None)
-    if value is None:
-        value = os.environ.get("AW_TRACE_RETENTION_DAYS")
-    if value is None:
-        value = getattr(settings, "retention_days", None)
-    if value is None:
-        return DEFAULT_RETENTION_DAYS
+    """与生产一致的保留期：Settings.retention_days，缺省 30 天."""
+    value = getattr(settings, "retention_days", None)
     try:
-        days = int(value)
+        days = int(value) if value is not None else 30
     except (TypeError, ValueError):
-        return DEFAULT_RETENTION_DAYS
-    return days if days > 0 else DEFAULT_RETENTION_DAYS
+        return 30
+    return days if days > 0 else 30
 
 
 def purge_expired_traces(
@@ -47,7 +48,12 @@ def purge_expired_traces(
         return removed
     for task_dir in sorted(root.iterdir()):
         trace = task_dir / "trace.jsonl"
-        if task_dir.is_dir() and trace.is_file() and trace.stat().st_mtime < cutoff:
+        if (
+            _TASK_DIR_RE.fullmatch(task_dir.name)
+            and task_dir.is_dir()
+            and trace.is_file()
+            and trace.stat().st_mtime < cutoff
+        ):
             shutil.rmtree(task_dir)
             removed.append(task_dir)
     return removed

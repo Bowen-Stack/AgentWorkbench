@@ -83,6 +83,74 @@ async def test_oversized_goal_rejected(tmp_path: Path) -> None:
             assert resp.status_code == 422
 
 
+async def test_body_over_4mb_rejected_with_413(tmp_path: Path) -> None:
+    """SEC：超过 4MB 的请求体在进入路由前被 body 大小中间件拒绝（413）."""
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            huge = "x" * (5 * 1_048_576)  # 5 MiB
+            resp = await client.post("/api/v1/tasks", json={"title": "t", "goal": huge})
+            assert resp.status_code == 413
+
+
+async def test_concurrent_start_creates_single_runner(tmp_path: Path) -> None:
+    """C-H-001：并发 start 只允许一个 200，且只创建一个 runner."""
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+            task_id = created.json()["id"]
+            responses = await asyncio.gather(
+                client.post(f"/api/v1/tasks/{task_id}/start"),
+                client.post(f"/api/v1/tasks/{task_id}/start"),
+                client.post(f"/api/v1/tasks/{task_id}/start"),
+            )
+            assert sorted(response.status_code for response in responses) == [200, 409, 409]
+            assert len(app.state.service.runners) == 1
+
+            state = app.state.states[task_id]
+            for _ in range(100):
+                if state.task.status in (
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            assert state.task.status is TaskStatus.COMPLETED
+
+
+async def test_delete_releases_per_task_locks(tmp_path: Path) -> None:
+    """C-H-005：删除终态任务后 per-task 锁不再被强引用."""
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for index in range(3):
+                created = await client.post(
+                    "/api/v1/tasks", json={"title": f"t{index}", "goal": "g"}
+                )
+                task_id = created.json()["id"]
+                await client.post(f"/api/v1/tasks/{task_id}/start")
+                state = app.state.states[task_id]
+                for _ in range(100):
+                    if state.task.status is TaskStatus.COMPLETED:
+                        break
+                    await asyncio.sleep(0.02)
+                assert (await client.delete(f"/api/v1/tasks/{task_id}")).status_code == 200
+            assert app.state.service._task_locks == {}
+            assert app.state.service._user_cancelled == set()
+            assert app.state.service._resuming == set()
+
+
 async def test_invalid_event_cursor_returns_400(tmp_path: Path) -> None:
     app = create_app(
         Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)

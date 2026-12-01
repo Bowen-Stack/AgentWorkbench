@@ -7,7 +7,8 @@ FUNC-04：任务持久化 + interrupted + resume 由服务层提供。
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import secrets
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -17,12 +18,13 @@ from uuid import uuid4
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from agent_workbench import __version__
 from agent_workbench.api.container import AppContainer
 from agent_workbench.api.routes import (
+    register_admin_routes,
     register_event_routes,
     register_misc_routes,
     register_output_routes,
@@ -31,7 +33,7 @@ from agent_workbench.api.routes import (
 from agent_workbench.config import Settings, get_settings
 from agent_workbench.observability.logging import configure_logging
 from agent_workbench.observability.tracing import configure_tracing
-from agent_workbench.security.http import ReportCSPMiddleware
+from agent_workbench.security.http import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 
 logger = structlog.get_logger()
 
@@ -82,25 +84,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expected_key = settings.api_key.get_secret_value()
 
         @app.middleware("http")
-        async def require_api_key(request: Request, call_next):
-            if request.url.path.startswith("/api/"):
+        async def require_api_key(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            # SEC：/metrics 暴露任务数/token 用量等业务指标，与 /api/ 同样需认证；
+            # 探针（/healthz /livez /readyz）保持免认证，供编排系统探测存活/就绪。
+            if request.url.path.startswith("/api/") or request.url.path == "/metrics":
                 supplied = (
                     request.headers.get("x-api-key")
                     or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
                 )
-                if supplied != expected_key:
+                # L6：API key 用常量时间比较，避免时序侧信道
+                if supplied is None or not secrets.compare_digest(supplied, expected_key):
                     return JSONResponse({"detail": "invalid or missing API key"}, status_code=401)
             return await call_next(request)
 
+    # "test"/"testserver" 为测试基建专用 Host（httpx ASGITransport / FastAPI TestClient
+    # 的默认 host），生产请求不会携带这些 Host 头，故不构成安全风险；保留以免破坏测试。
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", "test", "testserver"],
     )
-    # SEC-14：报告响应禁外链图片（追踪像素）；前端 img 组件治理另行跟进
-    app.add_middleware(ReportCSPMiddleware)
+    # SEC-14 / C-G-003：全局反点击劫持 + 报告响应禁外链图片
+    app.add_middleware(SecurityHeadersMiddleware)
 
     @app.middleware("http")
-    async def bind_request_id(request: Request, call_next):
+    async def bind_request_id(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         request_id = request.headers.get("x-request-id") or uuid4().hex
         structlog.contextvars.bind_contextvars(request_id=request_id)
         try:
@@ -110,10 +121,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Request-ID"] = request_id
         return response
 
+    # SEC：请求体大小限制（4MB），防极端滥用；单字段上限（goal 32KB）由 pydantic 兜底。
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=4 * 1_048_576)
+
     register_misc_routes(app, service)
     register_task_routes(app, service)
     register_output_routes(app, service)
     register_event_routes(app, service, container.bus)
+    register_admin_routes(app, service)
 
     dist_candidates = [
         Path(__file__).resolve().parents[3] / "frontend" / "dist",
@@ -135,8 +150,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 # REL-09：导入本模块不再有任何副作用（不读配置、不建实例、不配日志）。
-# 推荐入口：`uvicorn --factory app.api.main:create_app`。
-# 兼容旧式 `uvicorn app.api.main:app`：属性首次被访问时才惰性构建（PEP 562）。
+# 推荐入口：`uvicorn --factory agent_workbench.api.main:create_app`。
+# 兼容旧式 `uvicorn agent_workbench.api.main:app`：属性首次被访问时才惰性构建（PEP 562）。
 @lru_cache(maxsize=1)
 def _legacy_app() -> FastAPI:
     return create_app()

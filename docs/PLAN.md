@@ -71,7 +71,7 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 
 ## 8. Agent 角色
 
-- §8.1 ContextProjector（`src/agent_workbench/memory/context.py`）：State 持全量，角色视图在入口裁剪；
+- §8.1 ContextProjector（`src/agent_workbench/agents/context.py`）：State 持全量，角色视图在入口裁剪；
   worker 消息史是局部视图，不写回 State.messages。
 - §8.3 WorkerAgent（`src/agent_workbench/agents/base.py`）：子任务级工具循环 → Result；引用从
   `browser.fetch_page` 的工具结果采集。四个角色：supervisor / researcher / coder / reviewer。
@@ -81,7 +81,7 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 - §9 六层防线 L1–L6 与威胁模型：见 SECURITY.md。
 - §9.2 关键实现：L2 只读浏览器 + 统一 URL 策略（`src/agent_workbench/security/url_policy.py`，P0 SEC-01/02：
   http/https only、DNS 后拒内网/保留地址、CDP Fetch 逐请求拦截含重定向链）；
-  L3 fail-closed 审批（`src/agent_workbench/security/policy.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
+  L3 fail-closed 审批（`src/agent_workbench/core/approval.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
   L6 每任务沙箱（`src/agent_workbench/tools/sandbox/runner.py`，task_id 32 位十六进制校验，P0 SEC-03）。
 - §9.3 安全回归：INJ-01~05 离线用例（`backend/tests/test_security.py` 等）；INJ-06 属 SEC-10（P1）。
 
@@ -89,14 +89,14 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 
 - artifacts/ 为运行时产物根：`{task_id}/trace.jsonl`、`{task_id}/sandbox/`、报告与 checkpoint 数据库。
 - checkpoint（`src/agent_workbench/memory/checkpoint.py`）：SQLite WAL + busy_timeout，编排循环独占写。
-  **现状：只写不读**；启动加载、`interrupted` 状态与 `resume` 接口属 FUNC-04（P1）。
+  任务仓库与事件存储已落地，启动时加载未到终态任务并标记为 `interrupted`，支持 `resume` 续跑（FUNC-04，P1 已关闭）。
 - 产物治理（保留策略、gc 命令）属 HYG-05（P2）。
 
 ## 11. 可观测性
 
 - structlog 结构化日志（`src/agent_workbench/observability/logging.py`）：事件落盘即日志，绑定 task_id / type / seq。
 - 可选 OTel 追踪（`src/agent_workbench/observability/tracing.py`）：`AW_OTEL_ENABLED=false` 时零开销 no-op；
-  **现状仅控制台导出**；OTLP 导出器与 /metrics 属 OBS-01（P1）。
+  配置 `AW_OTEL_ENDPOINT` 后走 OTLP HTTP 导出，同时暴露 `/metrics`（OBS-01，P1 已关闭）。
 - 日志关联 ID（request id / trace id 绑定）属 OBS-02（P1）。
 
 ## 12. 评测与回放
@@ -111,7 +111,8 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
   （P0 SEC-07，`AW_ALLOW_INSECURE_SANDBOX=true` 显式豁免）。
 - 出网检测是启发式，存在误报（SEC-11，P2）；HTML 净化依赖正则，存在绕过（SEC-12，P2）。
 - Docker 调用在 `asyncio.to_thread` 中，取消协程不会中断线程内调用（跑到自身超时为止）。
-- 交互式浏览、DAG 画布、token 级流式输出：**未实现**，属 P3 决策（FUNC-12）。
+- 交互式浏览、DAG 画布：**未实现**，属 P3 决策（FUNC-12）。
+- token 级流式输出：已实现 `generate_stream` + `agent.stream` 事件（ADR-0014，2026-11-28）。
 
 ## 附录 A · 环境变量
 
@@ -122,17 +123,17 @@ env 文件加载顺序 `ops/env/local.env` → `.env`，空值视为未设置，
 
 | § | 源码位置 |
 |---|---|
-| 1.3 | app/cli/app.py |
+| 1.3 | src/agent_workbench/cli/app.py |
 | 4.1 | pyproject.toml |
-| 5.2 / 5.2.2 / 5.2.3 / 5.2.4 / 5.2.5 | app/core/loop.py / state.py / bus.py / registry.py / scheduler.py |
-| 5.2.6 | app/llm/openai_compat.py、app/llm/provider.py |
-| 5.3 | app/llm/mock.py |
-| 5.4 | app/agents/supervisor.py、app/agents/prompts.py |
-| 5.5 | app/core/state.py、app/memory/checkpoint.py |
-| 7 / 7.3 | app/api/main.py / app/core/models.py |
-| 8.1 / 8.3 | app/memory/context.py / app/agents/base.py |
-| 9 / 9.2 / 9.3 | app/security/*、app/tools/browser/*、app/tools/sandbox/* |
-| 10 | app/memory/checkpoint.py、artifacts/ 布局 |
-| 11 | app/observability/* |
-| 12.1 / 12.2 | app/llm/replay.py / app/eval/* |
+| 5.2 / 5.2.2 / 5.2.3 / 5.2.4 / 5.2.5 | src/agent_workbench/core/loop.py / state.py / bus.py / registry.py / scheduler.py |
+| 5.2.6 | src/agent_workbench/llm/openai_compat.py、src/agent_workbench/llm/provider.py |
+| 5.3 | src/agent_workbench/llm/mock.py |
+| 5.4 | src/agent_workbench/agents/supervisor.py、src/agent_workbench/agents/prompts.py |
+| 5.5 | src/agent_workbench/core/state.py、src/agent_workbench/memory/checkpoint.py |
+| 7 / 7.3 | src/agent_workbench/api/main.py / src/agent_workbench/core/models.py |
+| 8.1 / 8.3 | src/agent_workbench/agents/context.py / src/agent_workbench/agents/base.py |
+| 9 / 9.2 / 9.3 | src/agent_workbench/security/*、src/agent_workbench/tools/browser/*、src/agent_workbench/tools/sandbox/* |
+| 10 | src/agent_workbench/memory/checkpoint.py、artifacts/ 布局 |
+| 11 | src/agent_workbench/observability/* |
+| 12.1 / 12.2 | src/agent_workbench/llm/replay.py / src/agent_workbench/eval/* |
 | 15 | 各模块 docstring 中的降级声明 |

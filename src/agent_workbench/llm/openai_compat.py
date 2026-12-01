@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 import openai
 from openai import AsyncOpenAI
 
-from agent_workbench.core.models import LLMResponse, Message, ToolCall, ToolErrorCode
+from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall, ToolErrorCode
 from agent_workbench.llm.provider import LLMProvider, LLMUnavailableError, parse_json_tool_calls
 from agent_workbench.observability.tracing import span
 
@@ -48,6 +49,74 @@ def _to_sdk_messages(messages: list[Message]) -> list[dict[str, Any]]:
     return result
 
 
+def _to_response(
+    choice: Any, tokens: int, protocol: Literal["native", "json"], wire_to_internal: dict[str, str]
+) -> LLMResponse:
+    """把 SDK 单条 choice 转成 LLMResponse（非流式路径，与流式共用工具解析）."""
+    tool_calls: list[ToolCall] = []
+    if protocol == "native" and choice.tool_calls:
+        for call in choice.tool_calls:
+            try:
+                arguments = json.loads(call.function.arguments or "{}")
+                if not isinstance(arguments, dict):
+                    raise TypeError("tool arguments must be a JSON object")
+            except (json.JSONDecodeError, TypeError) as exc:
+                tool_calls.append(
+                    ToolCall(
+                        id=call.id,
+                        name=wire_to_internal.get(call.function.name, call.function.name),
+                        arguments={},
+                        error=f"invalid arguments: {exc}",
+                        error_code=ToolErrorCode.INVALID_ARGUMENTS,
+                    )
+                )
+                continue
+            tool_calls.append(
+                ToolCall(
+                    id=call.id,
+                    name=wire_to_internal.get(call.function.name, call.function.name),
+                    arguments=arguments,
+                )
+            )
+    elif protocol == "json" and choice.content:
+        try:
+            tool_calls = parse_json_tool_calls(choice.content, frozenset(wire_to_internal))
+        except (json.JSONDecodeError, KeyError, TypeError):
+            tool_calls = []
+        for call in tool_calls:
+            call.name = wire_to_internal.get(call.name, call.name)
+    return LLMResponse(content=choice.content, tool_calls=tool_calls, tokens=tokens)
+
+
+def _tool_calls_from_buf(
+    tool_call_buf: dict[int, dict[str, Any]],
+    order: list[int],
+    wire_to_internal: dict[str, str],
+) -> list[ToolCall]:
+    """把流式累积的工具调用增量缓冲（按 index）还原为 ToolCall 列表."""
+    result: list[ToolCall] = []
+    for index in order:
+        buf = tool_call_buf[index]
+        name = wire_to_internal.get(buf["name"], buf["name"])
+        try:
+            arguments = json.loads(buf["arguments"] or "{}")
+            if not isinstance(arguments, dict):
+                raise TypeError("tool arguments must be a JSON object")
+        except (json.JSONDecodeError, TypeError) as exc:
+            result.append(
+                ToolCall(
+                    id=buf["id"],
+                    name=name,
+                    arguments={},
+                    error=f"invalid arguments: {exc}",
+                    error_code=ToolErrorCode.INVALID_ARGUMENTS,
+                )
+            )
+            continue
+        result.append(ToolCall(id=buf["id"], name=name, arguments=arguments))
+    return result
+
+
 class OpenAICompatibleProvider(LLMProvider):
     def __init__(
         self,
@@ -55,10 +124,12 @@ class OpenAICompatibleProvider(LLMProvider):
         model: str,
         base_url: str | None = None,
         protocol: Literal["native", "json"] = "native",
+        stream_usage: Literal["auto", "on", "off"] = "auto",
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=2)
         self._model = model
         self._protocol = protocol
+        self._stream_usage = stream_usage
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -79,48 +150,107 @@ class OpenAICompatibleProvider(LLMProvider):
                 delay *= 2
         raise LLMUnavailableError("unreachable")
 
+    async def _create_with_stream_fallback(self, kwargs: dict[str, Any]) -> Any:
+        """发起流式请求；auto 模式下兼容端点拒绝 stream_options 时去掉重试一次."""
+        try:
+            return await self._create(kwargs)
+        except openai.BadRequestError as exc:
+            if self._stream_usage != "auto" or "stream_options" not in kwargs:
+                raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+            retry_kwargs = {k: v for k, v in kwargs.items() if k != "stream_options"}
+            return await self._create(retry_kwargs)
+
     async def generate(
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
     ) -> LLMResponse:
-        sdk_messages = _to_sdk_messages(messages)
-        kwargs: dict[str, Any] = {"model": self._model, "messages": sdk_messages}
-        if tools and self._protocol == "native":
-            kwargs["tools"] = tools
-        elif tools and self._protocol == "json":
-            schema_text = json.dumps(tools, ensure_ascii=False)
-            sdk_messages.insert(
-                0, {"role": "system", "content": _JSON_CHANNEL_PROMPT + schema_text}
-            )
-
+        kwargs, wire_to_internal = self._build_kwargs(messages, tools)
         with span("llm.generate", model=self._model, protocol=self._protocol):
             completion = await self._create(kwargs)
         choice = completion.choices[0].message
         tokens = completion.usage.total_tokens if completion.usage else 0
+        return _to_response(choice, tokens, self._protocol, wire_to_internal)
 
-        tool_calls: list[ToolCall] = []
-        if self._protocol == "native" and choice.tool_calls:
-            for call in choice.tool_calls:
-                try:
-                    arguments = json.loads(call.function.arguments or "{}")
-                except json.JSONDecodeError as exc:
-                    tool_calls.append(
-                        ToolCall(
-                            id=call.id,
-                            name=call.function.name,
-                            arguments={},
-                            error=f"invalid arguments: {exc}",
-                            error_code=ToolErrorCode.INVALID_ARGUMENTS,
-                        )
-                    )
+    async def generate_stream(  # noqa: PLR0912 -- explicit streaming state machine
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        on_chunk: Callable[[StreamChunk], Awaitable[None]] | None = None,
+    ) -> LLMResponse:
+        """token 级流式生成（P3 §4）：走 `stream=True`，逐 chunk 回调 on_chunk.
+
+        - 内容增量（delta）即时回调，累计拼接为完整文本。
+        - 工具调用增量（native 协议）按 index 累积；json 协议无增量，流结束后统一解析。
+        - 末段（含 usage 的 done chunk）回调一次，供编排层发终态流事件。
+        """
+        kwargs, wire_to_internal = self._build_kwargs(messages, tools)
+        kwargs["stream"] = True
+        # H2：OpenAI 官方端点流式默认不下发 usage，必须显式请求 include_usage，
+        # 否则 total_tokens 恒 0、budget_tokens 门禁失效。auto 模式兼容老端点。
+        if self._stream_usage != "off":
+            kwargs["stream_options"] = {"include_usage": True}
+
+        content_parts: list[str] = []
+        tool_call_buf: dict[int, dict[str, Any]] = {}
+        tool_call_order: list[int] = []
+        total_tokens = 0
+
+        with span("llm.generate_stream", model=self._model, protocol=self._protocol):
+            stream = await self._create_with_stream_fallback(kwargs)
+            async for chunk in stream:
+                if chunk.usage is not None and chunk.usage.total_tokens:
+                    total_tokens = chunk.usage.total_tokens
+                if not chunk.choices:
                     continue
-                tool_calls.append(
-                    ToolCall(id=call.id, name=call.function.name, arguments=arguments)
-                )
-        elif self._protocol == "json" and choice.content:
-            known = frozenset(t["function"]["name"] for t in tools or [])
+                delta = chunk.choices[0].delta
+                text = getattr(delta, "content", None) or ""
+                if text:
+                    content_parts.append(text)
+                    if on_chunk is not None:
+                        await on_chunk(StreamChunk(delta=text, tokens=total_tokens))
+                for call in getattr(delta, "tool_calls", None) or []:
+                    index = call.index
+                    if index not in tool_call_buf:
+                        tool_call_buf[index] = {"id": call.id or "", "name": "", "arguments": ""}
+                        tool_call_order.append(index)
+                    if call.id:
+                        tool_call_buf[index]["id"] = call.id
+                    if getattr(call.function, "name", None):
+                        tool_call_buf[index]["name"] = call.function.name
+                    if getattr(call.function, "arguments", None):
+                        tool_call_buf[index]["arguments"] += call.function.arguments
+
+        if on_chunk is not None:
+            await on_chunk(StreamChunk(done=True, tokens=total_tokens))
+
+        content = "".join(content_parts) or None
+        tool_calls = _tool_calls_from_buf(tool_call_buf, tool_call_order, wire_to_internal)
+        if self._protocol == "json" and content:
             try:
-                tool_calls = parse_json_tool_calls(choice.content, known)
+                tool_calls = parse_json_tool_calls(content, frozenset(wire_to_internal))
             except (json.JSONDecodeError, KeyError, TypeError):
                 tool_calls = []
+            for call in tool_calls:
+                call.name = wire_to_internal.get(call.name, call.name)
+        return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)
 
-        return LLMResponse(content=choice.content, tool_calls=tool_calls, tokens=tokens)
+    def _build_kwargs(
+        self, messages: list[Message], tools: list[dict[str, Any]] | None
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """构造 create 参数；返回 (kwargs, wire→internal 工具名映射)."""
+        sdk_messages = _to_sdk_messages(messages)
+        kwargs: dict[str, Any] = {"model": self._model, "messages": sdk_messages}
+        wire_to_internal: dict[str, str] = {}
+        wired_tools: list[dict[str, Any]] = []
+        for tool in tools or []:
+            function = tool["function"]
+            wire = function["name"].replace(".", "_")
+            wire_to_internal[wire] = function["name"]
+            wired_tools.append({**tool, "function": {**function, "name": wire}})
+        if wired_tools and self._protocol == "native":
+            kwargs["tools"] = wired_tools
+        elif wired_tools and self._protocol == "json":
+            schema_text = json.dumps(wired_tools, ensure_ascii=False)
+            sdk_messages.insert(
+                0, {"role": "system", "content": _JSON_CHANNEL_PROMPT + schema_text}
+            )
+        return kwargs, wire_to_internal

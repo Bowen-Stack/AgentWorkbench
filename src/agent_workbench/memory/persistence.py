@@ -8,11 +8,14 @@ trace.jsonl 审计轨迹保持不变，EventStore 是附加的事件存储。
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 from pydantic import TypeAdapter
@@ -30,6 +33,7 @@ from agent_workbench.core.models import (
     utcnow,
 )
 from agent_workbench.core.state import State
+from agent_workbench.security.redact import redact_storage_payload
 
 # 每个元素是一次不可变迁移（v1、v2……）；只允许追加，不允许改写历史迁移。
 MIGRATIONS: tuple[str, ...] = (
@@ -100,6 +104,11 @@ class _Store:
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = Path(db_path)
+        # M2：长连接复用——首次写操作时打开并跑一次迁移，之后复用，避免每条
+        # 事件都 mkdir + 建连 + PRAGMA + 版本查询。写路径由唯一 writer 协程
+        # 串行调用，仍加 asyncio.Lock 兜底并发安全。
+        self._write_conn: aiosqlite.Connection | None = None
+        self._write_lock = asyncio.Lock()
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
@@ -107,6 +116,28 @@ class _Store:
         async with aiosqlite.connect(self._db_path) as db:
             await apply_migrations(db)
             yield db
+
+    async def _write_connection(self) -> aiosqlite.Connection:
+        """M2：惰性打开并缓存写连接（首次跑一次迁移，之后复用）."""
+        if self._write_conn is None:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = await aiosqlite.connect(self._db_path)
+            await apply_migrations(conn)
+            self._write_conn = conn
+        return self._write_conn
+
+    async def _write(self, sql: str, params: tuple[Any, ...]) -> None:
+        """M2：串行化的写路径——复用长连接，单次提交."""
+        async with self._write_lock:
+            conn = await self._write_connection()
+            await conn.execute(sql, params)
+            await conn.commit()
+
+    async def aclose(self) -> None:
+        """M2：关闭缓存写连接（AppContainer.shutdown 调用）."""
+        if self._write_conn is not None:
+            await self._write_conn.close()
+            self._write_conn = None
 
     async def writable(self) -> bool:
         """OBS-03：就绪探针——取写锁后立即回滚，不改数据也不改 schema."""
@@ -124,6 +155,21 @@ class TaskRepository(_Store):
 
     async def save(self, state: State) -> None:
         task = state.task
+        # SEC-13：final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
+        # （与事件落盘同口径 redact_storage_payload，不截断）。
+        final_output = redact_storage_payload(state.final_output)
+        error = redact_storage_payload(state.error)
+        plan_json = (
+            redact_storage_payload(state.plan.model_dump(mode="json"))
+            if state.plan is not None
+            else None
+        )
+        results_json = redact_storage_payload([r.model_dump(mode="json") for r in state.results])
+        review_json = (
+            redact_storage_payload(state.review.model_dump(mode="json"))
+            if state.review is not None
+            else None
+        )
         async with self._connect() as db:
             await db.execute(
                 "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, created_at, "
@@ -137,11 +183,11 @@ class TaskRepository(_Store):
                     task.status.value,
                     task.created_at.isoformat(),
                     task.updated_at.isoformat(),
-                    state.final_output,
-                    state.error,
-                    state.plan.model_dump_json() if state.plan is not None else None,
-                    _RESULTS_ADAPTER.dump_json(state.results).decode(),
-                    state.review.model_dump_json() if state.review is not None else None,
+                    final_output,
+                    error,
+                    json.dumps(plan_json) if plan_json is not None else None,
+                    json.dumps(results_json) if results_json else None,
+                    json.dumps(review_json) if review_json is not None else None,
                     _STATS_ADAPTER.dump_json(state.agent_stats).decode(),
                 ),
             )
@@ -185,7 +231,7 @@ class TaskRepository(_Store):
             await db.commit()
 
 
-def _state_from_row(row: tuple) -> State:
+def _state_from_row(row: sqlite3.Row) -> State:
     task = Task(
         id=row[0],
         title=row[1],
@@ -213,20 +259,43 @@ class EventStore(_Store):
     """事件表：由 MessageBus writer 串行追加；启动时整体加载回总线做 SSE 回放."""
 
     async def append(self, event: AgentEvent) -> None:
-        async with self._connect() as db:
-            await db.execute(
+        # M2：复用长连接 + 串行锁，避免每条事件新建连接/跑迁移
+        await self._write(
+            "INSERT INTO events (task_id, seq, type, agent, payload_json, ts) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                event.task_id,
+                event.seq,
+                event.type.value,
+                event.agent,
+                json.dumps(event.payload, ensure_ascii=False),
+                event.ts.isoformat(),
+            ),
+        )
+
+    async def append_many(self, events: list[AgentEvent]) -> None:
+        """M2：批量落库——单次连接 + executemany + 单次提交，降低每条事件的 I/O 放大."""
+        if not events:
+            return
+        rows = [
+            (
+                event.task_id,
+                event.seq,
+                event.type.value,
+                event.agent,
+                json.dumps(event.payload, ensure_ascii=False),
+                event.ts.isoformat(),
+            )
+            for event in events
+        ]
+        async with self._write_lock:
+            conn = await self._write_connection()
+            await conn.executemany(
                 "INSERT INTO events (task_id, seq, type, agent, payload_json, ts) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    event.task_id,
-                    event.seq,
-                    event.type.value,
-                    event.agent,
-                    json.dumps(event.payload, ensure_ascii=False),
-                    event.ts.isoformat(),
-                ),
+                rows,
             )
-            await db.commit()
+            await conn.commit()
 
     async def load(self, task_id: str) -> list[AgentEvent]:
         async with self._connect() as db:
@@ -249,12 +318,29 @@ class EventStore(_Store):
             rows = await cursor.fetchall()
         return [_event_from_row(row) for row in rows]
 
-    async def load_all(self) -> dict[str, list[AgentEvent]]:
-        async with self._connect() as db:
-            cursor = await db.execute(
-                "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
-                "ORDER BY task_id, seq"
+    async def load_all(self, limit_per_task: int | None = None) -> dict[str, list[AgentEvent]]:
+        """加载全部任务的事件；limit_per_task 给定则每任务只取最近 N 条.
+
+        H3：启动时全量加载会随累积量线性变慢。总线内存历史只保留最近
+        history_limit 条（load_history 内部截断），故此处按需只取每任务
+        最近 N 条即可，seq 续接取的是这批里的最大 seq（即全局最大）。
+        """
+        query = (
+            "SELECT task_id, seq, type, agent, payload_json, ts FROM events ORDER BY task_id, seq"
+        )
+        params: tuple[Any, ...] = ()
+        if limit_per_task is not None:
+            # 每任务最近 N 条：窗口函数按 task 分区取 seq 最大的 N 条
+            query = (
+                "SELECT task_id, seq, type, agent, payload_json, ts FROM ("
+                "  SELECT *, ROW_NUMBER() OVER ("
+                "    PARTITION BY task_id ORDER BY seq DESC"
+                "  ) AS rn FROM events"
+                ") WHERE rn <= ? ORDER BY task_id, seq"
             )
+            params = (limit_per_task,)
+        async with self._connect() as db:
+            cursor = await db.execute(query, params)
             rows = await cursor.fetchall()
         grouped: dict[str, list[AgentEvent]] = {}
         for row in rows:
@@ -268,7 +354,7 @@ class EventStore(_Store):
             await db.commit()
 
 
-def _event_from_row(row: tuple) -> AgentEvent:
+def _event_from_row(row: sqlite3.Row) -> AgentEvent:
     return AgentEvent(
         task_id=row[0],
         seq=row[1],

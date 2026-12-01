@@ -34,9 +34,13 @@ const CONNECTION_LABEL: Record<string, string> = {
 
 function agentPhase(events: AgentEvent[], agent: string): 'idle' | 'running' | 'done' | 'failed' {
   const own = events.filter((e) => e.agent === agent)
-  if (own.some((e) => e.type === 'agent.failed')) return 'failed'
-  if (own.some((e) => e.type === 'agent.completed')) return 'done'
-  if (own.some((e) => e.type === 'agent.started')) return 'running'
+  // AW-15：以最后一个事件为准——多子任务同 role 时，
+  // 第一个 completed 不应覆盖后续 started 的运行中状态。
+  for (let i = own.length - 1; i >= 0; i--) {
+    if (own[i].type === 'agent.failed') return 'failed'
+    if (own[i].type === 'agent.completed') return 'done'
+    if (own[i].type === 'agent.started') return 'running'
+  }
   return 'idle'
 }
 
@@ -66,29 +70,42 @@ export function TaskDetail() {
     queryKey: ['task', id],
     queryFn: () => api.getTask(id!),
     enabled: Boolean(id),
-    /* FE-05: stop polling once the task reached a terminal state. */
+    /* FE-05: stop only after the authoritative task reaches a terminal state.
+     * A terminal SSE event can arrive before the final task-store commit. */
     refetchInterval: (query) => {
       const data = query.state.data
-      if (data && isTerminalStatus(data.status)) return false
-      return useStreamStore.getState().terminal ? false : 2000
+      return data && isTerminalStatus(data.status) ? false : 2000
     },
   })
   const task = taskQuery.data
 
+  // H4: derive status from the polled task.status (authoritative), not the last
+  // task.* SSE event. After a resume, stale terminal events would otherwise keep
+  // showing "cancelled" until the next terminal event arrives.
   const terminalEvent = [...events].reverse().find((e) => e.type.startsWith('task.'))
   const status: TaskStatus =
-    terminalEvent?.type === 'task.completed'
+    task?.status ??
+    (terminalEvent?.type === 'task.completed'
       ? 'completed'
       : terminalEvent?.type === 'task.failed'
         ? 'failed'
         : terminalEvent?.type === 'task.cancelled'
           ? 'cancelled'
-          : (task?.status ?? 'pending')
+          : 'pending')
   const done = streamTerminal || isTerminalStatus(status)
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['task', id] })
   const start = useMutation({ mutationFn: () => api.startTask(id!), onSuccess: invalidate })
   const cancel = useMutation({ mutationFn: () => api.cancelTask(id!), onSuccess: invalidate })
+  const resume = useMutation({
+    mutationFn: () => api.resumeTask(id!),
+    onSuccess: () => {
+      // AW-05: increment reconnect counter to force useSSE effect re-run,
+      // so the SSE connection is re-established after resume.
+      useStreamStore.getState().incrementReconnect()
+      invalidate()
+    },
+  })
 
   const latencies = events
     .filter((e) => e.type === 'tool.result' && e.payload.duration_ms != null)
@@ -122,6 +139,11 @@ export function TaskDetail() {
               className="btn-ghost"
             >
               中止
+            </button>
+          )}
+          {status === 'interrupted' && (
+            <button disabled={resume.isPending} onClick={() => resume.mutate()} className="btn-hud">
+              续跑 ▸
             </button>
           )}
           {status === 'completed' && (

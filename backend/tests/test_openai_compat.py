@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 import openai
@@ -31,7 +32,7 @@ def _completion(content=None, tool_calls=None, usage=True):
     return body
 
 
-def _tool_call(name="browser.fetch_page", arguments='{"url": "https://x.example"}'):
+def _tool_call(name="browser_fetch_page", arguments='{"url": "https://x.example"}'):
     return {"id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}
 
 
@@ -60,7 +61,7 @@ async def test_native_tool_calls_and_request_wiring() -> None:
 
     body = json.loads(route.calls.last.request.content)
     assert body["model"] == "m"
-    assert body["tools"][0]["function"]["name"] == "browser.fetch_page"
+    assert body["tools"][0]["function"]["name"] == "browser_fetch_page"
     assert body["messages"][2]["tool_calls"][0]["function"]["arguments"] == "{}"
     assert body["messages"][3]["tool_call_id"] == "c0"
     assert route.calls.last.request.headers["authorization"] == "Bearer k"
@@ -82,7 +83,7 @@ async def test_json_channel_injects_schema_and_parses_call() -> None:
     route = respx.post(f"{BASE}/chat/completions").mock(
         return_value=httpx.Response(
             200,
-            json=_completion(content='{"name": "browser.fetch_page", "arguments": {"url": "u"}}'),
+            json=_completion(content='{"name": "browser_fetch_page", "arguments": {"url": "u"}}'),
         )
     )
     provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE, protocol="json")
@@ -94,7 +95,7 @@ async def test_json_channel_injects_schema_and_parses_call() -> None:
     body = json.loads(route.calls.last.request.content)
     assert "tools" not in body
     assert body["messages"][0]["role"] == "system"
-    assert "browser.fetch_page" in body["messages"][0]["content"]
+    assert "browser_fetch_page" in body["messages"][0]["content"]
 
 
 @respx.mock
@@ -126,3 +127,147 @@ async def test_auth_error_propagates() -> None:
     provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
     with pytest.raises(openai.AuthenticationError):
         await provider.generate([Message(role="user", content="g")])
+
+
+@respx.mock
+async def test_wire_tool_names_match_endpoint_pattern() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json=_completion(
+                tool_calls=[_tool_call(name="sandbox_run_python", arguments='{"code": "print(1)"}')]
+            ),
+        )
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate(
+        [],
+        tools=[
+            {"type": "function", "function": {"name": "sandbox.run_python"}},
+            {"type": "function", "function": {"name": "builtin.read_artifact"}},
+        ],
+    )
+    body = json.loads(route.calls.last.request.content)
+    for tool in body["tools"]:
+        assert re.fullmatch(r"[a-zA-Z0-9_-]+", tool["function"]["name"])
+    assert response.tool_calls[0].name == "sandbox.run_python"
+
+
+@respx.mock
+async def test_native_non_object_arguments_become_invalid_arguments() -> None:
+    """C-H-006：合法 JSON 但非对象（数组/字符串/null）不得让任务失败."""
+    for bad in ('["url"]', '"url"', "null"):
+        respx.post(f"{BASE}/chat/completions").mock(
+            return_value=httpx.Response(
+                200, json=_completion(tool_calls=[_tool_call(arguments=bad)])
+            )
+        )
+        provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+        response = await provider.generate(
+            [Message(role="user", content="g")],
+            tools=[{"type": "function", "function": {"name": "browser_fetch_page"}}],
+        )
+        assert response.tool_calls[0].arguments == {}
+        assert "must be a JSON object" in (response.tool_calls[0].error or "")
+
+
+@respx.mock
+async def test_stream_non_object_arguments_become_invalid_arguments() -> None:
+    bad = '["url"]'
+    chunks = (
+        "data: "
+        + json.dumps(
+            _stream_chunk(
+                delta_tool_call={
+                    "index": 0,
+                    "id": "c1",
+                    "function": {"name": "browser_fetch_page", "arguments": bad},
+                }
+            )
+        )
+        + "\n\n"
+        + "data: "
+        + json.dumps(_stream_chunk(usage={"total_tokens": 7}))
+        + "\n\n"
+        + "data: [DONE]\n\n"
+    )
+    respx.post(f"{BASE}/chat/completions").mock(return_value=httpx.Response(200, content=chunks))
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate_stream([Message(role="user", content="g")])
+    assert response.tool_calls[0].arguments == {}
+    assert "must be a JSON object" in (response.tool_calls[0].error or "")
+
+
+# ---- H2：流式 token 记账（stream_options include_usage） ----
+
+
+def _stream_chunk(
+    content: str | None = None,
+    usage: dict | None = None,
+    delta_tool_call: dict | None = None,
+) -> dict:
+    body: dict = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m"}
+    if content is not None:
+        body["choices"] = [{"index": 0, "delta": {"content": content}, "finish_reason": None}]
+    elif delta_tool_call is not None:
+        body["choices"] = [
+            {
+                "index": 0,
+                "delta": {"tool_calls": [delta_tool_call]},
+                "finish_reason": None,
+            }
+        ]
+    else:
+        body["choices"] = []
+    if usage is not None:
+        body["usage"] = usage
+    return body
+
+
+@respx.mock
+async def test_stream_requests_usage_and_counts_tokens() -> None:
+    """H2：流式默认请求 include_usage，末段 usage 计入 tokens."""
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            content=(
+                "data: "
+                + json.dumps(_stream_chunk(content="你"))
+                + "\n\n"
+                + "data: "
+                + json.dumps(_stream_chunk(content="好"))
+                + "\n\n"
+                + "data: "
+                + json.dumps(
+                    _stream_chunk(
+                        usage={"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+                    )
+                )
+                + "\n\n"
+                + "data: [DONE]\n\n"
+            ),
+        )
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    response = await provider.generate_stream([Message(role="user", content="g")])
+    assert response.content == "你好"
+    assert response.tokens == 7
+
+    body = json.loads(route.calls.last.request.content)
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+@respx.mock
+async def test_stream_usage_off_omits_stream_options() -> None:
+    """H2：stream_usage=off 时不带 stream_options（老端点兼容）."""
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            content="data: " + json.dumps(_stream_chunk(content="x")) + "\n\ndata: [DONE]\n\n",
+        )
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE, stream_usage="off")
+    await provider.generate_stream([Message(role="user", content="g")])
+    body = json.loads(route.calls.last.request.content)
+    assert "stream_options" not in body

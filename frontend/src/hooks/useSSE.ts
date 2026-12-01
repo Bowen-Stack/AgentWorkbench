@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { authHeaders } from '../lib/api'
 import { SSEParser } from '../lib/sse'
 import type { AgentEvent } from '../lib/types'
 import { isTerminal } from '../lib/types'
@@ -12,6 +13,7 @@ import { useStreamStore } from '../stores/streamStore'
  */
 export function useSSE(taskId: string | undefined): void {
   const reset = useStreamStore((s) => s.reset)
+  const reconnectCounter = useStreamStore((s) => s.reconnectCounter)
 
   useEffect(() => {
     if (!taskId) return
@@ -30,7 +32,7 @@ export function useSSE(taskId: string | undefined): void {
       }
       store.setConnection(attempt === 0 ? 'connecting' : 'reconnecting')
       try {
-        const headers: Record<string, string> = {}
+        const headers: Record<string, string> = { ...authHeaders() }
         if (store.lastSeq > 0) headers['Last-Event-ID'] = String(store.lastSeq)
         const response = await fetch(`/api/v1/tasks/${taskId}/events`, {
           headers,
@@ -95,5 +97,5 @@ export function useSSE(taskId: string | undefined): void {
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [taskId, reset])
+  }, [taskId, reset, reconnectCounter])
 }

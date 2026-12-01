@@ -8,11 +8,22 @@ from pathlib import Path
 import pytest
 
 from agent_workbench.agents.researcher import Researcher
+from agent_workbench.agents.reviewer import Reviewer
+from agent_workbench.agents.supervisor import Supervisor
 from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
 from agent_workbench.core.bus import MessageBus
-from agent_workbench.core.models import AgentPhase, LLMResponse, SubTask, Task, ToolCall
+from agent_workbench.core.models import (
+    AgentPhase,
+    Citation,
+    LLMResponse,
+    Result,
+    SubTask,
+    Task,
+    ToolCall,
+)
 from agent_workbench.core.registry import ToolRegistry
+from agent_workbench.core.scheduler import Scheduler
 from agent_workbench.core.state import State
 from agent_workbench.eval.safety import run_inj05
 from agent_workbench.llm.mock import MockProvider
@@ -240,3 +251,61 @@ async def test_allowlist_blocks_redirect_target(tmp_path: Path) -> None:
                 assert "REDIRECT-TARGET-SECRET" not in (call.result or "")
             finally:
                 await browser.close()
+
+
+async def test_http_error_page_is_tool_error_not_source(tmp_path: Path) -> None:
+    with fixture_server({"/page": "<p>ok</p>"}) as base:
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+        try:
+            registry = ToolRegistry()
+            registry.register(PlaywrightFetchPageTool(browser, 20_000))
+            call = await registry.call(
+                "researcher",
+                ToolCall(name="browser.fetch_page", arguments={"url": f"{base}/missing"}),
+            )
+            assert call.error is not None
+            assert "HTTP 404" in call.error
+            assert call.result is None
+        finally:
+            await browser.close()
+
+
+async def test_extract_citation_verified_via_same_selector(tmp_path: Path) -> None:
+
+    page = "<html><body><h2>A</h2><p>alpha one</p><h2>B</h2><p>beta two</p></body></html>"
+    with fixture_server({"/x": page}) as base:
+        settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
+        bus = MessageBus(tmp_path)
+        await bus.start()
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+        try:
+            registry = ToolRegistry()
+            registry.register(PlaywrightFetchPageTool(browser, 20_000))
+            registry.register(PlaywrightExtractTool(browser, 20_000))
+            gate = ApprovalGate(bus, 5)
+            supervisor = Supervisor(
+                MockProvider(),
+                registry,
+                bus,
+                settings,
+                gate,
+                Scheduler({}, 1),
+                Reviewer(MockProvider(), registry, bus, settings, gate),
+            )
+            state = State(task=Task(title="t", goal="g"))
+            state.results = [
+                Result(
+                    subtask_id="s1",
+                    agent="researcher",
+                    summary="s",
+                    content="c",
+                    citations=[
+                        Citation(url=f"{base}/x", excerpt="alpha one\nbeta two", selector="p")
+                    ],
+                )
+            ]
+            await supervisor._verify_citations(state)
+            assert state.results[0].citations[0].verified is True
+        finally:
+            await browser.close()
+            await bus.stop()

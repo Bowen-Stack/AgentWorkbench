@@ -8,18 +8,18 @@ from __future__ import annotations
 
 import re
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent_workbench.core.models import AgentEvent, Message, Result
 from agent_workbench.eval.golden import GoldenTask
-from agent_workbench.llm.provider import LLMProvider
+from agent_workbench.llm.provider import LLMProvider, extract_json_object
 from agent_workbench.security.sanitize import sanitize_html
 
 _FRAME_LINES = 2
 
 
 class JudgeScore(BaseModel):
-    score: float
+    score: float = Field(ge=0, le=1)
     reasons: str = ""
 
 
@@ -39,7 +39,8 @@ class LLMJudge:
             Message(role="user", content=f"任务目标：{goal}\n报告：\n{report}"),
         ]
         response = await self._provider.generate(messages)
-        return JudgeScore.model_validate_json(response.content or "")
+        # M12：模型常输出代码围栏，剥掉再解析；分数由 Field 约束在 [0,1]
+        return JudgeScore.model_validate_json(extract_json_object(response.content or ""))
 
 
 class OfflineJudge:

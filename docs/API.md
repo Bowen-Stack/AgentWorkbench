@@ -1,26 +1,33 @@
 # 接口目录
 
-> 逐项对照 `src/agent_workbench/api/main.py`（P0 修复后）。缺失接口（删除/分页/result/trace）属 FUNC-08（P2）。
+> 逐项对照当前 `src/agent_workbench/api/` 实现。
 
 ## 1. HTTP
 
 | 方法 | 路径 | 说明 | 状态码 |
 |---|---|---|---|
-| GET | `/healthz` | 存活探针（**现状恒 ok**；真实依赖就绪属 OBS-03，P2） | 200 |
+| GET | `/healthz` | 存活探针 | 200 |
+| GET | `/livez` | 存活探针（OBS-03） | 200 |
+| GET | `/readyz` | 就绪探针，反映真实依赖（OBS-03） | 200 / 503 |
 | GET | `/api/v1/stats` | 全量统计：tasks/completed/running/failed/tokens/steps/events/tool_calls/injections/approvals/per_agent/latencies(末12)/recent(前14)/uptime_s/budget_tokens/max_steps/concurrency | 200 |
 | POST | `/api/v1/tasks` | 创建任务。body：`title`(1–200)、`goal`(1–32768)、`mode`(run\|research) | 201 / 422 |
-| GET | `/api/v1/tasks` | 任务列表（含 interrupted；无分页/过滤，FUNC-08） | 200 |
+| GET | `/api/v1/tasks` | 任务列表；支持 `limit`/`offset`/`status` 过滤（FUNC-08 已关闭） | 200 |
 | GET | `/api/v1/tasks/{id}` | 单任务 | 200 / 404 |
 | POST | `/api/v1/tasks/{id}/start` | 启动 runner；仅 pending 可启动 | 200 / 404 / 409 |
 | POST | `/api/v1/tasks/{id}/approve` | body：`approvalId`、`decision`(approve\|reject) | 200 / 404（无匹配 pending） |
 | POST | `/api/v1/tasks/{id}/cancel` | 取消 runner | 202 / 404 / 409（未在跑） |
 | POST | `/api/v1/tasks/{id}/resume` | 续跑 interrupted 任务；已完成子任务不重跑（FUNC-04） | 200 / 404 / 409 |
+| DELETE | `/api/v1/tasks/{id}` | 删除终态任务；DB 行与内存状态清除，磁盘产物由 gc 清理（REL-03） | 200 / 404 / 409 |
 | GET | `/api/v1/tasks/{id}/report` | `{task_id, markdown}`；未定稿 404 | 200 / 404 |
+| GET | `/api/v1/tasks/{id}/result` | 任务结构化结果 | 200 / 404 |
+| GET | `/api/v1/tasks/{id}/trace` | 下载 append-only 事件轨迹 `trace.jsonl` | 200 / 404 |
 | GET | `/api/v1/tasks/{id}/events` | SSE 事件流（见下） | 200 / 400 / 404 |
+| POST | `/api/v1/admin/gc` | 按保留天数清理超期终态任务（HYG-05） | 200 |
 | GET | `/metrics` | Prometheus 文本：aw_tasks/aw_tasks_completed/aw_tasks_running/aw_tasks_failed/aw_tokens_used/aw_steps/aw_events（OBS-01） | 200 |
 
-认证（SEC-09 已收口）：默认绑定 127.0.0.1；配置 `AW_API_KEY` 后 `/api/*` 需 `X-API-Key` 或
-`Authorization: Bearer`（否则 401）；非回环绑定未配 key 时启动即拒绝。`/healthz`、`/metrics` 与看板不受认证限制。
+认证（SEC-09 已收口）：默认绑定 127.0.0.1；配置 `AW_API_KEY` 后 `/api/*` 与 `/metrics` 需 `X-API-Key` 或
+`Authorization: Bearer`（否则 401）；非回环绑定未配 key 时启动即拒绝。`/healthz`、`/livez`、`/readyz`
+与看板静态资源不受认证限制。
 所有响应带 `X-Request-ID`（可传入，OBS-02）。
 持久化（FUNC-04）：任务与事件落 SQLite WAL（tasks/events 表 + schema 版本）；启动时未到终态的任务
 标记为 `interrupted` 并可在列表看到；`resume` 从仓库重建 State（plan/results/review），只派发未完成子任务；
@@ -40,6 +47,7 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 |---|---|
 | agent.started | agent；worker 带 subtask_id |
 | agent.step | step、tokens_used、content、tool_calls(名称列表) |
+| agent.stream | delta、tokens、done（P3 §4 token 级流式；连续事件聚合为一段实时文本） |
 | agent.completed | agent；worker 带 subtask_id |
 | agent.failed | error |
 | tool.called | tool_call_id、name、arguments |
@@ -74,4 +82,4 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 ## 5. AgentEvent / Task 模型
 
 见 `src/agent_workbench/core/models.py`（§7.3）：AgentEvent{id, task_id, type, agent, payload, seq, ts}；
-Task{id, title, goal, mode, status, created_at, updated_at}；status ∈ pending/running/completed/failed/cancelled。
+Task{id, title, goal, mode, status, created_at, updated_at}；status ∈ pending/running/completed/failed/cancelled/interrupted。

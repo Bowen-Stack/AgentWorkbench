@@ -63,9 +63,23 @@ class LLMResponse(BaseModel):
     tokens: int = 0
 
 
+class StreamChunk(BaseModel):
+    """流式生成的一个增量片段（P3 §4）：token 级输出协议.
+
+    - `delta`：本次新增的文本（可为空，例如仅带 usage 的末段）。
+    - `tokens`：截至本段累计 token 数（末段携带；中间段可为 0）。
+    - `done`：是否为最后一段（流结束标记）。
+    """
+
+    delta: str = ""
+    tokens: int = 0
+    done: bool = False
+
+
 class EventType(StrEnum):
     AGENT_STARTED = "agent.started"
     AGENT_STEP = "agent.step"
+    AGENT_STREAM = "agent.stream"
     AGENT_COMPLETED = "agent.completed"
     AGENT_FAILED = "agent.failed"
     TOOL_CALLED = "tool.called"
@@ -122,7 +136,8 @@ class Task(BaseModel):
 
 
 class SubTask(BaseModel):
-    id: str
+    # L21：子任务 id 限字母数字/下划线/连字符，1..64 字符，非法 id 在规划阶段即被拒绝
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     kind: Literal["research", "code", "review", "report"]
     description: str
     assignee: Literal["researcher", "coder", "reviewer"]
@@ -180,6 +195,7 @@ class Citation(BaseModel):
     url: str
     excerpt: str = ""
     verified: bool | None = None
+    selector: str | None = None
 
 
 class Result(BaseModel):

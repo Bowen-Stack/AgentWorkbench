@@ -19,6 +19,7 @@ from agent_workbench.api.service import TaskConflict, TaskNotFound, TaskService
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import TERMINAL_EVENT_TYPES, AgentEvent, Task, TaskStatus
 from agent_workbench.core.state import State
+from agent_workbench.security.redact import redact_event_payload
 
 
 class TaskCreate(BaseModel):
@@ -40,7 +41,10 @@ def _state_or_404(service: TaskService, task_id: str) -> State:
 
 
 def _sse_event(event: AgentEvent) -> dict[str, str]:
-    return {"event": event.type.value, "id": str(event.seq), "data": event.model_dump_json()}
+    # SEC-13：SSE 实时通道同样脱敏，避免密钥经 TOOL_CALLED.arguments / AGENT_STREAM.delta
+    # 绕过落盘脱敏链明文推送到浏览器（落盘口径见 bus._writer 的 redact_storage_payload）。
+    safe = event.model_copy(update={"payload": redact_event_payload(event.payload)})
+    return {"event": safe.type.value, "id": str(safe.seq), "data": safe.model_dump_json()}
 
 
 def register_task_routes(app: FastAPI, service: TaskService) -> None:
@@ -54,7 +58,7 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
         offset: int = Query(default=0, ge=0),
         status: TaskStatus | None = None,
     ) -> list[Task]:
-        return await service.list(limit=limit, offset=offset, status=status)
+        return await service.list_tasks(limit=limit, offset=offset, status=status)
 
     @app.get("/api/v1/tasks/{task_id}", response_model=Task)
     async def get_task(task_id: str) -> Task:
@@ -107,6 +111,17 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
         except TaskConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return {"status": "cancelling"}
+
+
+class GcRequest(BaseModel):
+    retention_days: int | None = Field(default=None, ge=1)
+
+
+def register_admin_routes(app: FastAPI, service: TaskService) -> None:
+    @app.post("/api/v1/admin/gc")
+    async def gc(body: GcRequest | None = None) -> dict[str, Any]:
+        """HYG-05：按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）."""
+        return await service.gc(retention_days=body.retention_days if body else None)
 
 
 def register_output_routes(app: FastAPI, service: TaskService) -> None:
@@ -185,6 +200,13 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
                         continue
                     if event.seq <= sent:
                         continue
+                    # M9：检测序号缺口（慢客户端被丢事件），先从 EventStore 补发缺失区间
+                    if event.seq > sent + 1:
+                        missing = await service.replay(task_id, sent)
+                        for backfill in missing:
+                            if sent < backfill.seq < event.seq:
+                                yield _sse_event(backfill)
+                                sent = backfill.seq
                     yield _sse_event(event)
                     sent = event.seq
                     if event.type in TERMINAL_EVENT_TYPES:

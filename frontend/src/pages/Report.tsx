@@ -39,6 +39,7 @@ export function Report() {
                   img: (props) => (
                     <img
                       {...props}
+                      src={sanitizeImgSrc(props.src)}
                       alt={props.alt ?? ''}
                       loading="lazy"
                       referrerPolicy="no-referrer"
@@ -54,6 +55,18 @@ export function Report() {
       )}
     </div>
   )
+}
+
+/**
+ * SEC-14 前端纵深防御：报告里的 <img src> 只放行 data:image/、blob:、以及
+ * 同源/相对路径；外链 http(s):// 一律替换为空，杜绝追踪像素与任意外链加载。
+ * 后端已加 CSP `img-src 'self' data:`，此处是「最后一公里」的前端兜底。
+ */
+function sanitizeImgSrc(src: string | undefined): string {
+  if (!src) return ''
+  if (src.startsWith('data:image/') || src.startsWith('blob:')) return src
+  if (/^(https?:)?\/\//i.test(src)) return '' // 外链（含协议相对 //）拒绝
+  return src // 相对路径 / 同源
 }
 
 export default Report

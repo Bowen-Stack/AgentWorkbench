@@ -105,23 +105,44 @@ npm ci
 npm run dev          # http://localhost:5173 ，/api 代理到 127.0.0.1:8000
 ```
 
+### 一键启动（Windows PowerShell）
+
+依赖装好后，用 `scripts/start-dev.ps1` 一条命令同时拉起后端 + 前端（无需手动开两个终端）：
+
+```powershell
+cd AgentWorkbench
+.\scripts\start-dev.ps1              # 本地模式：后端 :8000 + 前端 :5173
+.\scripts\start-dev.ps1 -Containers  # 全容器模式：单镜像 docker（前端由后端托管，仅 :8000）
+.\scripts\stop-dev.ps1               # 停止（-Containers 连容器一起停）
+```
+
+- **本地模式**：源码直跑，改代码即时热更新，适合日常开发调试。
+- **容器模式**：构建产物单容器交付，模拟生产部署，不依赖本机 Python / Node。
+- LLM 密钥自动派生：未设 `AW_LLM_API_KEY` 时，脚本会按 `DASHSCOPE_API_KEY` → `DEEPSEEK_API_KEY` 顺序从环境变量派生，两者都没有则走 MockProvider 离线兜底。
+- 日志与 pid 写入 `logs/`（已 gitignore）。
+
 ### 单镜像部署
 
 ```bash
 docker build -t agent-workbench .
-docker run -p 127.0.0.1:8000:8000 agent-workbench   # 一个容器同时提供 API 与看板
-# 或：docker compose -f ops/docker-compose.yml up app
+# 镜像内 uvicorn 绑定 0.0.0.0，必须显式提供 AW_API_KEY（否则启动即拒绝）；
+# 裸 docker run 没有沙箱 daemon 连接，sandbox.run_python 会失败（见下）
+docker run -e AW_API_KEY=... -p 127.0.0.1:8000:8000 agent-workbench
+# 推荐：docker compose（含 rootless 沙箱 daemon；需 AW_API_KEY）
+AW_API_KEY=... docker compose -f ops/docker-compose.yml up -d
 ```
 
-### Docker 沙箱（可选）
+### Docker 沙箱
 
 `sandbox.run_python` 默认使用 Docker（禁网 / 只读 rootfs / 非 root / cap_drop ALL / 内存 CPU pids 上限 / 超时 kill）。
-可提前预热镜像：
+Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；app 非 root、不挂宿主机 socket），
+代码与产物经 Docker archive 传输，不依赖宿主机 bind 路径。可提前预热镜像（与实际执行共用 `AW_SANDBOX_IMAGE`）：
 
 ```bash
-docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
+AW_API_KEY=... docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
 ```
 
+裸 `docker run` 没有配置 `DOCKER_HOST`/沙箱 daemon 时，沙箱工具会明确失败而不是静默降级。
 无 Docker 的环境可设 `AW_SANDBOX_MODE=local` 降级——**该模式没有任何隔离**；配置真实 LLM key 时启动即拒绝，
 除非显式 `AW_ALLOW_INSECURE_SANDBOX=true`（见 [docs/SECURITY.md](docs/SECURITY.md)）。
 
@@ -177,8 +198,7 @@ artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺�
 - 浏览器为只读工具集，不支持点击等交互（P3 决策项）。
 - golden set 仅 3 个同构任务；nightly 真模型门禁仍使用 fixture 网页（TEST-05，P2）。
 - 离线指标只代表链路回归，不代表模型泛化能力。
-- 统计接口仍为全量扫描、事件历史常驻内存（REL-03，P2）。
-- 数据目录相对进程工作目录（REL-10，P2）。
+- 引用回访有并发上限（Semaphore=5），但引用数极多时仍可能耗时较长。
 
 完整清单与修复方案见 [docs/AUDIT.md](docs/AUDIT.md)。
 
@@ -206,7 +226,7 @@ AgentWorkbench/
 └── pyproject.toml
 ```
 
-运行时产物统一写入 `artifacts/`（相对**进程工作目录**）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
+运行时产物统一写入 `artifacts/`（路径由 `Settings.artifacts_dir` 配置，默认相对进程工作目录）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
 `{task_id}/research/` 为 Researcher 数据产物，`{task_id}/report/` 为版本化报告，`checkpoints.db` 为 SQLite checkpoint。
 
 ## 文档

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 import typer
@@ -44,6 +44,20 @@ def _main(
 _HTTP_OK = 200
 _HTTP_ACCEPTED = 202
 
+
+def _headers(settings: Any) -> dict[str, str]:
+    """H5：配置 AW_API_KEY 后，所有请求须带 x-api-key，否则服务端 401."""
+    if settings.api_key is not None:
+        return {"x-api-key": settings.api_key.get_secret_value()}
+    return {}
+
+
+def _client(base_url: str, timeout: float = 30.0) -> httpx.Client:
+    """H5：统一构造带认证头的 httpx 客户端（CLI 所有命令复用）."""
+    settings = get_settings()
+    return httpx.Client(base_url=base_url, timeout=timeout, headers=_headers(settings))
+
+
 _EVENT_STYLE = {
     "agent.started": "bold cyan",
     "agent.step": "cyan",
@@ -65,8 +79,9 @@ _EVENT_STYLE = {
 
 
 def _ensure_server(base_url: str) -> None:
+    headers = _headers(get_settings())
     try:
-        httpx.get(f"{base_url}/healthz", timeout=1.0)
+        httpx.get(f"{base_url}/healthz", timeout=1.0, headers=headers)
         return
     except httpx.HTTPError:
         pass
@@ -90,14 +105,14 @@ def _ensure_server(base_url: str) -> None:
     for _ in range(40):
         time.sleep(0.5)
         try:
-            httpx.get(f"{base_url}/healthz", timeout=1.0)
+            httpx.get(f"{base_url}/healthz", timeout=1.0, headers=headers)
             return
         except httpx.HTTPError:
             continue
     raise typer.Exit(code=1)
 
 
-def _render_event(event_type: str, payload: dict) -> None:
+def _render_event(event_type: str, payload: dict[str, Any]) -> None:
     style = _EVENT_STYLE.get(event_type, "white")
     detail = ""
     if event_type == "agent.step":
@@ -157,42 +172,17 @@ def _execute(goal: str, title: str | None, api: str | None, mode: str) -> None:
     base_url = api or f"http://{settings.api_host}:{settings.api_port}"
     _ensure_server(base_url)
 
-    with httpx.Client(base_url=base_url, timeout=30.0) as client:
+    with _client(base_url) as client:
         task = client.post(
             "/api/v1/tasks", json={"title": title or goal[:50], "goal": goal, "mode": mode}
         ).json()
         task_id = task["id"]
         client.post(f"/api/v1/tasks/{task_id}/start")
         console.print(Panel(goal, title=f"任务 {task_id[:8]}", border_style="cyan"))
-
-        final_output = None
-        exit_code = 0
-        with client.stream("GET", f"/api/v1/tasks/{task_id}/events") as response:
-            event_type, data_lines = "", []
-            for line in response.iter_lines():
-                if line.startswith("event:"):
-                    event_type = line[6:].strip()
-                elif line.startswith("data:"):
-                    data_lines.append(line[5:].strip())
-                elif line == "" and data_lines:
-                    payload = json.loads("".join(data_lines))
-                    _render_event(event_type, payload.get("payload", {}))
-                    if event_type == "approval.required":
-                        _interactive_approval(client, task_id, payload.get("payload", {}))
-                    if event_type == "task.completed":
-                        final_output = payload.get("payload", {}).get("output", "")
-                        break
-                    if event_type in ("task.failed", "task.cancelled"):
-                        exit_code = 1
-                        break
-                    event_type, data_lines = "", []
-
-        if final_output is not None:
-            console.print(Panel(final_output, title="最终输出", border_style="green"))
-        raise typer.Exit(code=exit_code)
+        _stream_events(client, task_id)
 
 
-def _interactive_approval(client: httpx.Client, task_id: str, payload: dict) -> None:
+def _interactive_approval(client: httpx.Client, task_id: str, payload: dict[str, Any]) -> None:
     console.print(
         Panel(
             json.dumps(payload.get("arguments", {}), ensure_ascii=False, indent=2),
@@ -214,8 +204,8 @@ def _interactive_approval(client: httpx.Client, task_id: str, payload: dict) -> 
     console.print(f"[dim]approve → {resp.status_code}[/dim]")
 
 
-def _pending_approval(client: httpx.Client, task_id: str) -> dict | None:
-    pending: dict | None = None
+def _pending_approval(client: httpx.Client, task_id: str) -> dict[str, Any] | None:
+    pending: dict[str, Any] | None = None
     with client.stream("GET", f"/api/v1/tasks/{task_id}/events") as response:
         event_type, data_lines = "", []
         for line in response.iter_lines():
@@ -245,7 +235,7 @@ def list_tasks(api: str = typer.Option(None, "--api", help="API base URL")) -> N
     settings = get_settings()
     base_url = api or f"http://{settings.api_host}:{settings.api_port}"
     _ensure_server(base_url)
-    with httpx.Client(base_url=base_url, timeout=30.0) as client:
+    with _client(base_url) as client:
         tasks = client.get("/api/v1/tasks").json()
     for task in tasks:
         console.print(
@@ -257,17 +247,91 @@ def list_tasks(api: str = typer.Option(None, "--api", help="API base URL")) -> N
 
 @app.command()
 def cancel(
-    task_id: str = typer.Argument(help="任务 ID（前 8 位即可唯一匹配时可用全 ID）"),
+    task_id: str = typer.Argument(help="任务 ID（须提供完整 32 位十六进制 ID）"),
     api: str = typer.Option(None, "--api", help="API base URL"),
 ) -> None:
     """取消运行中的任务."""
     settings = get_settings()
     base_url = api or f"http://{settings.api_host}:{settings.api_port}"
     _ensure_server(base_url)
-    with httpx.Client(base_url=base_url, timeout=30.0) as client:
+    with _client(base_url) as client:
         resp = client.post(f"/api/v1/tasks/{task_id}/cancel")
     console.print(f"{resp.status_code} {resp.json()}")
     raise typer.Exit(code=0 if resp.status_code == _HTTP_ACCEPTED else 1)
+
+
+@app.command()
+def resume(
+    task_id: str = typer.Argument(help="任务 ID"),
+    api: str = typer.Option(None, "--api", help="API base URL"),
+) -> None:
+    """续跑 interrupted 任务（已完成子任务不重跑）."""
+    settings = get_settings()
+    base_url = api or f"http://{settings.api_host}:{settings.api_port}"
+    _ensure_server(base_url)
+    with _client(base_url) as client:
+        resp = client.post(f"/api/v1/tasks/{task_id}/resume")
+        if resp.status_code != _HTTP_OK:
+            console.print(f"[red]{resp.status_code} {resp.text}[/red]")
+            raise typer.Exit(code=1)
+        console.print(Panel(f"续跑任务 {task_id[:8]}", border_style="cyan"))
+        _stream_events(client, task_id)
+
+
+@app.command()
+def gc(
+    days: int = typer.Option(None, "--days", help="保留天数（默认取 AW_RETENTION_DAYS）"),
+    api: str = typer.Option(None, "--api", help="API base URL"),
+) -> None:
+    """清理超过保留期的终态任务（DB 行 + 产物目录）."""
+    settings = get_settings()
+    base_url = api or f"http://{settings.api_host}:{settings.api_port}"
+    _ensure_server(base_url)
+    with _client(base_url) as client:
+        resp = client.post(
+            "/api/v1/admin/gc",
+            json={"retention_days": days} if days is not None else None,
+        )
+    if resp.status_code != _HTTP_OK:
+        console.print(f"[red]{resp.status_code} {resp.text}[/red]")
+        raise typer.Exit(code=1)
+    body = resp.json()
+    removed = body.get("removed", [])
+    console.print(
+        f"[green]清理 {len(removed)} 个终态任务[/green] "
+        f"[dim]（保留 {body.get('retention_days')} 天）[/dim]"
+    )
+    for task_id in removed:
+        console.print(f"[dim]- {task_id}[/dim]")
+
+
+def _stream_events(client: httpx.Client, task_id: str) -> None:
+    """渲染 SSE 事件流（run/resume 共用）；未到终态事件即断开时退出码 1."""
+    final_output = None
+    exit_code = 0
+    with client.stream("GET", f"/api/v1/tasks/{task_id}/events") as response:
+        event_type, data_lines = "", []
+        for line in response.iter_lines():
+            if line.startswith("event:"):
+                event_type = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+            elif line == "" and data_lines:
+                payload = json.loads("".join(data_lines))
+                _render_event(event_type, payload.get("payload", {}))
+                if event_type == "approval.required":
+                    _interactive_approval(client, task_id, payload.get("payload", {}))
+                if event_type == "task.completed":
+                    final_output = payload.get("payload", {}).get("output", "")
+                    break
+                if event_type in ("task.failed", "task.cancelled"):
+                    exit_code = 1
+                    break
+                event_type, data_lines = "", []
+
+    if final_output is not None:
+        console.print(Panel(final_output, title="最终输出", border_style="green"))
+    raise typer.Exit(code=exit_code)
 
 
 @app.command()
@@ -281,8 +345,8 @@ def approve(
     settings = get_settings()
     base_url = api or f"http://{settings.api_host}:{settings.api_port}"
     _ensure_server(base_url)
-    with httpx.Client(base_url=base_url, timeout=60.0) as client:
-        payload = None
+    with _client(base_url, timeout=60.0) as client:
+        payload: dict[str, Any] | None = None
         if approval_id is None:
             payload = _pending_approval(client, task_id)
             if payload is None:
@@ -290,10 +354,11 @@ def approve(
                 raise typer.Exit(code=1)
             approval_id = payload["approval_id"]
         if not reject:
+            body: dict[str, Any] = payload or {}
             console.print(
                 Panel(
-                    json.dumps((payload or {}).get("arguments", {}), ensure_ascii=False, indent=2),
-                    title=f"待审批 {(payload or {}).get('name', approval_id)}",
+                    json.dumps(body.get("arguments", {}), ensure_ascii=False, indent=2),
+                    title=f"待审批 {body.get('name', approval_id)}",
                     border_style="yellow",
                 )
             )

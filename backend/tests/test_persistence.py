@@ -25,6 +25,7 @@ from agent_workbench.core.models import (
     AgentStats,
     EventType,
     LLMResponse,
+    Message,
     Plan,
     Result,
     ReviewRecord,
@@ -58,7 +59,7 @@ def _settings(tmp_path: Path, **overrides: Any) -> Settings:
 
 async def _wait_for(check: Callable[[], Awaitable[bool]], timeout_s: float = 8.0) -> None:
     async with asyncio.timeout(timeout_s):
-        while not await check():  # noqa: ASYNC110 -- 轮询持久化状态，无事件可订阅
+        while not await check():  # noqa: ASYNC110 -- poll real async persistence state
             await asyncio.sleep(0.02)
 
 
@@ -204,6 +205,7 @@ async def test_event_store_append_and_load(tmp_path: Path) -> None:
     assert set(grouped) == {"a", "b"}
     assert grouped["b"][0].payload == {"output": "完成"}
     assert await store.load("missing") == []
+    await store.aclose()
 
 
 async def test_checkpoint_seq_is_monotonic_not_steps(tmp_path: Path) -> None:
@@ -230,6 +232,60 @@ async def test_checkpoint_seq_is_monotonic_not_steps(tmp_path: Path) -> None:
 # ---- 启动恢复 ----
 
 
+async def test_checkpoint_redacts_secrets_before_persisting(tmp_path: Path) -> None:
+    """SEC-13：checkpoint 含 messages/final_output，落盘前必须脱敏，密钥不明文进 SQLite."""
+    checkpoint = CheckpointStore(tmp_path / "ck.db")
+    state = State(task=Task(title="t", goal="g"))
+    state.messages = [
+        Message(role="tool", content="Authorization: Bearer " + "x" * 24),
+        Message(role="assistant", content="结论里复述了密钥 AKIA" + "ABCDEFGHIJKLMNOP"),
+    ]
+    state.final_output = "报告草稿 api_key = hunter2 结尾"
+    await checkpoint.save(state)
+
+    async with aiosqlite.connect(tmp_path / "ck.db") as db:
+        cursor = await db.execute(
+            "SELECT state_json FROM checkpoints WHERE task_id = ?", (state.task.id,)
+        )
+        row = await cursor.fetchone()
+    assert row is not None
+    raw = row[0]
+    assert "x" * 24 not in raw
+    assert "AKIAABCDEFGHIJKLMNOP" not in raw
+    assert "hunter2" not in raw
+    assert "***redacted***" in raw
+
+
+async def test_repository_redacts_final_output_before_persisting(tmp_path: Path) -> None:
+    """SEC-13：任务仓库落盘同样脱敏 final_output/plan/results 里的密钥."""
+    repo = TaskRepository(tmp_path / "repo.db")
+    state = State(task=Task(title="t", goal="g"))
+    state.final_output = "报告含 token = " + "ghp_" + "a" * 36
+    state.plan = Plan(
+        subtasks=[SubTask(id="s1", kind="research", description="d", assignee="researcher")],
+        termination_criterion="c",
+    )
+    state.results = [
+        Result(
+            subtask_id="s1",
+            agent="researcher",
+            summary="s",
+            content="抓取结果里有 password=secret123",
+        )
+    ]
+    await repo.save(state)
+
+    async with aiosqlite.connect(tmp_path / "repo.db") as db:
+        cursor = await db.execute(
+            "SELECT final_output, results_json FROM tasks WHERE id = ?", (state.task.id,)
+        )
+        row = await cursor.fetchone()
+    assert row is not None
+    assert "ghp_" not in row[0]
+    assert "secret123" not in row[1]
+    assert "***redacted***" in row[0]
+
+
 async def test_startup_marks_interrupted_and_replays_events(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     repo = TaskRepository(settings.state_db)
@@ -240,6 +296,7 @@ async def test_startup_marks_interrupted_and_replays_events(tmp_path: Path) -> N
     tid = running.task.id
     await store.append(AgentEvent(task_id=tid, type=EventType.AGENT_STARTED, seq=1))
     await store.append(AgentEvent(task_id=tid, type=EventType.TASK_CANCELLED, seq=2))
+    await store.aclose()
 
     app = create_app(settings)
     async with app.router.lifespan_context(app), _client(app) as client:
@@ -369,18 +426,13 @@ async def test_http_cancel_then_resume_same_process(tmp_path: Path) -> None:
         await _wait_for(_first_done)
         assert (await client.post(f"/api/v1/tasks/{tid}/cancel")).status_code == 202
 
-        async def _interrupted() -> bool:
-            return app.state.states[tid].task.status is TaskStatus.INTERRUPTED
+        async def _cancelled() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.CANCELLED
 
-        await _wait_for(_interrupted)
+        await _wait_for(_cancelled)
         gate.set()
-        assert (await client.post(f"/api/v1/tasks/{tid}/resume")).status_code == 200
-
-        async def _completed() -> bool:
-            return app.state.states[tid].task.status is TaskStatus.COMPLETED
-
-        await _wait_for(_completed)
-        assert len(app.state.states[tid].results) == 2
+        # 用户主动取消是终态（L25）：不可 resume；崩溃/进程关闭才落 interrupted
+        assert (await client.post(f"/api/v1/tasks/{tid}/resume")).status_code == 409
         assert provider.role_request_count("researcher") == 2
 
 
@@ -428,7 +480,69 @@ async def test_resume_conflicts_and_404(tmp_path: Path) -> None:
         assert (await client.post(f"/api/v1/tasks/{tid}/cancel")).status_code == 409
 
 
+async def test_concurrent_resume_single_runner(tmp_path: Path) -> None:
+    """M10：并发 resume 必须串行化——一个成功、另一个 409，且只启动一个 runner."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    state = State(task=Task(title="t", goal="g", mode="run"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    await CheckpointStore(settings.checkpoint_db).save(state)
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        tid = state.task.id
+        # 两个并发 resume：一个 200，一个 409（M10 用 _resuming 集合串行化）
+        async with asyncio.timeout(10):
+            results = await asyncio.gather(
+                client.post(f"/api/v1/tasks/{tid}/resume"),
+                client.post(f"/api/v1/tasks/{tid}/resume"),
+                return_exceptions=True,
+            )
+        codes = sorted(r.status_code for r in results if not isinstance(r, BaseException))
+        assert codes == [200, 409]
+        # 只有一个 runner（未被第二个覆盖成孤儿）
+        assert len(app.state.service.runners) == 1
+
+
 # ---- 事件持久化 / 重启回放 / 服务层 parity ----
+
+
+async def test_restart_recovers_full_event_counters_beyond_history_limit(
+    tmp_path: Path,
+) -> None:
+    """C-H-002：事件侧统计按全量恢复；内存窗口仍只保留最近 history_limit 条."""
+    settings = _settings(tmp_path, history_limit=5)
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    state = State(task=Task(title="t", goal="g"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    tid = state.task.id
+    for seq in range(1, 26):
+        await store.append(AgentEvent(task_id=tid, type=EventType.AGENT_STEP, seq=seq))
+    await store.aclose()
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        stats = (await client.get("/api/v1/stats")).json()
+        assert stats["events"] == 25
+        assert len(app.state.bus.history(tid)) == 5
+        assert app.state.bus.history(tid)[0].seq == 21
+
+
+async def test_concurrent_start_single_runner_same_process(tmp_path: Path) -> None:
+    """C-H-001：同一进程内并发 start 只启动一个 runner，其余 409."""
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+        tid = created.json()["id"]
+        results = await asyncio.gather(
+            client.post(f"/api/v1/tasks/{tid}/start"),
+            client.post(f"/api/v1/tasks/{tid}/start"),
+        )
+        assert sorted(response.status_code for response in results) == [200, 409]
+        assert len(app.state.service.runners) == 1
 
 
 async def test_events_persisted_alongside_trace(tmp_path: Path) -> None:
@@ -488,13 +602,40 @@ async def test_sse_replay_after_restart_for_completed_task(tmp_path: Path) -> No
         assert stats["completed"] == 1
 
 
+async def test_shutdown_waits_for_done_callback_finalizer(tmp_path: Path) -> None:
+    """Shutdown must observe finalizers registered by runner done callbacks."""
+    container = AppContainer(_settings(tmp_path))
+    await container.startup()
+    service = container.service
+    finalizer_started = asyncio.Event()
+    release_finalizer = asyncio.Event()
+
+    async def gated_finalize(task_id: str) -> None:
+        finalizer_started.set()
+        await release_finalizer.wait()
+
+    service._finalize = gated_finalize
+    task = await service.create("t", "shutdown race", "run")
+    await service.start(task.id)
+    shutdown = asyncio.create_task(service.aclose())
+    try:
+        async with asyncio.timeout(2):
+            await finalizer_started.wait()
+        assert not shutdown.done()
+    finally:
+        release_finalizer.set()
+        await shutdown
+        await container.shutdown()
+    assert not service._finalizers
+
+
 async def test_service_layer_usable_without_http(tmp_path: Path) -> None:
     container = AppContainer(_settings(tmp_path))
     await container.startup()
     service = container.service
     try:
         task = await service.create("t", "跑通循环", "run")
-        assert (await service.list())[0].id == task.id
+        assert (await service.list_tasks())[0].id == task.id
         await service.start(task.id)
 
         async def _completed() -> bool:
