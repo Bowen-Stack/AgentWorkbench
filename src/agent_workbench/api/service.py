@@ -117,10 +117,8 @@ class TaskService:
         interrupted = await self._c.repository.mark_interrupted()
         for state in await self._c.repository.load_all():
             self.states[state.task.id] = state
-        # H3：每任务只加载最近 history_limit 条，避免启动时全量读入内存
-        for task_id, events in (
-            await self._c.event_store.load_all(limit_per_task=self._c.settings.history_limit)
-        ).items():
+        # Counters need the complete event stream; MessageBus retains only the recent window.
+        for task_id, events in (await self._c.event_store.load_all()).items():
             self.bus.load_history(task_id, events)
         if interrupted:
             logger.info("tasks marked interrupted on startup", task_ids=interrupted)
@@ -211,6 +209,9 @@ class TaskService:
         self._c.llm_metrics.forget(task_id)
         self.states.pop(task_id, None)
         self.runners.pop(task_id, None)
+        self._task_locks.pop(task_id, None)
+        self._resuming.discard(task_id)
+        self._user_cancelled.discard(task_id)
 
     async def gc(self, retention_days: int | None = None) -> dict[str, Any]:
         """HYG-05：清理超过保留期的终态任务（DB 行 + 产物目录）.
@@ -253,19 +254,21 @@ class TaskService:
         return state.task
 
     async def start(self, task_id: str) -> Task:
-        state = self.get(task_id)
-        if state.task.status is not TaskStatus.PENDING:
-            raise TaskConflict("task already started")
-        try:
-            await self._c.repository.save(state)
-        except Exception:
-            state.set_status(TaskStatus.PENDING)
-            raise
-        state.set_status(TaskStatus.RUNNING)
-        await self._c.repository.save(state)
-        structlog.contextvars.bind_contextvars(task_id=task_id)
-        self._launch(state)
-        return state.task
+        lock = self._task_locks.setdefault(task_id, asyncio.Lock())
+        async with lock:
+            state = self.get(task_id)
+            if state.task.status is not TaskStatus.PENDING:
+                raise TaskConflict("task already started")
+            # Own the transition before the first await: a second caller sees RUNNING.
+            state.set_status(TaskStatus.RUNNING)
+            try:
+                await self._c.repository.save(state)
+                structlog.contextvars.bind_contextvars(task_id=task_id)
+                self._launch(state)
+            except Exception:
+                state.set_status(TaskStatus.PENDING)
+                raise
+            return state.task
 
     async def resume(self, task_id: str) -> Task:
         """FUNC-04：从仓库加载 plan/results，只续跑未完成的子任务."""
@@ -273,6 +276,12 @@ class TaskService:
         if task_id in self._resuming:
             raise TaskConflict("task resume already in progress")
         self._resuming.add(task_id)
+        lock = self._task_locks.setdefault(task_id, asyncio.Lock())
+        try:
+            await lock.acquire()
+        except BaseException:
+            self._resuming.discard(task_id)
+            raise
         try:
             current = self.get(task_id)
             runner = self.runners.get(task_id)
@@ -304,6 +313,7 @@ class TaskService:
             self._launch(state)
             return state.task
         finally:
+            lock.release()
             self._resuming.discard(task_id)
 
     def cancel(self, task_id: str) -> None:
@@ -326,6 +336,10 @@ class TaskService:
             runner.cancel()
         if self.runners:
             await asyncio.gather(*self.runners.values(), return_exceptions=True)
+        # Task done callbacks run on the next loop turn and register the finalizers.
+        # Yield once before snapshotting the set, otherwise shutdown can close SQLite
+        # while a just-created finalizer is still writing on its worker thread.
+        await asyncio.sleep(0)
         if self._finalizers:
             await asyncio.gather(*tuple(self._finalizers), return_exceptions=True)
 
@@ -350,7 +364,7 @@ class TaskService:
                     result = await self.gc()
                     if result["removed"]:
                         logger.info("periodic gc removed tasks", removed=result["removed"])
-                except Exception as exc:  # noqa: BLE001 -- 周期任务异常只记录，不致死
+                except Exception as exc:  # noqa: BLE001 -- periodic GC must stay alive
                     logger.error("periodic gc failed", error=str(exc))
                 await asyncio.sleep(3600)  # 每小时一次
         except asyncio.CancelledError:

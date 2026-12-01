@@ -18,3 +18,11 @@ docs
 ops/env/*.env
 .env
 .env.*
+# 本地 AI 开发工具痕迹不进入构建上下文（C-E-009）
+.agents
+.claude
+.codex
+.impeccable
+.qoder
+frontend/.impeccable
+backend/reports

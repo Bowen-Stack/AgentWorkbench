@@ -17,7 +17,7 @@ from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
 from agent_workbench.core import approval
 from agent_workbench.core.models import EventType
-from agent_workbench.security.http import REPORT_CSP, ReportCSPMiddleware
+from agent_workbench.security.http import APP_CSP, REPORT_CSP, SecurityHeadersMiddleware
 from agent_workbench.security.redact import redact_event_payload, redact_payload
 from agent_workbench.security.retention import (
     DEFAULT_RETENTION_DAYS,
@@ -63,7 +63,7 @@ def test_redact_payload_key_match_is_word_boundary_based() -> None:
         }
     )
     assert out["apikey"] == "***redacted***"
-    assert out["passwd"] == "***redacted***"  # noqa: S105
+    assert out["passwd"] == "***redacted***"
     assert out["accessKey"] == "***redacted***"
     assert out["tokenizer"] == "keep"
     assert out["monkey"] == "keep"
@@ -95,26 +95,17 @@ def test_approval_uses_security_redact() -> None:
 
 
 def test_retention_days_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AW_TRACE_RETENTION_DAYS", raising=False)
-    assert retention_days() == DEFAULT_RETENTION_DAYS
+    # C-H-004：AW_TRACE_RETENTION_DAYS 从未接入生产，已移除；保留期与 Settings.retention_days 同源
     monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "7")
-    assert retention_days() == 7
-    assert retention_days(Settings(artifacts_dir=Path("."))) == 7
-
-    class WithField:
-        trace_retention_days = 3
-
-    assert retention_days(WithField()) == 3
+    assert retention_days() == DEFAULT_RETENTION_DAYS
+    assert retention_days(Settings(artifacts_dir=Path("."))) == DEFAULT_RETENTION_DAYS
+    settings = Settings(artifacts_dir=Path("."), retention_days=5)
+    assert retention_days(settings) == 5
 
     class GeneralRetention:
         retention_days = 9
 
-    monkeypatch.delenv("AW_TRACE_RETENTION_DAYS", raising=False)
     assert retention_days(GeneralRetention()) == 9
-    monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "not-a-number")
-    assert retention_days() == DEFAULT_RETENTION_DAYS
-    monkeypatch.setenv("AW_TRACE_RETENTION_DAYS", "0")
-    assert retention_days() == DEFAULT_RETENTION_DAYS
 
 
 def test_purge_expired_traces(tmp_path: Path) -> None:
@@ -149,7 +140,7 @@ def test_purge_expired_traces(tmp_path: Path) -> None:
 
 def test_report_csp_middleware_paths() -> None:
     app = FastAPI()
-    app.add_middleware(ReportCSPMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
 
     @app.get("/api/v1/tasks/{task_id}/report")
     async def report(task_id: str) -> dict[str, str]:
@@ -163,8 +154,15 @@ def test_report_csp_middleware_paths() -> None:
     resp = client.get("/api/v1/tasks/abc123/report")
     assert resp.headers["content-security-policy"] == REPORT_CSP
     assert "img-src 'self' data:" in resp.headers["content-security-policy"]
-    assert "content-security-policy" not in client.get("/healthz").headers
-    assert "content-security-policy" not in client.get("/api/v1/tasks/abc123/report/extra").headers
+    assert resp.headers["x-frame-options"] == "DENY"
+    # C-G-003：所有浏览器可达路径都必须有反点击劫持头
+    health = client.get("/healthz")
+    assert health.headers["content-security-policy"] == APP_CSP
+    assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
+    assert health.headers["x-frame-options"] == "DENY"
+    extra = client.get("/api/v1/tasks/abc123/report/extra")
+    assert extra.headers["content-security-policy"] == APP_CSP
+    assert extra.headers["x-frame-options"] == "DENY"
 
 
 async def test_report_response_carries_csp(tmp_path: Path) -> None:
@@ -178,7 +176,9 @@ async def test_report_response_carries_csp(tmp_path: Path) -> None:
             task_id = created.json()["id"]
             resp = await client.get(f"/api/v1/tasks/{task_id}/report")
             assert resp.headers["content-security-policy"] == REPORT_CSP
-            assert "content-security-policy" not in (await client.get("/healthz")).headers
+            health = await client.get("/healthz")
+            assert health.headers["content-security-policy"] == APP_CSP
+            assert health.headers["x-frame-options"] == "DENY"
 
 
 # ---- SEC-11：统计拆分 ----

@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from agent_workbench.mcp.rpc import Request, Response
@@ -82,6 +84,44 @@ async def test_stdio_send_after_close_raises() -> None:
     await transport.close()
     with pytest.raises(TransportError):
         await transport.send(Request(id=1, method="ping"))
+
+
+@pytest.mark.asyncio
+async def test_stdio_reader_exit_reason_surfaces_to_pending_request() -> None:
+    """C-H-003：读取失败/退出原因必须传递给等待中的请求，而不是通用断言."""
+    started = asyncio.Event()
+
+    async def readline() -> bytes:
+        started.set()
+        await asyncio.sleep(3600)
+        return b""
+
+    async def write(data: bytes) -> None:
+        return None
+
+    transport = StdioTransport(readline=readline, write=write)
+    sender = asyncio.create_task(transport.send(Request(id=1, method="ping")))
+    await started.wait()
+    transport._reader_task.cancel()
+    with pytest.raises(TransportError) as exc_info:
+        await sender
+    assert "stdio reader terminated" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_stdio_invalid_line_is_skipped_and_logged(capsys: pytest.CaptureFixture[str]) -> None:
+    lines = [b"not-json\r\n", b'{"jsonrpc":"2.0","id":6,"result":"after"}\n']
+
+    async def readline() -> bytes:
+        return lines.pop(0) if lines else b""
+
+    async def write(data: bytes) -> None:
+        return None
+
+    transport = StdioTransport(readline=readline, write=write)
+    response = await transport.send(Request(id=6, method="ping"))
+    assert response.result == "after"
+    assert "message decoding failed" in capsys.readouterr().out
 
 
 # ---- http：SSE / JSON 解析 ----
