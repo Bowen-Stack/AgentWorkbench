@@ -1,6 +1,5 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@config '../tailwind.config.js';
 
 :root {
   --bg: #f3f4f2;
@@ -98,12 +97,6 @@ summary:focus-visible,
   .btn.ghost:hover:not(:disabled) {
     background: rgba(13, 17, 23, 0.04);
   }
-  .btn-hud {
-    @apply btn;
-  }
-  .btn-ghost {
-    @apply btn ghost;
-  }
   .glass {
     background: var(--panel);
     backdrop-filter: blur(24px);
@@ -113,9 +106,6 @@ summary:focus-visible,
       0 30px 80px rgba(13, 17, 23, 0.12),
       inset 0 1px 0 rgba(255, 255, 255, 0.9);
     will-change: transform;
-  }
-  .frosted {
-    @apply glass;
   }
   .pill {
     border: 1px solid var(--line);

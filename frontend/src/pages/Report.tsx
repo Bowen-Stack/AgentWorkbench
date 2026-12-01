@@ -22,7 +22,7 @@ export function Report() {
             <p className="micro">报告 · {id?.slice(0, 8)}</p>
             <h2 className="mt-1 font-tech text-lg font-semibold text-ink">研究结论报告</h2>
           </div>
-          <Link to={`/task/${id}`} className="btn-ghost">
+          <Link to={`/task/${id}`} className="btn ghost">
             ◂ 返回控制台
           </Link>
         </header>

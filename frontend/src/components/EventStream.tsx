@@ -69,10 +69,10 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
       </pre>
       {error && <p className="mt-2 font-mono text-[11px] text-danger">审批失败：{error}</p>}
       <div className="mt-2.5 flex gap-2">
-        <button disabled={busy} onClick={() => decide('approve')} className="btn-hud">
+        <button disabled={busy} onClick={() => decide('approve')} className="btn">
           {armed ? '确认批准' : '批准'}
         </button>
-        <button disabled={busy} onClick={() => decide('reject')} className="btn-ghost">
+        <button disabled={busy} onClick={() => decide('reject')} className="btn ghost">
           拒绝
         </button>
       </div>
