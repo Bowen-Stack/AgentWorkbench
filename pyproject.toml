@@ -16,7 +16,7 @@ dependencies = [
     # SEC-12：HTML 净化改用真正的解析器（bs4 + lxml），正则净化存在未闭合标签绕过
     "beautifulsoup4>=4.12,<5",
     "lxml>=5.2,<7",
-    "openai>=1.40,<2",
+    "openai>=1.40,<4",
     "pydantic>=2.7,<3",
     "pydantic-settings>=2.3,<3",
     "typer>=0.12,<1",
