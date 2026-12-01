@@ -38,7 +38,20 @@ jobs:
           pip install -e . --no-deps
       - name: Install chromium (Linux)
         if: runner.os == 'Linux'
-        run: python -m playwright install --with-deps chromium
+        run: |
+          # Ubuntu package mirrors can fail transiently; retry the complete
+          # installation so neither system dependencies nor the browser are skipped.
+          for attempt in 1 2 3; do
+            if python -m playwright install --with-deps chromium; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Chromium installation attempt $attempt failed; retrying in 30 seconds."
+              sleep 30
+            fi
+          done
+          echo "::error::Chromium installation failed after 3 attempts."
+          exit 1
       - name: Install chromium (Windows)
         if: runner.os == 'Windows'
         run: python -m playwright install chromium
