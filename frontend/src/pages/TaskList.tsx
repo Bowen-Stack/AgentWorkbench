@@ -724,11 +724,7 @@ export function TaskList() {
                 >
                   ← 上一页
                 </button>
-                <button
-                  className="pill"
-                  disabled={!hasMore}
-                  onClick={() => setPage((p) => p + 1)}
-                >
+                <button className="pill" disabled={!hasMore} onClick={() => setPage((p) => p + 1)}>
                   下一页 →
                 </button>
               </div>

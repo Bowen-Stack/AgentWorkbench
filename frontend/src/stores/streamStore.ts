@@ -36,9 +36,7 @@ export const useStreamStore = create<StreamState>((set) => ({
     set((state) => {
       // M6: events are mostly in order; only sort the small incoming batch
       // (dedup by seq), then append to the already-sorted history.
-      const fresh = incoming
-        .filter((e) => e.seq > state.lastSeq)
-        .sort((a, b) => a.seq - b.seq)
+      const fresh = incoming.filter((e) => e.seq > state.lastSeq).sort((a, b) => a.seq - b.seq)
       if (fresh.length === 0) return state
       // M9: a gap exists when any incoming seq skips ahead of the previous one
       const hasGap = fresh.some((e, i, arr) => {

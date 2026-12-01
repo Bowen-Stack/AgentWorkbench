@@ -99,4 +99,3 @@ export const api = {
   getReport: (id: string) =>
     request<{ task_id: string; markdown: string }>(`/api/v1/tasks/${id}/report`),
 }
-

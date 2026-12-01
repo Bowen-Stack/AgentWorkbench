@@ -122,7 +122,12 @@ function groupStreamEvents(events: AgentEvent[]): StreamGroup[] {
       last.text += delta
       last.lastSeq = event.seq
     } else {
-      groups.push({ agent: event.agent ?? 'system', text: delta, firstSeq: event.seq, lastSeq: event.seq })
+      groups.push({
+        agent: event.agent ?? 'system',
+        text: delta,
+        firstSeq: event.seq,
+        lastSeq: event.seq,
+      })
     }
   }
   return groups
@@ -177,7 +182,10 @@ export function EventStream({ taskId, events }: EventStreamProps) {
               </p>
               <p className="mt-0.5 whitespace-pre-wrap text-xs leading-5 text-ink/80">
                 {group.text}
-                <span aria-hidden="true" className="ml-0.5 inline-block h-3 w-[2px] animate-pulse bg-brand align-middle" />
+                <span
+                  aria-hidden="true"
+                  className="ml-0.5 inline-block h-3 w-[2px] animate-pulse bg-brand align-middle"
+                />
               </p>
             </div>
           </Row>
