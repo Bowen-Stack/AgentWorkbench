@@ -10,10 +10,11 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-from app.config import get_settings
 from typer.testing import CliRunner
 
-cli_mod = import_module("app.cli.app")
+from agent_workbench.config import get_settings
+
+cli_mod = import_module("agent_workbench.cli.app")
 
 runner = CliRunner()
 API = "http://127.0.0.1:8000"
@@ -77,7 +78,8 @@ def test_ensure_server_autospawns_uvicorn(monkeypatch: pytest.MonkeyPatch) -> No
     cli_mod._ensure_server(API)
     assert len(calls) == 1
     assert "uvicorn" in calls[0]
-    assert "app.api.main:app" in calls[0]
+    assert "agent_workbench.api.main:create_app" in calls[0]
+    assert "--factory" in calls[0]
 
 
 def test_render_event_failure_detail(capsys: pytest.CaptureFixture) -> None:

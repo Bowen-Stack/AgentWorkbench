@@ -107,7 +107,7 @@ export function EventMix({ events }: { events: AgentEvent[] }) {
       </ResponsiveContainer>
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
         <span className="font-mono text-lg text-ink">{events.length}</span>
-        <span className="micro">events</span>
+        <span className="micro">事件</span>
       </div>
     </div>
   )
@@ -115,24 +115,24 @@ export function EventMix({ events }: { events: AgentEvent[] }) {
 
 export function LatencyBars({ items }: { items: { name: string; ms: number }[] }) {
   if (items.length === 0) {
-    return <p className="py-4 text-center font-mono text-[10px] text-mut">no tool calls yet</p>
+    return <p className="py-4 text-center font-mono text-[10px] text-muted">暂无工具调用</p>
   }
   const max = Math.max(...items.map((i) => i.ms), 1)
   return (
     <div className="space-y-2">
       {items.slice(-8).map((item, index) => (
         <div key={`${item.name}-${index}`} className="flex items-center gap-2">
-          <span className="w-32 truncate font-mono text-[10px] text-mut">{item.name}</span>
-          <div className="h-1.5 flex-1 rounded-full bg-electric/10">
+          <span className="w-32 truncate font-mono text-[10px] text-muted">{item.name}</span>
+          <div className="h-1.5 flex-1 rounded-full bg-brand/10">
             <div
-              className="h-full rounded-full bg-electric/70"
+              className="h-full rounded-full bg-brand/70"
               style={{
                 width: `${Math.max(4, (item.ms / max) * 100)}%`,
                 boxShadow: '0 0 8px rgba(79,70,229,0.3)',
               }}
             />
           </div>
-          <span className="w-12 text-right font-mono text-[10px] text-ink2">{item.ms}ms</span>
+          <span className="w-12 text-right font-mono text-[10px] text-ink-soft">{item.ms}ms</span>
         </div>
       ))}
     </div>

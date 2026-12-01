@@ -1,36 +1,44 @@
-/** @type {import('tailwindcss').Config} */
+/**
+ * PRISM design tokens (FE-07: semantic naming).
+ *
+ * Surfaces & text:
+ *   paper      page background          #f3f4f2
+ *   surface    card / panel background  #fbfbf9
+ *   ink        primary text             #0d1117
+ *   ink-soft   secondary text           #5b6270
+ *   muted      tertiary text (AA >=4.5:1 on paper, FE-01)  #656c7a
+ *
+ * Accents:
+ *   brand          primary indigo accent            #4f46e5
+ *   accent         cyan accent (decorative)         #0ea5e9
+ *   accent-text    AA-safe cyan for text             #0e7490
+ *   lime           highlight on dark surfaces        #c6f24e
+ *   warning        amber (decorative borders/LEDs)   #f59e0b
+ *   warning-text   AA-safe amber for text            #b45309
+ *   danger         AA-safe rose for text             #be123c
+ *
+ * The old misleading aliases (teal=indigo, frost=ink, slate, space/hull/panel,
+ * amberink/cyanink/roseink, …) were removed; components use the semantic names.
+ * Agent-specific accents live in src/lib/agents.ts (AGENT_* COLORS).
+ * @type {import('tailwindcss').Config}
+ */
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {
-        /* PRISM palette */
         paper: '#f3f4f2',
-        card: '#fbfbf9',
+        surface: '#fbfbf9',
         ink: '#0d1117',
-        ink2: '#5b6270',
-        /* FE-01: #8a9099 was 2.9:1 on paper; #656c7a reaches WCAG AA (>=4.5:1). */
-        mut: '#656c7a',
-        electric: '#4f46e5',
+        'ink-soft': '#5b6270',
+        muted: '#656c7a',
+        brand: '#4f46e5',
         accent: '#0ea5e9',
+        'accent-text': '#0e7490',
         lime: '#c6f24e',
+        warning: '#f59e0b',
+        'warning-text': '#b45309',
         danger: '#be123c',
-
-        /* semantic aliases kept for existing components */
-        space: '#f3f4f2',
-        hull: '#fbfbf9',
-        panel: '#fbfbf9',
-        teal: '#4f46e5',
-        cyan: '#0ea5e9',
-        amber: '#f59e0b',
-        rose: '#e11d48',
-        /* FE-01: AA-compliant dark text variants of the bright accents above. */
-        amberink: '#b45309',
-        cyanink: '#0e7490',
-        roseink: '#be123c',
-        violet: '#7c3aed',
-        frost: '#0d1117',
-        slate: '#656c7a',
       },
       fontFamily: {
         sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],

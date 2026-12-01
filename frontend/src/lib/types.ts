@@ -1,18 +1,29 @@
-export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
-export type TaskMode = 'run' | 'research'
+/**
+ * ARCH-09: API shapes are derived from the FastAPI OpenAPI schema via
+ * `npm run types:generate` (openapi-typescript → ./api-types.ts).
+ * Only types the schema does not describe (SSE payloads, the untyped /stats
+ * dict, frontend projections) are declared here by hand.
+ */
+import type { components } from './api-types'
+
+/** Backend enum — now includes `interrupted` (P1 resume support). */
+export type TaskStatus = components['schemas']['TaskStatus']
+export type TaskMode = components['schemas']['Task']['mode']
+
+/**
+ * OpenAPI marks id/created_at/updated_at optional because the pydantic model
+ * has defaults; every task returned by the API carries them, so tighten here.
+ */
+export type Task = Required<components['schemas']['Task']>
+export type TaskCreate = components['schemas']['TaskCreate']
+export type ApprovalDecision = components['schemas']['ApprovalDecision']
+
+/* ---- Not in the OpenAPI schema (SSE event payloads / untyped responses) ---- */
+
 export type RiskLevel = 'low' | 'high'
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout'
 
-export interface Task {
-  id: string
-  title: string
-  goal: string
-  mode: TaskMode
-  status: TaskStatus
-  created_at: string
-  updated_at: string
-}
-
+/** Frontend projection of tool.called + tool.result/tool.failed SSE payloads. */
 export interface ToolCall {
   id: string
   name: string
@@ -25,6 +36,7 @@ export interface ToolCall {
   tokens?: number | null
 }
 
+/** SSE `data:` payload (backend AgentEvent.model_dump_json()). */
 export interface AgentEvent {
   id: string
   task_id: string
@@ -35,6 +47,7 @@ export interface AgentEvent {
   ts: string
 }
 
+/** /api/v1/stats returns an untyped dict; keep in sync with backend State.stats(). */
 export interface RecentEvent {
   task_id: string
   type: string
@@ -62,6 +75,8 @@ export interface Stats {
   max_steps: number
   concurrency: number
 }
+
+/* ---- Frontend-only helpers ---- */
 
 export const TERMINAL_EVENTS = ['task.completed', 'task.failed', 'task.cancelled'] as const
 

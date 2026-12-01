@@ -16,6 +16,7 @@ const STATUS_COLOR: Record<TaskStatus, string> = {
   completed: '#4f46e5',
   failed: '#e11d48',
   cancelled: '#e11d48',
+  interrupted: '#f59e0b',
 }
 
 const STATUS_TEXT_COLOR: Record<TaskStatus, string> = {
@@ -24,6 +25,7 @@ const STATUS_TEXT_COLOR: Record<TaskStatus, string> = {
   completed: '#4f46e5',
   failed: '#be123c',
   cancelled: '#be123c',
+  interrupted: '#b45309',
 }
 
 const STATUS_ICON: Record<TaskStatus, string> = {
@@ -32,9 +34,10 @@ const STATUS_ICON: Record<TaskStatus, string> = {
   completed: '✓',
   failed: '✕',
   cancelled: '⊘',
+  interrupted: '⏸',
 }
 
-const FILTERS = ['All', 'Researcher', 'Coder', 'Reports'] as const
+const FILTERS = ['全部', '调研', '代码', '报告'] as const
 
 type GalleryItem = {
   id: string
@@ -72,7 +75,7 @@ function RingProgress({ value }: { value: number }) {
     <div
       className="ring"
       style={{
-        background: `conic-gradient(var(--electric) 0 ${pct}%, rgba(79,70,229,.12) ${pct}%)`,
+        background: `conic-gradient(var(--brand) 0 ${pct}%, rgba(79,70,229,.12) ${pct}%)`,
       }}
     >
       <i>{Math.round(pct)}%</i>
@@ -85,9 +88,16 @@ export function TaskList() {
   const navigate = useNavigate()
   const [goal, setGoal] = useState('')
   const [mode, setMode] = useState<TaskMode>('research')
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All')
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>('全部')
+  // L30：分页状态，列表按 limit/offset 拉取，避免一次性加载全量
+  const pageSize = 50
+  const [page, setPage] = useState(0)
 
-  const tasks = useQuery({ queryKey: ['tasks'], queryFn: api.listTasks, refetchInterval: 3000 })
+  const tasks = useQuery({
+    queryKey: ['tasks', pageSize, page],
+    queryFn: () => api.listTasks({ limit: pageSize, offset: page * pageSize }),
+    refetchInterval: 3000,
+  })
   const stats = useQuery({ queryKey: ['stats'], queryFn: api.getStats, refetchInterval: 2000 })
 
   const create = useMutation({
@@ -100,7 +110,8 @@ export function TaskList() {
     },
   })
 
-  const all = tasks.data ?? []
+  // L30：稳定 all 引用，避免每次渲染新建空数组导致下游 useMemo 失效
+  const all = useMemo(() => tasks.data ?? [], [tasks.data])
   const s = stats.data
   const successRate = s && s.tasks > 0 ? (s.completed / s.tasks) * 100 : null
   // 环形图展示「预算健康度」：剩余额度占比，越满越健康。
@@ -109,12 +120,12 @@ export function TaskList() {
     : null
 
   const telemetry = [
-    { label: 'missions', value: s?.tasks ?? 0 },
-    { label: 'completed', value: s?.completed ?? 0 },
-    { label: 'running', value: s?.running ?? 0, led: '#0ea5e9' },
+    { label: '任务', value: s?.tasks ?? 0 },
+    { label: '已完成', value: s?.completed ?? 0 },
+    { label: '运行中', value: s?.running ?? 0, led: '#0ea5e9' },
     { label: 'tokens', value: s?.tokens ?? 0 },
-    { label: 'events', value: s?.events ?? 0 },
-    { label: 'blocked inj', value: s?.injections ?? 0, led: '#f59e0b' },
+    { label: '事件', value: s?.events ?? 0 },
+    { label: '拦截注入', value: s?.injections ?? 0, led: '#f59e0b' },
   ]
 
   const sparkValues = (s?.latencies ?? []).slice(-22).map((l) => l.ms)
@@ -122,21 +133,28 @@ export function TaskList() {
   const sparkHeights =
     sparkValues.length >= 2 ? sparkValues.map((v) => 18 + (v / sparkMax) * 82) : []
 
-  const taskItems: GalleryItem[] = all.map((task) => ({
-    id: task.id,
-    title: task.title,
-    sub: `${task.mode} · ${task.status} · ${new Date(task.created_at).toLocaleDateString()}`,
-    cat:
-      task.status === 'completed' ? 'Reports' : task.mode === 'research' ? 'Researcher' : 'Coder',
-    color: '#4f46e5',
-    grad: 'linear-gradient(135deg,#e0e7ff,#cffafe)',
-    ink: '#312e81',
-    href: `/task/${task.id}`,
-  }))
+  // L30：taskItems 一并纳入 useMemo，避免每次渲染新建数组导致下游 memo 失效
+  const taskItems: GalleryItem[] = useMemo(
+    () =>
+      all.map((task) => ({
+        id: task.id,
+        title: task.title,
+        sub: `${task.mode} · ${task.status} · ${new Date(task.created_at).toLocaleDateString()}`,
+        cat: task.status === 'completed' ? '报告' : task.mode === 'research' ? '调研' : '代码',
+        color: '#4f46e5',
+        grad: 'linear-gradient(135deg,#e0e7ff,#cffafe)',
+        ink: '#312e81',
+        href: `/task/${task.id}`,
+      })),
+    [all],
+  )
 
   const galleryItems = useMemo(() => {
-    return filter === 'All' ? taskItems : taskItems.filter((item) => item.cat === filter)
+    return filter === '全部' ? taskItems : taskItems.filter((item) => item.cat === filter)
   }, [taskItems, filter])
+
+  // L30：当前页是否还有更多（等于页大小时可能还有下一页）
+  const hasMore = all.length === pageSize
 
   const terminalLines = useMemo(() => {
     const recent = s?.recent ?? []
@@ -156,7 +174,7 @@ export function TaskList() {
           <div>
             <span className="kicker micro">
               <i />
-              SELF-BUILT MULTI-AGENT RESEARCH ENGINE
+              自研多 Agent 研究引擎
             </span>
             <h1 className="display mt-[26px] text-[clamp(44px,6.1vw,86px)] font-bold leading-[.98] tracking-tight2">
               <span className="block overflow-hidden">
@@ -164,7 +182,7 @@ export function TaskList() {
                   className="block"
                   style={{ animation: 'rise .9s cubic-bezier(.16,.84,.3,1) both' }}
                 >
-                  Search &apos;n find the
+                  看清每个答案
                 </span>
               </span>
               <span className="block overflow-hidden">
@@ -172,7 +190,7 @@ export function TaskList() {
                   className="block"
                   style={{ animation: 'rise .9s .09s cubic-bezier(.16,.84,.3,1) both' }}
                 >
-                  <span className="text-mut">intelligence</span> behind
+                  背后的<span className="text-muted">智能</span>
                 </span>
               </span>
               <span className="block overflow-hidden">
@@ -180,14 +198,14 @@ export function TaskList() {
                   className="block"
                   style={{ animation: 'rise .9s .18s cubic-bezier(.16,.84,.3,1) both' }}
                 >
-                  <span className="text-electric">every answer.</span>
+                  <span className="text-brand">如何诞生。</span>
                 </span>
               </span>
             </h1>
             <div className="mt-[30px] flex flex-wrap items-end gap-8">
               <div>
                 <p
-                  className="max-w-[440px] text-[14.5px] leading-[1.85] text-ink2"
+                  className="max-w-[440px] text-[14.5px] leading-[1.85] text-ink-soft"
                   style={{ animation: 'fadeUp .9s .3s both' }}
                 >
                   监督式多 Agent 协作，把「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」变成一条
@@ -231,8 +249,8 @@ export function TaskList() {
                     />
                   ))}
                 </div>
-                <div className="text-xs text-ink2">
-                  <CountUp value={s?.tasks ?? 0} /> missions tracked
+                <div className="text-xs text-ink-soft">
+                  <CountUp value={s?.tasks ?? 0} /> 个任务跟踪中
                 </div>
               </div>
             </div>
@@ -254,13 +272,13 @@ export function TaskList() {
                   <i className="h-[9px] w-[9px] rounded-full bg-[#d7dade]" />
                   <i className="h-[9px] w-[9px] rounded-full bg-[#d7dade]" />
                 </div>
-                <span className="mx-auto rounded-lg bg-paper px-4 py-[5px] font-mono text-[10px] text-mut">
-                  agentworkbench · local console
+                <span className="mx-auto rounded-lg bg-paper px-4 py-[5px] font-mono text-[10px] text-muted">
+                  agentworkbench · 本地控制台
                 </span>
               </div>
               <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-[1.3fr_1fr]">
                 <div className="rounded-[14px] border border-[var(--line)] bg-white/55 p-4">
-                  <h4 className="display mb-2.5 text-sm">Tool latency (ms)</h4>
+                  <h4 className="display mb-2.5 text-sm">工具延迟（ms）</h4>
                   {sparkHeights.length >= 2 ? (
                     <div className="spark">
                       {sparkHeights.map((height, index) => (
@@ -271,15 +289,15 @@ export function TaskList() {
                       ))}
                     </div>
                   ) : (
-                    <p className="py-4 text-center font-mono text-[10px] text-mut">
-                      no latency samples yet
+                    <p className="py-4 text-center font-mono text-[10px] text-muted">
+                      暂无延迟采样
                     </p>
                   )}
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {AGENT_ORDER.map((agent) => (
                       <span
                         key={agent}
-                        className="rounded-md border border-[var(--line)] px-2 py-1 font-mono text-[10px] uppercase text-ink2"
+                        className="rounded-md border border-[var(--line)] px-2 py-1 font-mono text-[10px] uppercase text-ink-soft"
                       >
                         {agent}
                       </span>
@@ -287,20 +305,20 @@ export function TaskList() {
                   </div>
                 </div>
                 <div className="rounded-[14px] border border-[var(--line)] bg-white/55 p-4">
-                  <h4 className="display mb-2.5 text-sm">Agent fleet</h4>
+                  <h4 className="display mb-2.5 text-sm">Agent 编队</h4>
                   {AGENT_ORDER.map((agent) => {
                     const a = s?.per_agent[agent]
                     return (
                       <div key={agent} className="statline">
                         <span>{agent}</span>
                         <b className="font-mono" style={{ color: AGENT_TEXT_COLORS[agent] }}>
-                          {(a?.steps ?? 0) > 0 ? 'ACTIVE' : 'IDLE'}
+                          {(a?.steps ?? 0) > 0 ? '活跃' : '空闲'}
                         </b>
                       </div>
                     )
                   })}
                   <div className="statline">
-                    <span>blocked inj.</span>
+                    <span>已拦截注入</span>
                     <b className="font-mono text-danger">{s?.injections ?? 0}</b>
                   </div>
                 </div>
@@ -312,7 +330,7 @@ export function TaskList() {
             {s && successRate !== null && budgetPct !== null ? (
               <>
                 <div>
-                  <p className="micro">MISSION SUCCESS RATE</p>
+                  <p className="micro">任务成功率</p>
                   <div className="display text-[46px] font-bold leading-none tracking-tight">
                     <CountUp value={successRate} suffix="%" decimals={1} />
                   </div>
@@ -321,19 +339,19 @@ export function TaskList() {
                   <RingProgress value={budgetPct} />
                 </div>
                 <div>
-                  <p className="micro">budget health</p>
-                  <p className="mt-1.5 text-xs text-ink2">
-                    {s.tokens.toLocaleString()} / {s.budget_tokens.toLocaleString()} tokens ·{' '}
-                    {s.tasks} missions total
+                  <p className="micro">预算健康度</p>
+                  <p className="mt-1.5 text-xs text-ink-soft">
+                    {s.tokens.toLocaleString()} / {s.budget_tokens.toLocaleString()} tokens · 共{' '}
+                    {s.tasks} 个任务
                   </p>
                 </div>
               </>
             ) : (
               <div className="grid h-full place-items-center py-6">
-                <p className="text-center font-mono text-[11px] leading-6 text-mut">
-                  no telemetry yet
+                <p className="text-center font-mono text-[11px] leading-6 text-muted">
+                  暂无遥测数据
                   <br />
-                  launch a mission to see real stats
+                  启动任务后展示真实统计
                 </p>
               </div>
             )}
@@ -345,12 +363,12 @@ export function TaskList() {
       <section id="console" className="wrap scroll-mt-24 pt-14">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4" data-rv>
           <div>
-            <p className="micro text-electric">01 // MISSION CONTROL</p>
+            <p className="micro text-brand">01 // 任务控制台</p>
             <h2 className="display mt-2 text-[38px] leading-tight tracking-tight">
-              Launch a <span className="text-electric">mission</span>
+              启动一个<span className="text-brand">研究任务</span>
             </h2>
           </div>
-          <p className="max-w-[340px] text-[13px] leading-[1.7] text-mut">
+          <p className="max-w-[340px] text-[13px] leading-[1.7] text-muted">
             输入研究目标，Supervisor 会规划、派发并汇总全过程。
           </p>
         </div>
@@ -374,25 +392,27 @@ export function TaskList() {
           <Reveal className="lg:col-span-7" delay={0.05}>
             <HudPanel
               index="01"
-              title="Launch task"
-              right={<span className="micro">offline mock ready</span>}
+              title="启动任务"
+              right={<span className="micro">离线 mock 就绪</span>}
               className="h-full"
             >
               <textarea
                 value={goal}
                 onChange={(event) => setGoal(event.target.value)}
                 rows={3}
+                aria-label="研究目标"
                 placeholder="研究目标，例如：调研 2026 年 LLM Agent 框架的技术趋势与选型对比"
-                className="w-full resize-none rounded-[10px] border border-[var(--line)] bg-white/60 px-3.5 py-2.5 text-sm text-ink placeholder:text-mut focus:border-electric/50"
+                className="w-full resize-none rounded-[10px] border border-[var(--line)] bg-white/60 px-3.5 py-2.5 text-sm text-ink placeholder:text-muted focus:border-brand/50"
               />
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <select
                   value={mode}
                   onChange={(event) => setMode(event.target.value as TaskMode)}
-                  className="rounded-[10px] border border-[var(--line)] bg-white/60 px-3 py-2 font-mono text-[11px] text-ink2 focus:border-electric/50"
+                  aria-label="任务模式"
+                  className="rounded-[10px] border border-[var(--line)] bg-white/60 px-3 py-2 font-mono text-[11px] text-ink-soft focus:border-brand/50"
                 >
-                  <option value="research">research · multi-agent</option>
-                  <option value="run">run · single loop</option>
+                  <option value="research">research · 多 Agent 协作</option>
+                  <option value="run">run · 单循环</option>
                 </select>
                 <Magnetic className="ml-auto">
                   <button
@@ -400,7 +420,7 @@ export function TaskList() {
                     onClick={() => create.mutate()}
                     className="btn"
                   >
-                    LAUNCH ▸
+                    启动 ▸
                   </button>
                 </Magnetic>
               </div>
@@ -412,7 +432,7 @@ export function TaskList() {
             </HudPanel>
           </Reveal>
           <Reveal className="lg:col-span-5" delay={0.1}>
-            <HudPanel index="02" title="Orbital track / budget" className="h-full">
+            <HudPanel index="02" title="预算轨道" className="h-full">
               <div className="grid grid-cols-2 items-center gap-4">
                 <Radar
                   blips={AGENT_ORDER.map((agent, index) => ({
@@ -422,9 +442,9 @@ export function TaskList() {
                   }))}
                 />
                 <div className="space-y-4">
-                  <Gauge value={s?.tokens ?? 0} max={s?.budget_tokens ?? 0} label="token budget" />
+                  <Gauge value={s?.tokens ?? 0} max={s?.budget_tokens ?? 0} label="token 预算" />
                   <div className="flex items-center gap-3">
-                    <span className="micro whitespace-nowrap">tool trace</span>
+                    <span className="micro whitespace-nowrap">工具轨迹</span>
                     <div className="flex-1">
                       <Sparkline values={(s?.latencies ?? []).map((l) => l.ms)} />
                     </div>
@@ -436,29 +456,27 @@ export function TaskList() {
           <Reveal className="lg:col-span-12" delay={0.1}>
             <HudPanel
               index="03"
-              title="Live feed"
-              right={<span className="micro">uptime {s?.uptime_s ?? 0}s</span>}
+              title="实时动态"
+              right={<span className="micro">已运行 {s?.uptime_s ?? 0}s</span>}
             >
               {(s?.recent ?? []).length === 0 ? (
-                <p className="py-3 text-center font-mono text-[10px] text-mut">
-                  awaiting telemetry…
-                </p>
+                <p className="py-3 text-center font-mono text-[10px] text-muted">等待遥测…</p>
               ) : (
                 <div className="grid gap-x-6 gap-y-1.5 md:grid-cols-2">
                   {(s?.recent ?? []).map((event) => (
                     <Link
                       key={`${event.task_id}-${event.seq}`}
                       to={`/task/${event.task_id}`}
-                      className="flex items-center gap-2 font-mono text-[10px] text-ink2 transition-colors hover:text-electric"
+                      className="flex items-center gap-2 font-mono text-[10px] text-ink-soft transition-colors hover:text-brand"
                     >
-                      <span className="text-mut">{event.ts.slice(11, 19)}</span>
+                      <span className="text-muted">{event.ts.slice(11, 19)}</span>
                       <span
                         className="h-1 w-1 rounded-full"
                         style={{ backgroundColor: AGENT_COLORS[event.agent ?? ''] ?? '#8a9099' }}
                       />
                       <span className="text-ink">{event.agent ?? 'system'}</span>
                       <span className="truncate">{event.type}</span>
-                      <span className="ml-auto text-mut">{event.task_id.slice(0, 6)}</span>
+                      <span className="ml-auto text-muted">{event.task_id.slice(0, 6)}</span>
                     </Link>
                   ))}
                 </div>
@@ -471,7 +489,7 @@ export function TaskList() {
       {/* ============ GALLERY ============ */}
       <section id="gallery" className="wrap scroll-mt-24">
         <div className="my-[56px] flex flex-wrap items-center gap-2" data-rv>
-          <span className="micro mr-1">FILTER</span>
+          <span className="micro mr-1">筛选</span>
           {FILTERS.map((item) => (
             <button
               key={item}
@@ -481,12 +499,12 @@ export function TaskList() {
               {item}
             </button>
           ))}
-          <span className="micro ml-auto">SORT: RECENT ↓</span>
+          <span className="micro ml-auto">排序：最新 ↓</span>
         </div>
 
         {galleryItems.length === 0 && (
-          <p className="py-10 text-center font-mono text-[11px] text-mut">
-            no missions yet · 在上方 MISSION CONTROL 输入目标即可启动第一条任务
+          <p className="py-10 text-center font-mono text-[11px] text-muted">
+            暂无任务 · 在上方任务控制台输入目标即可启动第一条任务
           </p>
         )}
         <div key={filter} className="gallery-cols" style={{ animation: 'fadeUp .35s both' }}>
@@ -498,7 +516,7 @@ export function TaskList() {
                   style={{ background: item.grad }}
                 >
                   <span className="label" style={{ color: item.ink }}>
-                    {item.cat.toUpperCase()}
+                    {item.cat}
                   </span>
                 </div>
                 <div className="relative z-[2] p-3.5">
@@ -506,21 +524,15 @@ export function TaskList() {
                     <h3 className="display text-sm">{item.title}</h3>
                     <span className="arrow">↗</span>
                   </div>
-                  <p className="mt-1.5 text-[11px] leading-[1.6] text-mut">{item.sub}</p>
+                  <p className="mt-1.5 text-[11px] leading-[1.6] text-muted">{item.sub}</p>
                 </div>
               </>
             )
             return (
               <TiltCard key={item.id} className="gallery-card">
-                {item.href.startsWith('/') ? (
-                  <Link to={item.href} className="block">
-                    {content}
-                  </Link>
-                ) : (
-                  <a href={item.href} className="block">
-                    {content}
-                  </a>
-                )}
+                <Link to={item.href} className="block">
+                  {content}
+                </Link>
               </TiltCard>
             )
           })}
@@ -531,25 +543,25 @@ export function TaskList() {
             <div className="v">
               <CountUp value={s?.events ?? 0} suffix="+" duration={1.4} />
             </div>
-            <div className="l">events streamed via SSE</div>
+            <div className="l">SSE 推送事件</div>
           </div>
           <div className="st">
             <div className="v">
               <CountUp value={s?.steps ?? 0} suffix="" duration={1.4} />
             </div>
-            <div className="l">agent steps executed</div>
+            <div className="l">Agent 执行步数</div>
           </div>
           <div className="st">
             <div className="v">
               <CountUp value={4} duration={1.4} />
             </div>
-            <div className="l">specialized agents 协作</div>
+            <div className="l">专职 Agent 协作</div>
           </div>
           <div className="st">
             <div className="v">
               <CountUp value={s?.injections ?? 0} duration={1.4} />
             </div>
-            <div className="l">injections blocked</div>
+            <div className="l">已拦截注入</div>
           </div>
         </div>
       </section>
@@ -558,26 +570,26 @@ export function TaskList() {
       <section id="caps" className="wrap scroll-mt-24">
         <div className="mb-6 mt-[66px] flex flex-wrap items-end justify-between gap-4" data-rv>
           <div>
-            <p className="micro text-electric">02 // CAPABILITIES</p>
+            <p className="micro text-brand">02 // 能力矩阵</p>
             <h2 className="display mt-2 text-[38px] tracking-tight">
-              Engineered for <span className="text-electric">trustworthy</span> research
+              为<span className="text-brand">可信</span>研究而设计
             </h2>
           </div>
-          <p className="max-w-[340px] text-[13px] leading-[1.7] text-mut">
+          <p className="max-w-[340px] text-[13px] leading-[1.7] text-muted">
             从编排到安全，每一层都为「可信」而设计。
           </p>
         </div>
 
         <div className="bento">
           <div className="b lg dark" data-rv>
-            <span className="num micro">01 / ORCHESTRATION</span>
+            <span className="num micro">01 / 编排</span>
             <h3 className="display mt-3.5 text-[19px] tracking-tight">监督式编排循环</h3>
             <p className="mt-2 text-[13px] leading-[1.8] text-white/60">
               Supervisor 规划 → 派发 → 汇总 → 评审。自研状态机 + 消息总线，角色-工具白名单，全程
               trace.jsonl 落盘可追溯。
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-2">
-              {['PLAN', 'DISPATCH', 'SYNTHESIZE', 'REVIEW'].map((step, index) => (
+              {['规划', '派发', '汇总', '评审'].map((step, index) => (
                 <span key={step} className="contents">
                   {index > 0 && <i className="not-italic text-white/60">→</i>}
                   <span>{step}</span>
@@ -586,37 +598,37 @@ export function TaskList() {
             </div>
           </div>
           <div className="b sm" data-rv>
-            <span className="num micro text-electric">02 / SECURITY</span>
+            <span className="num micro text-brand">02 / 安全</span>
             <h3 className="display mt-3.5 text-[19px] tracking-tight">纵深防御</h3>
-            <p className="mt-2 text-[13px] leading-[1.8] text-ink2">
+            <p className="mt-2 text-[13px] leading-[1.8] text-ink-soft">
               数据框架 + 净化 + fail-closed 审批，抵御不可信网页输入。
             </p>
           </div>
           <div className="b sm" data-rv>
-            <span className="num micro text-electric">03 / SANDBOX</span>
+            <span className="num micro text-brand">03 / 沙箱</span>
             <h3 className="display mt-3.5 text-[19px] tracking-tight">禁网沙箱</h3>
-            <p className="mt-2 text-[13px] leading-[1.8] text-ink2">
+            <p className="mt-2 text-[13px] leading-[1.8] text-ink-soft">
               每任务独立容器，network=none、只读根、资源上限。
             </p>
           </div>
           <div className="b sm" data-rv>
-            <span className="num micro text-electric">04 / EVAL</span>
+            <span className="num micro text-brand">04 / 评测</span>
             <h3 className="display mt-3.5 text-[19px] tracking-tight">可回放评测</h3>
-            <p className="mt-2 text-[13px] leading-[1.8] text-ink2">
+            <p className="mt-2 text-[13px] leading-[1.8] text-ink-soft">
               record/replay 确定性回放 + golden set judge 门禁。
             </p>
           </div>
           <div className="b lg" data-rv>
-            <span className="num micro text-electric">05 / TELEMETRY</span>
+            <span className="num micro text-brand">05 / 遥测</span>
             <h3 className="display mt-3.5 text-[19px] tracking-tight">真实遥测驱动</h3>
-            <p className="mt-2 text-[13px] leading-[1.8] text-ink2">
+            <p className="mt-2 text-[13px] leading-[1.8] text-ink-soft">
               所有仪表接 GET /api/v1/stats 与 SSE；断线指数退避重连，CLI
               与看板同屏，绝不展示装饰性假数据。
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-2">
               {['SSE', 'SQLITE WAL', 'LAST-EVENT-ID', 'SEQ DEDUP'].map((step, index) => (
                 <span key={step} className="contents">
-                  {index > 0 && <i className="not-italic text-mut">·</i>}
+                  {index > 0 && <i className="not-italic text-muted">·</i>}
                   <span>{step}</span>
                 </span>
               ))}
@@ -626,7 +638,7 @@ export function TaskList() {
 
         <div id="live" className="terminal mt-5 scroll-mt-24" data-rv>
           {terminalLines.length === 0 ? (
-            <div className="text-[#94a3b8]">awaiting telemetry… 启动任务后这里显示真实事件</div>
+            <div className="text-[#94a3b8]">等待遥测… 启动任务后这里显示真实事件</div>
           ) : (
             terminalLines.map((line, index) => (
               <div
@@ -646,34 +658,36 @@ export function TaskList() {
         <Reveal>
           <HudPanel
             index="04"
-            title="Mission log"
-            right={<span className="micro">{all.length} records</span>}
+            title="任务记录"
+            right={<span className="micro">{all.length} 条记录</span>}
           >
             <div className="overflow-x-auto">
               <table className="w-full text-left font-mono text-[11px]">
                 <thead>
                   <tr className="micro border-b border-[var(--line)]">
-                    <th className="py-2 pr-4 font-normal">idx</th>
-                    <th className="py-2 pr-4 font-normal">mission</th>
-                    <th className="py-2 pr-4 font-normal">mode</th>
-                    <th className="py-2 pr-4 font-normal">created</th>
-                    <th className="py-2 font-normal">status</th>
+                    <th className="py-2 pr-4 font-normal">序号</th>
+                    <th className="py-2 pr-4 font-normal">任务</th>
+                    <th className="py-2 pr-4 font-normal">模式</th>
+                    <th className="py-2 pr-4 font-normal">创建时间</th>
+                    <th className="py-2 font-normal">状态</th>
                   </tr>
                 </thead>
                 <tbody>
                   {all.map((task, index) => (
                     <tr
                       key={task.id}
-                      className="border-b border-[var(--line)] transition-colors hover:bg-electric/5"
+                      className="border-b border-[var(--line)] transition-colors hover:bg-brand/5"
                     >
-                      <td className="py-2.5 pr-4 text-mut">{String(index + 1).padStart(2, '0')}</td>
+                      <td className="py-2.5 pr-4 text-muted">
+                        {String(index + 1).padStart(2, '0')}
+                      </td>
                       <td className="max-w-[320px] truncate py-2.5 pr-4">
-                        <Link to={`/task/${task.id}`} className="text-ink hover:text-electric">
+                        <Link to={`/task/${task.id}`} className="text-ink hover:text-brand">
                           {task.title}
                         </Link>
                       </td>
-                      <td className="py-2.5 pr-4 text-ink2">{task.mode}</td>
-                      <td className="py-2.5 pr-4 text-ink2">
+                      <td className="py-2.5 pr-4 text-ink-soft">{task.mode}</td>
+                      <td className="py-2.5 pr-4 text-ink-soft">
                         {new Date(task.created_at).toLocaleString()}
                       </td>
                       <td className="py-2.5">
@@ -690,13 +704,30 @@ export function TaskList() {
                   ))}
                   {all.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="py-6 text-center text-mut">
-                        no missions yet · 输入上方目标即可启动第一条任务
+                      <td colSpan={5} className="py-6 text-center text-muted">
+                        暂无任务 · 输入上方目标即可启动第一条任务
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
+            </div>
+            <div className="mt-3 flex items-center justify-between">
+              <span className="micro text-muted">
+                第 {page + 1} 页 · 每页 {pageSize} 条
+              </span>
+              <div className="flex gap-2">
+                <button
+                  className="pill"
+                  disabled={page === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                >
+                  ← 上一页
+                </button>
+                <button className="pill" disabled={!hasMore} onClick={() => setPage((p) => p + 1)}>
+                  下一页 →
+                </button>
+              </div>
             </div>
           </HudPanel>
         </Reveal>

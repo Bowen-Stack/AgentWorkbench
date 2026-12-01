@@ -75,18 +75,26 @@ describe('TaskDetail polling (FE-05)', () => {
     expect(spy).toHaveBeenCalledTimes(1)
   })
 
-  it('stops refetching once a terminal SSE event arrived', async () => {
-    const spy = vi.spyOn(api, 'getTask').mockResolvedValue(task('running'))
+  it('refreshes stale task state after a terminal SSE event, then stops', async () => {
+    const spy = vi
+      .spyOn(api, 'getTask')
+      .mockResolvedValueOnce(task('running'))
+      .mockResolvedValue(task('completed'))
     useStreamStore.setState({ events: [terminalEvent], lastSeq: 9, terminal: true })
     renderDetail()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50)
     })
-    expect(screen.getByText('MISSION COMPLETE')).toBeInTheDocument()
+    expect(screen.getByText('任务完成')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /查看报告/ })).not.toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100)
+    })
+    expect(screen.getByRole('link', { name: /查看报告/ })).toBeInTheDocument()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(8000)
     })
-    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledTimes(2)
   })
 
   it('keeps polling while the task is still running', async () => {

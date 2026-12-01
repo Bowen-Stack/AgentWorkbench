@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
 
+# SEC-15 / TEST-06：最小权限 + 同分支旧运行自动取消 + 超时上限
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     strategy:
@@ -13,13 +21,21 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - name: Install
-        run: pip install -e ".[dev]"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install uv
+        run: pip install uv
+      - name: Install from lock (DEP-02)
+        run: |
+          uv export --frozen --no-hashes --all-extras -o requirements.lock
+          pip install -r requirements.lock
+          pip install -e . --no-deps
       - name: Install chromium (Linux)
         if: runner.os == 'Linux'
         run: python -m playwright install --with-deps chromium
@@ -27,13 +43,17 @@ jobs:
         if: runner.os == 'Windows'
         run: python -m playwright install chromium
       - name: Lint
-        run: ruff check backend
+        run: ruff check src backend/tests
       - name: Format check
-        run: ruff format --check backend
+        run: ruff format --check src backend/tests
       - name: Type check
-        run: mypy --strict backend/app/core backend/app/llm
+        run: mypy --strict src/agent_workbench
       - name: Layering
         run: lint-imports
+      - name: Dependency audit (pip-audit / OSV)
+        run: |
+          pip install pip-audit
+          pip-audit --skip-editable
       - name: Pull sandbox image
         if: runner.os == 'Linux'
         run: docker pull python:3.12-slim
@@ -44,22 +64,26 @@ jobs:
           DIGEST=$(curl -s -I -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" "https://registry-1.docker.io/v2/library/python/manifests/3.12-slim" | grep -i docker-content-digest | tr -d '\r' | awk '{print $2}')
           echo "AW_SANDBOX_IMAGE=python@${DIGEST}" >> "$GITHUB_ENV"
       - name: Test
-        run: pytest backend/tests --cov=app --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=85
+        run: pytest backend/tests --cov=agent_workbench --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=85
       - name: Coverage gate (per module)
         run: python ops/check_coverage.py coverage.json
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "22.22.2"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install
         working-directory: frontend
         run: npm ci
+      - name: Dependency audit (npm)
+        working-directory: frontend
+        run: npm audit --audit-level=high
       - name: Lint
         working-directory: frontend
         run: npm run lint
@@ -81,16 +105,23 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install backend
-        run: pip install -e ".[dev]"
-      - uses: actions/setup-node@v4
+        run: |
+          pip install uv
+          uv export --frozen --no-hashes --all-extras -o requirements.lock
+          pip install -r requirements.lock
+          pip install -e . --no-deps
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "22.22.2"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend

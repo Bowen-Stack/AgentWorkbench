@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import io
+import tarfile
 from pathlib import Path
 
 import docker
 import httpx
 import pytest
-from app.api.main import create_app
-from app.config import Settings
-from app.core.models import ToolCall
-from app.core.registry import ToolContext, ToolRegistry
-from app.tools.builtin.artifacts import ListArtifactsTool, ReadArtifactTool
-from app.tools.builtin.write_report import WriteReportTool
-from app.tools.sandbox.runner import SandboxRunPythonTool
 from pydantic import ValidationError
+
+from agent_workbench.api.main import create_app
+from agent_workbench.config import Settings
+from agent_workbench.core.models import ToolCall
+from agent_workbench.core.registry import ToolContext, ToolRegistry
+from agent_workbench.security.redact import redact_storage_payload
+from agent_workbench.tools.builtin.artifacts import ListArtifactsTool, ReadArtifactTool
+from agent_workbench.tools.builtin.write_report import WriteReportTool
+from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
 
 TASK_A = "a" * 32
 TASK_B = "b" * 32
@@ -103,16 +107,52 @@ async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.Mon
         def logs(self, **kwargs) -> bytes:
             return b""
 
+        def put_archive(self, path: str, data: bytes) -> bool:
+            captured["archive_path"] = path
+            captured["archive_size"] = len(data)
+            return True
+
+        def get_archive(self, path: str) -> tuple:
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w"):
+                pass
+            return io.BytesIO(buffer.getvalue()), {}
+
+        def exec_run(self, command: list[str], demux: bool = False):
+            captured["exec_command"] = command
+            return type("ExecResult", (), {"exit_code": 0, "output": (b"", b"")})()
+
         def remove(self, force: bool = False) -> None:
             pass
+
+    class FakeVolume:
+        def remove(self, force: bool = False) -> None:
+            pass
+
+    class FakeVolumes:
+        @staticmethod
+        def create(name: str):
+            captured["volume_name"] = name
+            return FakeVolume()
 
     class FakeContainers:
         def create(self, image, **kwargs):
             captured.update(kwargs, image=image)
             return FakeContainer()
 
+    class FakeImages:
+        @staticmethod
+        def get(image: str) -> None:
+            return None
+
+        @staticmethod
+        def pull(image: str) -> None:
+            return None
+
     class FakeClient:
         containers = FakeContainers()
+        images = FakeImages()
+        volumes = FakeVolumes()
 
     monkeypatch.setattr(docker, "from_env", FakeClient)
     tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=5)
@@ -123,12 +163,21 @@ async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.Mon
     assert captured["cap_drop"] == ["ALL"]
     assert captured["pids_limit"] == 128
     assert captured["security_opt"] == ["no-new-privileges"]
+    # SEC-08：IPC 命名空间隔离 + 文件句柄/进程数上限
+    assert captured["ipc_mode"] == "private"
+    assert captured["ulimits"][0]["name"] == "nofile"
+    # C-E-002：仅使用随机命名卷，不得把宿主机 bind 路径交给 daemon
+    volume_name = captured["volume_name"]
+    assert volume_name.startswith("aw-sandbox-")
+    assert captured["volumes"] == {volume_name: {"bind": "/tmp", "mode": "rw"}}
+    assert captured["archive_path"] == "/tmp"
+    assert captured["archive_size"] > 0
 
 
 def test_non_loopback_bind_requires_api_key() -> None:
     with pytest.raises(ValidationError, match="AW_API_KEY"):
-        Settings(api_host="0.0.0.0", llm_api_key=None)  # noqa: S104 -- 验证非回环绑定被拒绝
-    settings = Settings(api_host="0.0.0.0", api_key="k", llm_api_key=None)  # noqa: S104 -- 配 key 后允许
+        Settings(api_host="0.0.0.0", llm_api_key=None)
+    settings = Settings(api_host="0.0.0.0", api_key="k", llm_api_key=None)
     assert settings.api_key is not None
 
 
@@ -155,3 +204,11 @@ async def test_api_key_middleware(tmp_path: Path) -> None:
                 "/api/v1/tasks", headers={"Authorization": "Bearer secret-key"}
             )
             assert bearer.status_code == 200
+
+
+def test_storage_redaction_masks_secrets_not_counters() -> None:
+    payload = {"api_key": "sk-x", "tokens_used": 5, "content": "x" * 9000}
+    out = redact_storage_payload(payload)
+    assert out["api_key"] == "***redacted***"
+    assert out["tokens_used"] == 5
+    assert len(out["content"]) == 9000

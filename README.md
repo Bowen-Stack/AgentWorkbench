@@ -105,23 +105,44 @@ npm ci
 npm run dev          # http://localhost:5173 ，/api 代理到 127.0.0.1:8000
 ```
 
+### 一键启动（Windows PowerShell）
+
+依赖装好后，用 `scripts/start-dev.ps1` 一条命令同时拉起后端 + 前端（无需手动开两个终端）：
+
+```powershell
+cd AgentWorkbench
+.\scripts\start-dev.ps1              # 本地模式：后端 :8000 + 前端 :5173
+.\scripts\start-dev.ps1 -Containers  # 全容器模式：单镜像 docker（前端由后端托管，仅 :8000）
+.\scripts\stop-dev.ps1               # 停止（-Containers 连容器一起停）
+```
+
+- **本地模式**：源码直跑，改代码即时热更新，适合日常开发调试。
+- **容器模式**：构建产物单容器交付，模拟生产部署，不依赖本机 Python / Node。
+- LLM 密钥自动派生：未设 `AW_LLM_API_KEY` 时，脚本会按 `DASHSCOPE_API_KEY` → `DEEPSEEK_API_KEY` 顺序从环境变量派生，两者都没有则走 MockProvider 离线兜底。
+- 日志与 pid 写入 `logs/`（已 gitignore）。
+
 ### 单镜像部署
 
 ```bash
 docker build -t agent-workbench .
-docker run -p 127.0.0.1:8000:8000 agent-workbench   # 一个容器同时提供 API 与看板
-# 或：docker compose -f ops/docker-compose.yml up app
+# 镜像内 uvicorn 绑定 0.0.0.0，必须显式提供 AW_API_KEY（否则启动即拒绝）；
+# 裸 docker run 没有沙箱 daemon 连接，sandbox.run_python 会失败（见下）
+docker run -e AW_API_KEY=... -p 127.0.0.1:8000:8000 agent-workbench
+# 推荐：docker compose（含 rootless 沙箱 daemon；需 AW_API_KEY）
+AW_API_KEY=... docker compose -f ops/docker-compose.yml up -d
 ```
 
-### Docker 沙箱（可选）
+### Docker 沙箱
 
 `sandbox.run_python` 默认使用 Docker（禁网 / 只读 rootfs / 非 root / cap_drop ALL / 内存 CPU pids 上限 / 超时 kill）。
-可提前预热镜像：
+Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；app 非 root、不挂宿主机 socket），
+代码与产物经 Docker archive 传输，不依赖宿主机 bind 路径。可提前预热镜像（与实际执行共用 `AW_SANDBOX_IMAGE`）：
 
 ```bash
-docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
+AW_API_KEY=... docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
 ```
 
+裸 `docker run` 没有配置 `DOCKER_HOST`/沙箱 daemon 时，沙箱工具会明确失败而不是静默降级。
 无 Docker 的环境可设 `AW_SANDBOX_MODE=local` 降级——**该模式没有任何隔离**；配置真实 LLM key 时启动即拒绝，
 除非显式 `AW_ALLOW_INSECURE_SANDBOX=true`（见 [docs/SECURITY.md](docs/SECURITY.md)）。
 
@@ -148,8 +169,8 @@ make typecheck     # mypy --strict core/llm + 前端 tsc
 make test          # pytest + 前端 Vitest
 make coverage      # 覆盖率门禁：整体 ≥85，core/security ≥95，适配层 ≥80
 make e2e           # Playwright 冒烟：创建任务 → 事件 → 报告
-python -m app.eval                 # 离线 golden set 回归门禁
-python -m app.eval --nightly       # 真模型门禁（需 AW_LLM_API_KEY）
+python -m agent_workbench.eval                 # 离线 golden set 回归门禁
+python -m agent_workbench.eval --nightly       # 真模型门禁（需 AW_LLM_API_KEY）
 ```
 
 当前基线：后端 125+ 用例通过 / 1 跳过（Docker 用例本机无 daemon 时跳过，CI 实际执行且镜像 digest 固定）；
@@ -161,12 +182,12 @@ python -m app.eval --nightly       # 真模型门禁（需 AW_LLM_API_KEY）
 
 | 层 | 机制 | 位置 |
 |---|---|---|
-| L1 | HTML 净化 + `<untrusted_source>` 数据框架（含 agent 间传递） | `app/security/sanitize.py`、`app/agents/context.py` |
-| L2 | 浏览器只读白名单 + URL 策略（协议/DNS/逐请求含重定向） | `app/security/url_policy.py`、`app/tools/browser/` |
-| L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数 | `app/core/approval.py` |
-| L4 | 工具参数出网/外泄启发式检测 | `app/security/egress.py` |
-| L5 | 角色-工具白名单，越权调用先于执行被拒 | `app/core/registry.py` |
-| L6 | 每任务独立代码沙箱，task_id 由执行上下文注入 | `app/tools/sandbox/runner.py` |
+| L1 | HTML 净化 + `<untrusted_source>` 数据框架（含 agent 间传递） | `src/agent_workbench/security/sanitize.py`、`src/agent_workbench/agents/context.py` |
+| L2 | 浏览器只读白名单 + URL 策略（协议/DNS/逐请求含重定向） | `src/agent_workbench/security/url_policy.py`、`src/agent_workbench/tools/browser/` |
+| L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数 | `src/agent_workbench/core/approval.py` |
+| L4 | 工具参数出网/外泄启发式检测 | `src/agent_workbench/security/egress.py` |
+| L5 | 角色-工具白名单，越权调用先于执行被拒 | `src/agent_workbench/core/registry.py` |
+| L6 | 每任务独立代码沙箱，task_id 由执行上下文注入 | `src/agent_workbench/tools/sandbox/runner.py` |
 
 **诚实的边界**：单机单用户定位；API 认证为可选 API key（非回环绑定强制），无租户隔离。
 artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺口（正则净化绕过、出网误报、轨迹保留期等）
@@ -177,8 +198,7 @@ artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺�
 - 浏览器为只读工具集，不支持点击等交互（P3 决策项）。
 - golden set 仅 3 个同构任务；nightly 真模型门禁仍使用 fixture 网页（TEST-05，P2）。
 - 离线指标只代表链路回归，不代表模型泛化能力。
-- 统计接口仍为全量扫描、事件历史常驻内存（REL-03，P2）。
-- 数据目录相对进程工作目录（REL-10，P2）。
+- 引用回访有并发上限（Semaphore=5），但引用数极多时仍可能耗时较长。
 
 完整清单与修复方案见 [docs/AUDIT.md](docs/AUDIT.md)。
 
@@ -186,28 +206,27 @@ artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺�
 
 ```
 AgentWorkbench/
-├── backend/
-│   ├── app/
-│   │   ├── agents/        # 四角色、提示词、ContextProjector（不可信框架）
-│   │   ├── api/           # FastAPI 入口：任务、SSE、审批、/metrics
-│   │   ├── cli/           # Typer thin client
-│   │   ├── core/          # 协议模型、状态机、总线、注册表、RunContext、Scheduler、审批门
-│   │   ├── eval/          # golden set / judge / 离线与 nightly 门禁
-│   │   ├── llm/           # Provider 抽象、OpenAI 兼容、Mock、replay、工厂
-│   │   ├── memory/        # SQLite checkpoint
-│   │   ├── observability/ # structlog、OTel（OTLP 可选）
-│   │   ├── security/      # URL 策略、出网检测、净化与数据框架
-│   │   └── tools/         # builtin / browser / sandbox 工具
-│   └── tests/
+├── src/agent_workbench/   # 发行名 agent-workbench，导入名 agent_workbench（src 布局）
+│   ├── agents/            # 四角色、提示词、ContextProjector（不可信框架）
+│   ├── api/               # 薄路由 + TaskService + AppContainer
+│   ├── cli/               # Typer thin client（run/research/list/cancel/approve）
+│   ├── core/              # 协议模型、状态机、总线、注册表、RunContext、Scheduler、审批门
+│   ├── eval/              # golden set / judge / 离线与 nightly 门禁
+│   ├── llm/               # Provider 抽象、OpenAI 兼容、Mock、replay、工厂
+│   ├── memory/            # SQLite checkpoint + 任务仓库/事件存储
+│   ├── observability/     # structlog、OTel（OTLP 可选）、LLM 指标
+│   ├── security/          # URL 策略、出网检测、净化、脱敏与保留期
+│   └── tools/             # builtin / browser / sandbox 工具
+├── backend/tests/         # pytest 回归（含安全/持久化/压力门禁用例）
 ├── frontend/              # React 看板（Vite 8 + Tailwind）+ e2e
-├── ops/                   # docker-compose、env 示例、覆盖率门禁脚本
+├── ops/                   # docker-compose、env 示例、覆盖率/压力门禁脚本
 ├── docs/                  # 设计、架构、安全、API、运维、体检、路线图
-├── .github/workflows/     # ci.yml、eval-nightly.yml、image.yml
+├── .github/workflows/     # ci.yml、eval-nightly.yml、image.yml、codeql.yml
 ├── Dockerfile / Makefile / .nvmrc
 └── pyproject.toml
 ```
 
-运行时产物统一写入 `artifacts/`（相对**进程工作目录**）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
+运行时产物统一写入 `artifacts/`（路径由 `Settings.artifacts_dir` 配置，默认相对进程工作目录）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
 `{task_id}/research/` 为 Researcher 数据产物，`{task_id}/report/` 为版本化报告，`checkpoints.db` 为 SQLite checkpoint。
 
 ## 文档

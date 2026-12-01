@@ -44,7 +44,7 @@ describe('TaskList empty state (FUNC-09)', () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([])
     vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
     const { container } = renderTaskList()
-    await waitFor(() => expect(screen.getByText(/no telemetry yet/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/暂无遥测数据/)).toBeInTheDocument())
 
     const text = container.textContent ?? ''
     expect(text).not.toContain('96.4')
@@ -57,9 +57,9 @@ describe('TaskList empty state (FUNC-09)', () => {
     expect(text).not.toContain('app.agentworkbench.dev')
     expect(text).not.toContain('Token consumption')
 
-    expect(screen.getAllByText(/no missions yet/).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByText(/awaiting telemetry/).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText(/no latency samples yet/)).toBeInTheDocument()
+    expect(screen.getAllByText(/暂无任务/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/等待遥测/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/暂无延迟采样/)).toBeInTheDocument()
     vi.restoreAllMocks()
   })
 })

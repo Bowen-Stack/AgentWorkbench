@@ -85,3 +85,18 @@ describe('streamStore connection lifecycle', () => {
     })
   })
 })
+
+describe('streamStore.error (FE-08)', () => {
+  it('stores and clears connection errors', () => {
+    state().setError('SSE 503')
+    expect(state().error).toBe('SSE 503')
+    state().setError(null)
+    expect(state().error).toBeNull()
+  })
+
+  it('reset clears a pending error', () => {
+    state().setError('boom')
+    state().reset()
+    expect(state().error).toBeNull()
+  })
+})

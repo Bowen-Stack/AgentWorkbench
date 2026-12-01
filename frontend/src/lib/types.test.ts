@@ -20,7 +20,7 @@ describe('isTerminalStatus (FE-05)', () => {
     expect(isTerminalStatus(status)).toBe(true)
   })
 
-  it.each(['pending', 'running'] as const)('treats %s as non-terminal', (status) => {
+  it.each(['pending', 'running', 'interrupted'] as const)('treats %s as non-terminal', (status) => {
     expect(isTerminalStatus(status)).toBe(false)
   })
 })

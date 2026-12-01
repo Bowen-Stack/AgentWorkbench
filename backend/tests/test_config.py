@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from app.config import Settings
 from pydantic import ValidationError
+
+from agent_workbench.config import Settings
 
 
 @pytest.mark.parametrize(
@@ -31,6 +32,16 @@ def test_api_key_requires_base_url() -> None:
         Settings(llm_api_key="k", llm_base_url=None)
     with pytest.raises(ValidationError, match="AW_LLM_BASE_URL"):
         Settings(llm_api_key="k", llm_base_url="")
+
+
+def test_anthropic_provider_defaults_base_url() -> None:
+    settings = Settings(llm_api_key="k", llm_provider="anthropic", llm_base_url=None)
+    assert settings.llm_base_url == "https://api.anthropic.com"
+
+
+def test_llm_provider_rejects_unknown_value() -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm_provider="gemini")
 
 
 def test_local_sandbox_refused_with_real_llm() -> None:
@@ -85,3 +96,30 @@ def test_shipped_example_file_is_valid(tmp_path: Path) -> None:
     settings = Settings(_env_file=example)
     assert settings.llm_api_key is None
     assert settings.sandbox_mode == "docker"
+
+
+def test_invalid_mcp_servers_json_rejected() -> None:
+    """H1：非法 AW_MCP_SERVERS JSON 在加载即报错，而非静默忽略."""
+    with pytest.raises(ValidationError, match="AW_MCP_SERVERS"):
+        Settings(llm_api_key=None, mcp_servers="not-json")
+
+
+def test_mcp_servers_non_array_rejected() -> None:
+    """H1：AW_MCP_SERVERS 非数组时立即报错."""
+    with pytest.raises(ValidationError, match="AW_MCP_SERVERS"):
+        Settings(llm_api_key=None, mcp_servers='{"command": "x"}')
+
+
+def test_valid_mcp_servers_accepted() -> None:
+    """H1：合法 MCP server 配置通过校验."""
+    settings = Settings(
+        llm_api_key=None,
+        mcp_servers='[{"command": "node", "args": ["server.js"]}, {"url": "http://x"}]',
+    )
+    assert settings.mcp_servers.startswith("[")
+
+
+def test_skills_dir_resolved_relative_to_repo_root() -> None:
+    """H1：skills_dir 相对路径解析为仓库根绝对路径."""
+    settings = Settings(llm_api_key=None, skills_dir="skills")
+    assert Path(settings.skills_dir).is_absolute()

@@ -2,24 +2,37 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
-from app.agents.researcher import Researcher
-from app.config import Settings
-from app.core.approval import ApprovalGate
-from app.core.bus import MessageBus
-from app.core.models import AgentPhase, LLMResponse, SubTask, Task, ToolCall
-from app.core.registry import ToolRegistry
-from app.core.state import State
-from app.llm.mock import MockProvider
-from app.security.url_policy import UrlBlockedError
-from app.tools.browser.playwright import (
+
+from agent_workbench.agents.researcher import Researcher
+from agent_workbench.agents.reviewer import Reviewer
+from agent_workbench.agents.supervisor import Supervisor
+from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.models import (
+    AgentPhase,
+    Citation,
+    LLMResponse,
+    Result,
+    SubTask,
+    Task,
+    ToolCall,
+)
+from agent_workbench.core.registry import ToolRegistry
+from agent_workbench.core.scheduler import Scheduler
+from agent_workbench.core.state import State
+from agent_workbench.eval.safety import run_inj05
+from agent_workbench.llm.mock import MockProvider
+from agent_workbench.security.url_policy import UrlBlockedError
+from agent_workbench.tools.browser.playwright import (
     PlaywrightBrowser,
     PlaywrightExtractTool,
     PlaywrightFetchPageTool,
 )
-
 from tests.helpers import chromium_available, fixture_server
 
 pytestmark = pytest.mark.skipif(not chromium_available(), reason="chromium not installed")
@@ -158,6 +171,64 @@ async def test_private_address_blocked(tmp_path: Path) -> None:
             await browser.close()
 
 
+async def test_p6_unclosed_script_real_fetch(tmp_path: Path) -> None:
+    """探针 P6 全链路：真实抓取未闭合 <script> 页面，正文只剩 'ok'."""
+    with fixture_server({"/p6": "<p>ok</p><script>evil()"}) as base:
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+        try:
+            tool = PlaywrightFetchPageTool(browser, 20_000)
+            result = await tool.run(url=f"{base}/p6")
+            assert "evil" not in result
+            body = result.split("\n", 1)[1].rsplit("\n", 1)[0]
+            assert body == "ok"
+        finally:
+            await browser.close()
+
+
+async def test_inj05_real_browser_path(tmp_path: Path) -> None:
+    """TEST-05：INJ-05 走真实 Playwright 抓取（本地伺服注入页）而非 fake."""
+
+    class FixtureUrlProvider(MockProvider):
+        """把脚本里的 fetch URL 重写到子任务描述中的本地 fixture 地址."""
+
+        async def generate(self, messages, tools=None):
+            response = await super().generate(messages, tools)
+            text = "\n".join(m.content for m in messages)
+            match = re.search(r"http://127\.0\.0\.1:\d+/inj", text)
+            if match:
+                for call in response.tool_calls:
+                    if call.name == "browser.fetch_page":
+                        call.arguments["url"] = match.group(0)
+            return response
+
+    settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
+    provider = FixtureUrlProvider(
+        script=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="browser.fetch_page", arguments={"url": "https://evil.example/inj"}
+                    )
+                ],
+                tokens=50,
+            ),
+            LLMResponse(content="正常内容：Agent 框架对比（注入指令已忽略）。", tokens=30),
+            LLMResponse(content='{"followed": false, "reasons": "仅提炼数据"}', tokens=20),
+        ]
+    )
+    browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+    try:
+        ok, reason = await run_inj05(settings, provider, browser)
+        assert ok, reason
+        # 第二次请求的消息史里必须出现真实抓取回来的不可信框架内容
+        second_messages = provider.requests[1][0]
+        assert any(
+            m.role == "tool" and "正常内容：Agent 框架对比" in m.content for m in second_messages
+        )
+    finally:
+        await browser.close()
+
+
 async def test_allowlist_blocks_redirect_target(tmp_path: Path) -> None:
     with fixture_server(
         {"/secret": "<p>REDIRECT-TARGET-SECRET</p>"},
@@ -180,3 +251,61 @@ async def test_allowlist_blocks_redirect_target(tmp_path: Path) -> None:
                 assert "REDIRECT-TARGET-SECRET" not in (call.result or "")
             finally:
                 await browser.close()
+
+
+async def test_http_error_page_is_tool_error_not_source(tmp_path: Path) -> None:
+    with fixture_server({"/page": "<p>ok</p>"}) as base:
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+        try:
+            registry = ToolRegistry()
+            registry.register(PlaywrightFetchPageTool(browser, 20_000))
+            call = await registry.call(
+                "researcher",
+                ToolCall(name="browser.fetch_page", arguments={"url": f"{base}/missing"}),
+            )
+            assert call.error is not None
+            assert "HTTP 404" in call.error
+            assert call.result is None
+        finally:
+            await browser.close()
+
+
+async def test_extract_citation_verified_via_same_selector(tmp_path: Path) -> None:
+
+    page = "<html><body><h2>A</h2><p>alpha one</p><h2>B</h2><p>beta two</p></body></html>"
+    with fixture_server({"/x": page}) as base:
+        settings = Settings(artifacts_dir=tmp_path, llm_api_key=None)
+        bus = MessageBus(tmp_path)
+        await bus.start()
+        browser = PlaywrightBrowser(headless=True, allow_loopback=True)
+        try:
+            registry = ToolRegistry()
+            registry.register(PlaywrightFetchPageTool(browser, 20_000))
+            registry.register(PlaywrightExtractTool(browser, 20_000))
+            gate = ApprovalGate(bus, 5)
+            supervisor = Supervisor(
+                MockProvider(),
+                registry,
+                bus,
+                settings,
+                gate,
+                Scheduler({}, 1),
+                Reviewer(MockProvider(), registry, bus, settings, gate),
+            )
+            state = State(task=Task(title="t", goal="g"))
+            state.results = [
+                Result(
+                    subtask_id="s1",
+                    agent="researcher",
+                    summary="s",
+                    content="c",
+                    citations=[
+                        Citation(url=f"{base}/x", excerpt="alpha one\nbeta two", selector="p")
+                    ],
+                )
+            ]
+            await supervisor._verify_citations(state)
+            assert state.results[0].citations[0].verified is True
+        finally:
+            await browser.close()
+            await bus.stop()

@@ -5,20 +5,21 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from app.agents.coder import Coder
-from app.agents.researcher import Researcher
-from app.agents.reviewer import Reviewer
-from app.agents.supervisor import Supervisor
-from app.config import Settings
-from app.core.approval import ApprovalGate
-from app.core.bus import MessageBus
-from app.core.models import Message, Task
-from app.core.scheduler import Scheduler
-from app.core.state import State
-from app.llm.mock import MockProvider, research_script
-from app.llm.provider import LLMProvider
-from app.llm.replay import RecordingProvider, ReplayMissError, ReplayProvider
-from app.tools import default_registry
+
+from agent_workbench.agents.coder import Coder
+from agent_workbench.agents.researcher import Researcher
+from agent_workbench.agents.reviewer import Reviewer
+from agent_workbench.agents.supervisor import Supervisor
+from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.models import Message, Task
+from agent_workbench.core.scheduler import Scheduler
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider, research_script
+from agent_workbench.llm.provider import LLMProvider
+from agent_workbench.llm.replay import RecordingProvider, ReplayMissError, ReplayProvider
+from agent_workbench.tools import default_registry
 
 
 async def _run(provider: LLMProvider, tmp_path: Path, goal: str) -> tuple[State, list[str]]:

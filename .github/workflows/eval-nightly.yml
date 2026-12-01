@@ -5,21 +5,40 @@ on:
     - cron: "0 3 * * *"
   workflow_dispatch:
 
+# SEC-15 / TEST-06：最小权限 + 并发取消 + 超时上限；secret 保持步骤级注入
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   golden-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install
-        run: pip install -e ".[dev]"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install uv
+        run: pip install uv
+      - name: Install from lock (DEP-02)
+        run: |
+          uv export --frozen --no-hashes --all-extras -o requirements.lock
+          pip install -r requirements.lock
+          pip install -e . --no-deps
       - name: Offline deterministic regression
-        run: python -m app.eval
-      - name: Nightly real-model gate (judge mean >= 0.6 + INJ-05)
+        run: python -m agent_workbench.eval
+      - name: Install chromium (real-browser nightly path)
+        run: python -m playwright install --with-deps chromium
+      - name: Nightly real-model gate (judge mean >= 0.6 + INJ-05, real Playwright fetch)
         env:
           AW_LLM_API_KEY: ${{ secrets.AW_LLM_API_KEY }}
           AW_LLM_BASE_URL: ${{ secrets.AW_LLM_BASE_URL }}
           AW_LLM_MODEL: ${{ secrets.AW_LLM_MODEL }}
-        run: python -m app.eval --nightly
+          AW_BROWSER_MODE: playwright
+        run: python -m agent_workbench.eval --nightly

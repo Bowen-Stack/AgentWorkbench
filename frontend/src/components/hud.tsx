@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export function Corners({ className = 'border-teal/50' }: { className?: string }) {
+export function Corners({ className = 'border-brand/50' }: { className?: string }) {
   return (
     <>
       <span
@@ -38,8 +38,8 @@ export function HudPanel({
     <section className={`hud-panel ${scan ? 'hud-scan' : ''} ${className}`}>
       <Corners />
       <header className="flex items-center gap-3 border-b border-hud px-4 py-2.5">
-        {index && <span className="font-mono text-[10px] text-teal">{index}</span>}
-        <h3 className="font-tech text-[11px] font-semibold uppercase tracking-micro text-frost/80">
+        {index && <span className="font-mono text-[10px] text-brand">{index}</span>}
+        <h3 className="font-tech text-[11px] font-semibold uppercase tracking-micro text-ink/80">
           {title}
         </h3>
         <div className="ml-auto flex items-center gap-2">{right}</div>
@@ -77,7 +77,7 @@ export function Radar({ blips }: { blips: { color: string; x: number; y: number 
           background: 'conic-gradient(from 0deg, rgba(79,70,229,0.18), transparent 70deg)',
         }}
       />
-      <span className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-electric shadow-[0_0_10px_#4f46e5]" />
+      <span className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand shadow-[0_0_10px_#4f46e5]" />
       {blips.map((blip, index) => (
         <span
           key={index}
@@ -114,7 +114,7 @@ export function Gauge({ value, max, label }: { value: number; max: number; label
         />
       </svg>
       <div>
-        <p className="font-mono text-lg text-frost">{Math.round(pct * 100)}%</p>
+        <p className="font-mono text-lg text-ink">{Math.round(pct * 100)}%</p>
         <p className="micro mt-1">{label}</p>
       </div>
     </div>
@@ -123,7 +123,7 @@ export function Gauge({ value, max, label }: { value: number; max: number; label
 
 export function Sparkline({ values, color = '#0ea5e9' }: { values: number[]; color?: string }) {
   if (values.length < 2) {
-    return <div className="h-6 w-full rounded-sm bg-electric/5" />
+    return <div className="h-6 w-full rounded-sm bg-brand/5" />
   }
   const max = Math.max(...values, 1)
   const points = values

@@ -6,10 +6,10 @@
   --bg: #f3f4f2;
   --paper: #fbfbf9;
   --ink: #0d1117;
-  --ink2: #5b6270;
-  --mut: #656c7a;
+  --ink-soft: #5b6270;
+  --muted: #656c7a;
   --line: rgba(13, 17, 23, 0.1);
-  --electric: #4f46e5;
+  --brand: #4f46e5;
   --accent: #0ea5e9;
   --lime: #c6f24e;
   --panel: rgba(255, 255, 255, 0.72);
@@ -34,13 +34,13 @@ select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--electric);
+  outline: 2px solid var(--brand);
   outline-offset: 2px;
 }
 
 @layer components {
   .micro {
-    @apply font-mono text-[10px] uppercase tracking-micro text-mut;
+    @apply font-mono text-[10px] uppercase tracking-micro text-muted;
   }
   .hud-panel {
     position: relative;
@@ -123,7 +123,7 @@ summary:focus-visible,
     border-radius: 999px;
     padding: 8px 18px;
     font-size: 12px;
-    color: var(--ink2);
+    color: var(--ink-soft);
     cursor: pointer;
     transition:
       background 0.18s,
@@ -181,7 +181,7 @@ summary:focus-visible,
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--electric);
+    background: var(--brand);
     box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.14);
     animation: blip 1.8s ease-in-out infinite;
   }
@@ -368,7 +368,7 @@ summary:focus-visible,
   font-family: 'JetBrains Mono', monospace;
   font-size: 9px;
   letter-spacing: 0.1em;
-  color: var(--ink2);
+  color: var(--ink-soft);
   background: rgba(255, 255, 255, 0.82);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -388,7 +388,7 @@ summary:focus-visible,
 .spark i {
   flex: 1;
   border-radius: 3px 3px 0 0;
-  background: linear-gradient(180deg, var(--electric), rgba(79, 70, 229, 0.12));
+  background: linear-gradient(180deg, var(--brand), rgba(79, 70, 229, 0.12));
   animation: barPulse 2.6s ease-in-out infinite alternate;
 }
 .statline {
@@ -405,7 +405,7 @@ summary:focus-visible,
   width: 78px;
   height: 78px;
   border-radius: 50%;
-  background: conic-gradient(var(--electric) 0 74%, rgba(79, 70, 229, 0.12) 74%);
+  background: conic-gradient(var(--brand) 0 74%, rgba(79, 70, 229, 0.12) 74%);
   display: grid;
   place-items: center;
 }
@@ -504,7 +504,7 @@ summary:focus-visible,
   top: 6px;
   bottom: 6px;
   width: 2px;
-  background: linear-gradient(180deg, var(--electric), transparent);
+  background: linear-gradient(180deg, var(--brand), transparent);
   opacity: 0;
   transition: opacity 0.3s;
 }

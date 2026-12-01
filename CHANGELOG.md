@@ -1,5 +1,52 @@
 # CHANGELOG
 
+## 2026-11-26 · P2 规模化完成（复检记录）
+
+关闭 P2 全部 31 项；P3 的 FUNC-12 死配置/死依赖清除完毕（token 级流式输出保留为产品候选）。
+至此体检 85 项中 84 项关闭，仅余 P3 新能力决策项。
+
+### 关闭条目
+
+- 规模与资源：REL-03（增量计数 + 有界历史 + EventStore 回放合并 + DELETE/分页/gc）、
+  REL-06（writer 兜底继续）、REL-07（有界 SSE 队列）、REL-08（进程树回收）、
+  REL-09（去模块级 app，factory 入口）、REL-10（绝对数据路径）、HYG-05（保留期 + gc）
+- API 与产出：FUNC-08（DELETE/分页/result/trace）、FUNC-11（引用采集扩到 extract、摘录去框架）、
+  FUNC-13（CLI list/cancel/approve + 交互式审批）
+- 工程结构：ARCH-06（agent_workbench + src 布局）、ARCH-09（openapi-typescript 生成类型）、
+  DEP-02（uv.lock + CI/镜像从锁安装 + dev 上界）、DEP-03（browser/sandbox/otel extras + 启动检查）
+- 安全增强：SEC-11（熵基出网启发式，误报不再计入注入）、SEC-12（bs4+lxml 真解析器）、
+  SEC-13（落盘脱敏不截断 + 轨迹保留期）、SEC-14（报告 CSP img-src + 前端 no-referrer/lazy）、
+  SEC-15（CI SHA 固定/最小权限/concurrency/timeout/审计/CodeQL）
+- 测试与评测：TEST-05（eval 产物清理 + golden 5 任务 + nightly 真抓取）、TEST-06（CI 卫生）
+- 可观测：OBS-03（/livez /readyz）、OBS-04（LLM 延迟/tokens 明细 + 成本估算）
+- 前端打磨：FE-07（语义令牌 + 中文主界面 + 去假启动画面）、FE-08（规范 SSE 解析 + 错误横幅）、
+  FE-09（子页锚点路由化）
+- 代码卫生：CODE-05（版本号单一来源=包元数据）、CODE-06（mock 深拷贝/调度前置校验等）、
+  CODE-07（conftest 显式 sys.path）
+- 小项：HYG-04（行为准则/.editorconfig/pre-commit/模板/dependabot）、DOC-01（README 复核）
+
+### 复检结果
+
+- `pytest backend/tests -q --cov=agent_workbench`：**191 通过 / 1 跳过**；覆盖率 **91.37%**
+  （core 97.5% / security 98.0% / 适配层 97.1%）。
+- `ops/stress_check.py --tasks 30`：**PASS**（warmup 后内存增长 819KB ≤ 2048KB；stats P95 4.0ms ≤ 50ms）。
+- 探针复跑：P9 两类误报返回 None；P6 未闭合 script 仅余 'ok'；P19 数据答案不再误判；
+  P16 跨任务读取被拒；P0 各项保持拦截/拒绝/终态。
+- 前端：88 单测 + e2e 4/4（含 axe 0 serious/critical）；lint/format/typecheck/build/size 全绿；npm audit 0。
+- mypy --strict（core/llm）、import-linter、ruff check/format：全绿。
+- CI：矩阵四组合 + image + CodeQL（私有 Free 自动跳过）；安装改从 uv.lock 导出。
+- **2026-11-26 远端复跑确认（4801c58）**：ci 六 job 全 success（backend ubuntu/windows × 3.12/3.13、
+  frontend、e2e），image 单镜像构建+冒烟 success。改名后遗漏的 CI 路径（coverage 源、e2e webServer
+  模块名）与 Dockerfile 续行符问题已修复（34cbf3b / 4801c58）。
+
+### 已知残留
+
+- 主分支保护（私有 + Free 计划限制）；DNS rebinding TOCTOU 理论窗口；
+  to_thread 内 Docker 调用不随协程取消中断；nightly 真模型门禁待真实 key 验证；
+  SECURITY 漏洞报告联系方式占位；PLAN 为重建版（原件若找回应替换）；
+  dependabot 更新 PR 待评审（framer-motion 11→14 跨大版本，CI 红，不自动合）。
+
+
 ## 2026-11-26 · P1 夯实完成（复检记录）
 
 关闭 P1 全部 38 项（轨道 F/C/A/B/D/E/G/H/I/J）。决策点 D1 拍板：单机单用户（ADR-0009）。

@@ -10,9 +10,14 @@ import asyncio
 import json
 from pathlib import Path
 
-from app.config import Settings
-from app.core.bus import MessageBus
-from app.core.models import (
+from agent_workbench.agents.coder import Coder
+from agent_workbench.agents.researcher import Researcher
+from agent_workbench.agents.reviewer import Reviewer
+from agent_workbench.agents.supervisor import Supervisor
+from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.models import (
     AgentStats,
     Citation,
     EventType,
@@ -23,10 +28,11 @@ from app.core.models import (
     Task,
     TaskStatus,
 )
-from app.core.run_context import RunContext
-from app.core.state import State
-from app.llm.mock import MockProvider, research_script
-
+from agent_workbench.core.run_context import RunContext
+from agent_workbench.core.scheduler import Scheduler
+from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider, research_script
+from agent_workbench.tools import default_registry
 from tests.test_workflow import _stack
 
 TREND_URL = "https://example.com/llm-trends"
@@ -181,12 +187,56 @@ async def test_citation_verification_fails_closed(tmp_path: Path) -> None:
         Result(subtask_id="s2", agent="coder", summary="s", content="c"),
     ]
     try:
-        await supervisor.run(state, resume=True)
+        await supervisor.run(state)
     finally:
         await bus.stop()
 
     assert state.task.status is TaskStatus.COMPLETED
     assert [c.verified for c in state.results[0].citations] == [True, False, False]
+
+
+async def test_citation_verification_handles_escaped_excerpt(tmp_path: Path) -> None:
+    """M1：摘录含 & < > 时回访结果经 frame_untrusted 转义，须还原后再匹配.
+
+    直接调用 _verify_citations，用含尖括号/与号的 fixture 页面验证不再误判"未验证"。
+    """
+    html = "<p>对比 A &amp; B 与 C&lt;D&gt;E 的差异。</p>"
+    pages = {TREND_URL: html}
+    provider = MockProvider(by_role={})
+    settings = Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    registry = default_registry(tmp_path, browser_pages=pages)
+    gate = ApprovalGate(bus, settings.approval_timeout_s)
+    workers = {
+        "researcher": Researcher(provider, registry, bus, settings, gate),
+        "coder": Coder(provider, registry, bus, settings, gate),
+    }
+    supervisor = Supervisor(
+        provider,
+        registry,
+        bus,
+        settings,
+        gate,
+        Scheduler(workers, settings.concurrency),
+        Reviewer(provider, registry, bus, settings, gate),
+    )
+    state = State(task=Task(title="t", goal="g", mode="research"))
+    # 摘录是 sanitize 后的正文（sanitize_html 会把 &amp; 还原为 &，< > 保留为文本）
+    state.results = [
+        Result(
+            subtask_id="s1",
+            agent="researcher",
+            summary="s",
+            content="c",
+            citations=[Citation(url=TREND_URL, excerpt="对比 A & B 与 C<D>E 的差异。")],
+        )
+    ]
+    try:
+        await supervisor._verify_citations(state)
+    finally:
+        await bus.stop()
+    assert state.results[0].citations[0].verified is True
 
 
 async def test_per_agent_stats(tmp_path: Path) -> None:

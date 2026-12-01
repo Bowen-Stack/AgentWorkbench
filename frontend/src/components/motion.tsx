@@ -56,7 +56,7 @@ export function CountUp({
   return (
     <span className={className}>
       {formatted}
-      {suffix && <em className="not-italic text-ink2">{suffix}</em>}
+      {suffix && <em className="not-italic text-ink-soft">{suffix}</em>}
     </span>
   )
 }

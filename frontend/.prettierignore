@@ -5,3 +5,5 @@ package-lock.json
 tsconfig.tsbuildinfo
 playwright-report
 test-results
+src/lib/api-types.ts
+openapi.json

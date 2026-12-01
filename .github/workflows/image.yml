@@ -5,16 +5,26 @@ on:
     branches: [main]
   pull_request:
 
+# SEC-15 / TEST-06：最小权限 + 并发取消 + 超时上限
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   single-image:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build single image
         run: docker build -t agent-workbench .
       - name: Run and verify API + frontend from one container
         run: |
-          docker run -d --name aw -p 8000:8000 agent-workbench
+          # Image binds 0.0.0.0, so an API key is mandatory (C-G-001).
+          docker run -d --name aw -e AW_API_KEY=ci-test-key -p 127.0.0.1:8000:8000 agent-workbench
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:8000/healthz > /dev/null; then break; fi
             sleep 1
@@ -24,7 +34,12 @@ jobs:
           curl -sf http://127.0.0.1:8000/task/whatever | grep -q "<div id=\"root\">"
           curl -sf -X POST http://127.0.0.1:8000/api/v1/tasks \
             -H 'Content-Type: application/json' \
+            -H 'X-API-Key: ci-test-key' \
             -d '{"title":"t","goal":"g"}' | grep -q '"id"'
+          # Missing key must be rejected (SEC regression)
+          ! curl -sf -X POST http://127.0.0.1:8000/api/v1/tasks \
+            -H 'Content-Type: application/json' \
+            -d '{"title":"t","goal":"g"}' > /dev/null
       - name: Logs on failure
         if: failure()
         run: docker logs aw
