@@ -11,17 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
 import structlog
 from playwright.async_api import Browser, Page, Playwright, async_playwright
-from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
 from agent_workbench.security.sanitize import frame_untrusted, sanitize_html
-from agent_workbench.security.url_policy import UrlBlockedError, ensure_url_allowed
+from agent_workbench.security.url_policy import ensure_url_allowed
+from agent_workbench.tools.browser.proxy import PinnedEgressProxy
 
 logger = structlog.get_logger()
 
@@ -43,6 +42,7 @@ class PlaywrightBrowser:
         self._ensure_lock = asyncio.Lock()
         self.allowlist = _parse_allowlist(allowlist)
         self.allow_loopback = allow_loopback
+        self._egress_proxy = PinnedEgressProxy(self.allowlist, self.allow_loopback)
 
     async def _ensure(self) -> Browser:
         if self._browser is None:
@@ -50,7 +50,10 @@ class PlaywrightBrowser:
                 # 锁内双检：可能在等待锁期间已被另一协程初始化
                 if self._browser is None:
                     self._playwright = await async_playwright().start()
-                    self._browser = await self._playwright.chromium.launch(headless=self._headless)
+                    proxy_url = await self._egress_proxy.start()
+                    self._browser = await self._playwright.chromium.launch(
+                        headless=self._headless, proxy={"server": proxy_url}
+                    )
         return self._browser
 
     async def close(self) -> None:
@@ -60,36 +63,13 @@ class PlaywrightBrowser:
         if self._playwright is not None:
             await self._playwright.stop()
             self._playwright = None
-
-    async def _resolve_paused(self, client: Any, params: dict[str, Any]) -> None:
-        request_id = params["requestId"]
-        try:
-            await ensure_url_allowed(
-                params["request"]["url"], self.allowlist, allow_loopback=self.allow_loopback
-            )
-        except UrlBlockedError:
-            action = {"errorReason": "BlockedByClient"}
-            method = "Fetch.failRequest"
-        else:
-            action = {}
-            method = "Fetch.continueRequest"
-        try:
-            await client.send(method, {"requestId": request_id, **action})
-        except PlaywrightError:
-            logger.debug("cdp request resolution dropped (page closed)", request_id=request_id)
+        await self._egress_proxy.close()
 
     async def _new_page(self, url: str) -> Page:
         await ensure_url_allowed(url, self.allowlist, allow_loopback=self.allow_loopback)
         browser = await self._ensure()
-        page = await browser.new_page()
-        # page.route 不拦截服务端重定向链；CDP Fetch 对每个请求（含 302 目标）都暂停校验
-        client = await page.context.new_cdp_session(page)
-        await client.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
-        client.on(
-            "Fetch.requestPaused",
-            lambda params: asyncio.create_task(self._resolve_paused(client, params)),
-        )
-        return page
+        # The proxy, not Chromium DNS, owns resolution for every request and redirect.
+        return await browser.new_page()
 
     @staticmethod
     async def _goto(page: Page, url: str, timeout_ms: int) -> None:

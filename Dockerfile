@@ -12,7 +12,9 @@ FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir uv && uv export --frozen --no-hashes --all-extras -o requirements.lock && pip install --no-cache-dir -r requirements.lock && pip install --no-cache-dir . --no-deps
+# uv 版本固定（C-E-008）：--frozen 只锁解析输入，不锁导出工具本身；升级时与
+# uv.lock 重导出、镜像构建一起验证。
+RUN pip install --no-cache-dir uv==0.8.11 && uv export --frozen --no-hashes --all-extras -o requirements.lock && pip install --no-cache-dir -r requirements.lock && pip install --no-cache-dir . --no-deps
 COPY --from=frontend /fe/dist ./frontend/dist
 # L22：以非 root 用户运行（容器内建用户 + 数据目录写入权限）。
 # 必须显式创建 /app/artifacts 并 chown：docker-compose 把命名卷挂到该路径，
@@ -29,6 +31,8 @@ EXPOSE 8000
 ENV AW_ARTIFACTS_DIR=/app/artifacts \
     AW_CHECKPOINT_DB=/app/artifacts/checkpoints.db \
     AW_STATE_DB=/app/artifacts/workbench.db
+# C-G-001：镜像内与 CMD 保持同一绑定地址，Settings 校验据此强制 AW_API_KEY。
+ENV AW_API_HOST=0.0.0.0
 # 存活探针：/healthz 能响应即存活；不就绪探针由编排层另行配置 /readyz。
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)" || exit 1

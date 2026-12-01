@@ -71,7 +71,7 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 
 ## 8. Agent 角色
 
-- §8.1 ContextProjector（`src/agent_workbench/memory/context.py`）：State 持全量，角色视图在入口裁剪；
+- §8.1 ContextProjector（`src/agent_workbench/agents/context.py`）：State 持全量，角色视图在入口裁剪；
   worker 消息史是局部视图，不写回 State.messages。
 - §8.3 WorkerAgent（`src/agent_workbench/agents/base.py`）：子任务级工具循环 → Result；引用从
   `browser.fetch_page` 的工具结果采集。四个角色：supervisor / researcher / coder / reviewer。
@@ -81,7 +81,7 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 - §9 六层防线 L1–L6 与威胁模型：见 SECURITY.md。
 - §9.2 关键实现：L2 只读浏览器 + 统一 URL 策略（`src/agent_workbench/security/url_policy.py`，P0 SEC-01/02：
   http/https only、DNS 后拒内网/保留地址、CDP Fetch 逐请求拦截含重定向链）；
-  L3 fail-closed 审批（`src/agent_workbench/security/policy.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
+  L3 fail-closed 审批（`src/agent_workbench/core/approval.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
   L6 每任务沙箱（`src/agent_workbench/tools/sandbox/runner.py`，task_id 32 位十六进制校验，P0 SEC-03）。
 - §9.3 安全回归：INJ-01~05 离线用例（`backend/tests/test_security.py` 等）；INJ-06 属 SEC-10（P1）。
 
@@ -123,17 +123,17 @@ env 文件加载顺序 `ops/env/local.env` → `.env`，空值视为未设置，
 
 | § | 源码位置 |
 |---|---|
-| 1.3 | app/cli/app.py |
+| 1.3 | src/agent_workbench/cli/app.py |
 | 4.1 | pyproject.toml |
-| 5.2 / 5.2.2 / 5.2.3 / 5.2.4 / 5.2.5 | app/core/loop.py / state.py / bus.py / registry.py / scheduler.py |
-| 5.2.6 | app/llm/openai_compat.py、app/llm/provider.py |
-| 5.3 | app/llm/mock.py |
-| 5.4 | app/agents/supervisor.py、app/agents/prompts.py |
-| 5.5 | app/core/state.py、app/memory/checkpoint.py |
-| 7 / 7.3 | app/api/main.py / app/core/models.py |
-| 8.1 / 8.3 | app/memory/context.py / app/agents/base.py |
-| 9 / 9.2 / 9.3 | app/security/*、app/tools/browser/*、app/tools/sandbox/* |
-| 10 | app/memory/checkpoint.py、artifacts/ 布局 |
-| 11 | app/observability/* |
-| 12.1 / 12.2 | app/llm/replay.py / app/eval/* |
+| 5.2 / 5.2.2 / 5.2.3 / 5.2.4 / 5.2.5 | src/agent_workbench/core/loop.py / state.py / bus.py / registry.py / scheduler.py |
+| 5.2.6 | src/agent_workbench/llm/openai_compat.py、src/agent_workbench/llm/provider.py |
+| 5.3 | src/agent_workbench/llm/mock.py |
+| 5.4 | src/agent_workbench/agents/supervisor.py、src/agent_workbench/agents/prompts.py |
+| 5.5 | src/agent_workbench/core/state.py、src/agent_workbench/memory/checkpoint.py |
+| 7 / 7.3 | src/agent_workbench/api/main.py / src/agent_workbench/core/models.py |
+| 8.1 / 8.3 | src/agent_workbench/agents/context.py / src/agent_workbench/agents/base.py |
+| 9 / 9.2 / 9.3 | src/agent_workbench/security/*、src/agent_workbench/tools/browser/*、src/agent_workbench/tools/sandbox/* |
+| 10 | src/agent_workbench/memory/checkpoint.py、artifacts/ 布局 |
+| 11 | src/agent_workbench/observability/* |
+| 12.1 / 12.2 | src/agent_workbench/llm/replay.py / src/agent_workbench/eval/* |
 | 15 | 各模块 docstring 中的降级声明 |

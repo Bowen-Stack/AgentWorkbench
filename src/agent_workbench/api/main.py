@@ -33,7 +33,7 @@ from agent_workbench.api.routes import (
 from agent_workbench.config import Settings, get_settings
 from agent_workbench.observability.logging import configure_logging
 from agent_workbench.observability.tracing import configure_tracing
-from agent_workbench.security.http import BodySizeLimitMiddleware, ReportCSPMiddleware
+from agent_workbench.security.http import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 
 logger = structlog.get_logger()
 
@@ -105,8 +105,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         TrustedHostMiddleware,
         allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", "test", "testserver"],
     )
-    # SEC-14：报告响应禁外链图片（追踪像素）；前端 img 组件治理另行跟进
-    app.add_middleware(ReportCSPMiddleware)
+    # SEC-14 / C-G-003：全局反点击劫持 + 报告响应禁外链图片
+    app.add_middleware(SecurityHeadersMiddleware)
 
     @app.middleware("http")
     async def bind_request_id(

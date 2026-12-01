@@ -7,8 +7,9 @@ docker 模式的禁网/只读/资源上限断言在 daemon 可用时执行；
 from __future__ import annotations
 
 import asyncio
+import io
 import os
-import sys
+import tarfile
 from pathlib import Path
 
 import docker
@@ -30,8 +31,36 @@ from agent_workbench.core.registry import ToolContext
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider
 from agent_workbench.tools import build_registry, default_registry
-from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
+from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool, _copy_sandbox_output
 from tests.helpers import docker_available
+
+
+def test_sandbox_output_archive_rejects_traversal(tmp_path: Path) -> None:
+    """C-E-002：归档产物提取必须拒绝 ../ 与符号链接，防止逃出任务目录."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        evil = tarfile.TarInfo("../../evil.txt")
+        evil.size = 5
+        archive.addfile(evil, io.BytesIO(b"pwned"))
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        archive.addfile(link)
+
+    class FakeContainer:
+        def get_archive(self, path: str) -> tuple:
+            return io.BytesIO(buffer.getvalue()), {}
+
+    workdir = tmp_path / ("e" * 32) / "sandbox"
+    workdir.mkdir(parents=True)
+    try:
+        _copy_sandbox_output(FakeContainer(), workdir)  # type: ignore[arg-type]
+    except ValueError as exc:
+        assert "unsafe sandbox output archive entry" in str(exc)
+    else:
+        raise AssertionError("unsafe archive was accepted")
+    assert not (tmp_path.parent / "evil.txt").exists()
+    assert list(workdir.iterdir()) == []
 
 
 async def test_local_sandbox_runs_and_writes_artifact(tmp_path: Path) -> None:
@@ -175,8 +204,8 @@ async def test_sandbox_approved_then_executes(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    not docker_available() or sys.platform == "win32",
-    reason="Docker daemon unavailable or Linux containers unsupported (Windows)",
+    os.name == "nt" or not docker_available(),
+    reason="Linux container sandbox integration requires a Linux Docker daemon",
 )
 async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
     image = os.environ.get("AW_SANDBOX_IMAGE", "python:3.12-slim")
@@ -185,6 +214,8 @@ async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
         client.images.get(image)
     except docker.errors.ImageNotFound:
         client.images.pull(image)
+    finally:
+        client.close()
     tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=90, image=image)
     code = (
         "import socket\n"
@@ -193,7 +224,12 @@ async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
         "    print('NET_OK')\n"
         "except OSError:\n"
         "    print('NET_BLOCKED')\n"
+        "open('/tmp/out.txt', 'w').write('sandbox-artifact')\n"
     )
     result = await tool.run(task_id="d" * 32, code=code)
     assert "NET_BLOCKED" in result
     assert "network=none" in result
+    # Archive-based sibling transfer also retrieves generated artifacts.
+    assert (tmp_path / ("d" * 32) / "sandbox" / "out.txt").read_text(encoding="utf-8") == (
+        "sandbox-artifact"
+    )

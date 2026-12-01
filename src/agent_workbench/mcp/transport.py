@@ -27,8 +27,11 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 import httpx
+import structlog
 
 from agent_workbench.mcp.rpc import Notification, Request, Response, decode, encode
+
+_logger = structlog.get_logger()
 
 
 class TransportError(Exception):
@@ -81,8 +84,9 @@ class StdioTransport(Transport):
         self._closed = False
         # AW-11：单 reader + 请求路由——所有响应由同一个后台 reader 读取，
         # 按 request.id 分发到对应的 Future，消除并发请求互吞响应的问题。
-        self._pending: dict[str, asyncio.Future[Response]] = {}
+        self._pending: dict[str | int, asyncio.Future[Response]] = {}
         self._reader_task: asyncio.Task[None] | None = None
+        self._reader_exit_reason: str = "unknown"
 
     def _ensure_reader(self) -> None:
         """确保后台 reader 正在运行（懒启动）."""
@@ -91,29 +95,41 @@ class StdioTransport(Transport):
 
     async def _read_loop(self) -> None:
         """后台 reader：持续读取 stdout，按 request.id 路由到等待中的 Future."""
-        while not self._closed:
-            try:
-                line = await asyncio.wait_for(self._readline(), self._READ_TIMEOUT_S)
-            except TimeoutError:
-                # 超时不退出——可能只是暂时没有数据
-                continue
-            except Exception:
-                break
-            if not line:
-                break
-            try:
-                message = decode(line.decode("utf-8").rstrip("\n"))
-            except Exception:
-                continue
-            if isinstance(message, Response) and message.id in self._pending:
-                future = self._pending.pop(message.id)
+        try:
+            while not self._closed:
+                try:
+                    line = await asyncio.wait_for(self._readline(), self._READ_TIMEOUT_S)
+                except TimeoutError:
+                    # 超时不退出——可能只是暂时没有数据
+                    continue
+                except Exception as exc:  # noqa: BLE001 -- wake waiters with the cause
+                    self._reader_exit_reason = f"{type(exc).__name__}"
+                    _logger.warning("mcp stdio reader failed", error=f"{type(exc).__name__}: {exc}")
+                    break
+                if not line:
+                    self._reader_exit_reason = "server closed stdout"
+                    break
+                try:
+                    message = decode(line.decode("utf-8").rstrip("\n"))
+                except Exception as exc:  # noqa: BLE001 -- malformed frames must not kill the reader
+                    _logger.warning(
+                        "mcp stdio message decoding failed",
+                        error=f"{type(exc).__name__}: {exc}",
+                        line_prefix=line[:120].decode(errors="replace"),
+                    )
+                    continue
+                if isinstance(message, Response) and message.id in self._pending:
+                    future = self._pending.pop(message.id)
+                    if not future.done():
+                        future.set_result(message)
+        finally:
+            # reader 任何退出路径（含取消）都要叫醒等待中的请求，携带退出原因
+            for future in self._pending.values():
                 if not future.done():
-                    future.set_result(message)
-        # reader 退出时，取消所有等待中的请求
-        for future in self._pending.values():
-            if not future.done():
-                future.set_exception(TransportError("stdio reader terminated"))
-        self._pending.clear()
+                    future.set_exception(
+                        TransportError(f"stdio reader terminated ({self._reader_exit_reason})")
+                    )
+            self._pending.clear()
 
     async def _write_and_drain(self, data: bytes) -> None:
         await self._write(data)

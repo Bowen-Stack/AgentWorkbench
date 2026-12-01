@@ -118,8 +118,11 @@ class Supervisor:
             try:
                 await self._save(state)
                 await self._persist_memory(state, draft)
-            except Exception:
-                logger.warning("post-complete save/memory failed, will retry in finalize", task_id=state.task.id)
+            except Exception:  # noqa: BLE001 -- completion remains authoritative; finalize retries.
+                logger.warning(
+                    "post-complete save/memory failed, will retry in finalize",
+                    task_id=state.task.id,
+                )
 
         return await ctx.guard(body)
 

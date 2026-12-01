@@ -70,11 +70,11 @@ export function TaskDetail() {
     queryKey: ['task', id],
     queryFn: () => api.getTask(id!),
     enabled: Boolean(id),
-    /* FE-05: stop polling once the task reached a terminal state. */
+    /* FE-05: stop only after the authoritative task reaches a terminal state.
+     * A terminal SSE event can arrive before the final task-store commit. */
     refetchInterval: (query) => {
       const data = query.state.data
-      if (data && isTerminalStatus(data.status)) return false
-      return useStreamStore.getState().terminal ? false : 2000
+      return data && isTerminalStatus(data.status) ? false : 2000
     },
   })
   const task = taskQuery.data
@@ -84,7 +84,8 @@ export function TaskDetail() {
   // showing "cancelled" until the next terminal event arrives.
   const terminalEvent = [...events].reverse().find((e) => e.type.startsWith('task.'))
   const status: TaskStatus =
-    task?.status ?? (terminalEvent?.type === 'task.completed'
+    task?.status ??
+    (terminalEvent?.type === 'task.completed'
       ? 'completed'
       : terminalEvent?.type === 'task.failed'
         ? 'failed'
@@ -141,11 +142,7 @@ export function TaskDetail() {
             </button>
           )}
           {status === 'interrupted' && (
-            <button
-              disabled={resume.isPending}
-              onClick={() => resume.mutate()}
-              className="btn-hud"
-            >
+            <button disabled={resume.isPending} onClick={() => resume.mutate()} className="btn-hud">
               续跑 ▸
             </button>
           )}

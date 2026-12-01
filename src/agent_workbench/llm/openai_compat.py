@@ -58,7 +58,9 @@ def _to_response(
         for call in choice.tool_calls:
             try:
                 arguments = json.loads(call.function.arguments or "{}")
-            except json.JSONDecodeError as exc:
+                if not isinstance(arguments, dict):
+                    raise TypeError("tool arguments must be a JSON object")
+            except (json.JSONDecodeError, TypeError) as exc:
                 tool_calls.append(
                     ToolCall(
                         id=call.id,
@@ -98,7 +100,9 @@ def _tool_calls_from_buf(
         name = wire_to_internal.get(buf["name"], buf["name"])
         try:
             arguments = json.loads(buf["arguments"] or "{}")
-        except json.JSONDecodeError as exc:
+            if not isinstance(arguments, dict):
+                raise TypeError("tool arguments must be a JSON object")
+        except (json.JSONDecodeError, TypeError) as exc:
             result.append(
                 ToolCall(
                     id=buf["id"],
@@ -166,7 +170,7 @@ class OpenAICompatibleProvider(LLMProvider):
         tokens = completion.usage.total_tokens if completion.usage else 0
         return _to_response(choice, tokens, self._protocol, wire_to_internal)
 
-    async def generate_stream(  # noqa: PLR0912 -- 流式协议解析：delta/tool_calls 增量分片属固有分支
+    async def generate_stream(  # noqa: PLR0912 -- explicit streaming state machine
         self,
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,

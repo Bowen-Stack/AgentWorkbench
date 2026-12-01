@@ -1,7 +1,8 @@
-# 沙箱镜像预热（可选）：每任务的沙箱容器由 backend 的 docker-py 动态创建
-# （禁网 / 只读 rootfs / tmpfs / 资源上限 / 超时 kill，见 docs/PLAN.md §9.2 L6），
-# 本 compose 仅用于提前拉取基础镜像，避免首次执行等待下载：
-#   docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
+# 沙箱编排（C-E-002 / C-E-010 修复）：
+# app 通过 tcp://sandbox-daemon:2375 访问一个 rootless、内部网络隔离的沙箱 Docker
+# daemon（rootless dind）。app 容器保持非 root，且不挂载宿主机 Docker socket。
+# daemon 仅在未发布端口的 aw-sandbox 网络提供 TCP；该网络允许 registry 出网以拉取镜像。
+# 代码与产物经 docker put_archive/get_archive 传输，不依赖 daemon 可见的宿主机路径。
 services:
   app:
     build:
@@ -9,13 +10,24 @@ services:
       dockerfile: Dockerfile
     ports:
       - "127.0.0.1:8000:8000"
+    # default 网络保持 LLM/外网访问；aw-sandbox 是内部网络，仅用于沙箱 daemon。
+    networks:
+      - default
+      - aw-sandbox
+    # 使用镜像内的非 root awb 用户；不再挂载宿主机 Docker socket。
     volumes:
       - aw-artifacts:/app/artifacts
-      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       AW_SANDBOX_MODE: docker
+      # 两个服务必须使用同一镜像变量，预热与实际执行保持一致（C-E-007）
+      AW_SANDBOX_IMAGE: ${AW_SANDBOX_IMAGE:-python:3.12-slim}
+      DOCKER_HOST: tcp://sandbox-daemon:2375
       AW_ARTIFACTS_DIR: /app/artifacts
       AW_CHECKPOINT_DB: /app/artifacts/checkpoints.db
+      AW_STATE_DB: /app/artifacts/workbench.db
+      # 容器内实际监听 0.0.0.0（与 Dockerfile CMD 一致）；因此必须提供 AW_API_KEY
+      AW_API_HOST: 0.0.0.0
+      AW_API_KEY: ${AW_API_KEY:?set AW_API_KEY before running docker compose}
       # LLM（可选）：start-dev.ps1 已把 DASHSCOPE/DEEPSEEK 密钥派生为 AW_LLM_*，
       # compose up 时插值注入容器；为空则容器内走 mock provider 离线兜底。
       AW_LLM_BASE_URL: ${AW_LLM_BASE_URL:-}
@@ -23,15 +35,67 @@ services:
       AW_LLM_MODEL: ${AW_LLM_MODEL:-}
       AW_LLM_PROVIDER: ${AW_LLM_PROVIDER:-}
       AW_TOOL_PROTOCOL: ${AW_TOOL_PROTOCOL:-native}
+    depends_on:
+      sandbox-daemon:
+        condition: service_healthy
     restart: unless-stopped
 
+  sandbox-daemon:
+    image: docker:28-dind-rootless
+    # rootless 镜像的 ENTRYPOINT 已是 dockerd-entrypoint.sh；可选镜像站由部署者显式提供。
+    command:
+      - sh
+      - -c
+      - |
+        set -- --host=tcp://0.0.0.0:2375
+        if [ -n "$$AW_SANDBOX_REGISTRY_MIRROR" ]; then
+          set -- "$$@" --registry-mirror="$$AW_SANDBOX_REGISTRY_MIRROR"
+        fi
+        exec dockerd-entrypoint.sh "$$@"
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+      # 健康检查使用 rootless 用户 socket；对外服务仍由 command 绑定内部 TCP。
+      DOCKER_HOST: unix:///run/user/1000/docker.sock
+      AW_SANDBOX_REGISTRY_MIRROR: ${AW_SANDBOX_REGISTRY_MIRROR:-}
+    # Docker Desktop 不显式映射该设备时，rootlesskit 无法创建 TAP 网络设备。
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    networks:
+      - aw-sandbox
+    volumes:
+      - aw-sandbox-docker-data:/var/lib/docker
+    # rootlesskit 需要创建用户命名空间；只放宽 daemon 的 LSM/seccomp，不给应用或业务沙箱。
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # 可选预热：在 rootless daemon 内拉取与实际执行相同的镜像。
   sandbox-image:
-    image: python:3.12-slim
-    command: ["python", "-c", "print('sandbox image ready')"]
+    image: docker:28-cli
+    command: ["docker", "pull", "${AW_SANDBOX_IMAGE:-python:3.12-slim}"]
+    environment:
+      DOCKER_HOST: tcp://sandbox-daemon:2375
+      DOCKER_TLS_CERTDIR: ""
+    depends_on:
+      sandbox-daemon:
+        condition: service_healthy
     profiles: ["warmup"]
+    networks:
+      - aw-sandbox
+
+networks:
+  aw-sandbox: {}
 
 volumes:
   aw-artifacts:
+  aw-sandbox-docker-data:
 
   # 可选：后续把 SQLite checkpoint 升级为 Postgres 时启用（对齐 AgentFlow/DocQA 的 PG 经验）
   # postgres:

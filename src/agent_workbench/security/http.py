@@ -1,9 +1,8 @@
-"""HTTP 响应安全头（SEC-14）：报告接口 CSP，禁止外链图片追踪像素.
+"""HTTP 响应安全头（SEC-14 / C-G-003）：全局反点击劫持 + 报告接口严格 CSP.
 
-报告 markdown 由前端 ReactMarkdown 渲染（frontend 负责 img 组件白名单 /
-rel=noopener 的后续治理）；后端在 /api/v1/tasks/{id}/report 响应上加
-Content-Security-Policy，img-src 只允许同源与 data:，作为纵深防御。
-纯 ASGI 实现，security 层不引入 fastapi 依赖。
+SPA 与 API 响应统一加 `frame-ancestors 'none'` + `X-Frame-Options: DENY`；报告
+markdown 走更严格的 `default-src 'none'` CSP 禁外链图片追踪像素。纯 ASGI 实现，
+security 层不引入 fastapi 依赖。
 """
 
 from __future__ import annotations
@@ -13,8 +12,14 @@ import re
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any, cast
 
-REPORT_CSP = "default-src 'none'; img-src 'self' data:; frame-ancestors 'none'"
 _REPORT_PATH = re.compile(r"^/api/v1/tasks/[^/]+/report/?$")
+
+REPORT_CSP = "default-src 'none'; img-src 'self' data:; frame-ancestors 'none'"
+APP_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+    "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -22,25 +27,32 @@ Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 
 
-class ReportCSPMiddleware:
-    """给报告 API 响应附加 CSP；其余路径原样透传."""
+class SecurityHeadersMiddleware:
+    """全部 HTTP 响应加反点击劫持头；报告路径保持严格 CSP."""
 
     def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not _REPORT_PATH.match(scope.get("path", "")):
+        if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
+        policy = REPORT_CSP if _REPORT_PATH.match(scope.get("path", "")) else APP_CSP
 
-        async def send_with_csp(message: Message) -> None:
+        async def send_with_security_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
-                headers.append((b"content-security-policy", REPORT_CSP.encode("ascii")))
+                headers = [
+                    (name, value)
+                    for name, value in headers
+                    if name.lower() not in (b"content-security-policy", b"x-frame-options")
+                ]
+                headers.append((b"content-security-policy", policy.encode("ascii")))
+                headers.append((b"x-frame-options", b"DENY"))
                 message["headers"] = headers
             await send(message)
 
-        await self._app(scope, receive, send_with_csp)
+        await self._app(scope, receive, send_with_security_headers)
 
 
 class BodySizeLimitMiddleware:

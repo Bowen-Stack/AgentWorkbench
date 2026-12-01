@@ -91,7 +91,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "RET", "PIE", "PERF", "RUF
 allowed-confusables = ["，", "。", "、", "；", "：", "？", "！", "「", "」", "『", "』", "（", "）", "《", "》", "【", "】", "…", "—", "·", "～"]
 
 [tool.ruff.lint.per-file-ignores]
-"backend/tests/*" = ["S101", "PLR2004"]
+"backend/tests/*" = ["S101", "S104", "S105", "S108", "PLR2004"]
 "src/agent_workbench/cli/*" = ["T201"]
 "src/agent_workbench/eval/*" = ["T201"]
 # 懒加载：可选依赖与循环导入（CODE-01）

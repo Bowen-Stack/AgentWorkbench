@@ -38,6 +38,14 @@ logs/
 .idea/
 .vscode/
 .DS_Store
+
+# 本机 AI 开发工具状态（C-F-001）：机器私有，不进入 git status/add
+.agents/
+.claude/
+.codex/
+.impeccable/
+.qoder/
+frontend/.impeccable/
 coverage.json
 .coverage
 requirements.lock

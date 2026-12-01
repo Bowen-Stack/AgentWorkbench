@@ -101,12 +101,7 @@ class Settings(BaseSettings):
         # wheel 安装（如 Docker 镜像）时 __file__ 位于 site-packages，不能再用 parents[2]
         # 定位仓库根，否则会把 artifacts 写到 Python 安装目录下导致 PermissionError。
         _here = Path(__file__).resolve()
-        if "site-packages" in _here.parts:
-            # 容器/生产安装：相对进程工作目录（Docker WORKDIR=/app）解析
-            repo_root = Path.cwd()
-        else:
-            # 本地开发：相对仓库根目录解析
-            repo_root = _here.parents[2]
+        repo_root = Path.cwd() if "site-packages" in _here.parts else _here.parents[2]
         if not self.artifacts_dir.is_absolute():
             self.artifacts_dir = (repo_root / self.artifacts_dir).resolve()
         if "checkpoint_db" not in self.model_fields_set:
@@ -134,6 +129,7 @@ class Settings(BaseSettings):
         # 若未来新增无需 key 的本地 provider（如免密 vLLM），必须在 factory 与本处同步
         # 更新该判据，否则 local 沙箱防线会被静默绕过。当前无 key 一律退回 MockProvider，
         # 不产生模型生成代码，故 local 沙箱此时是安全的离线开发降级。
+        # Docker sets AW_API_HOST=0.0.0.0 to match its actual uvicorn bind address.
         if self.api_host not in {"127.0.0.1", "localhost", "::1"} and self.api_key is None:
             raise ValueError(
                 "AW_API_KEY must be set when AW_API_HOST is not a loopback address "

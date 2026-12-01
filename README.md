@@ -125,19 +125,24 @@ cd AgentWorkbench
 
 ```bash
 docker build -t agent-workbench .
-docker run -p 127.0.0.1:8000:8000 agent-workbench   # 一个容器同时提供 API 与看板
-# 或：docker compose -f ops/docker-compose.yml up app
+# 镜像内 uvicorn 绑定 0.0.0.0，必须显式提供 AW_API_KEY（否则启动即拒绝）；
+# 裸 docker run 没有沙箱 daemon 连接，sandbox.run_python 会失败（见下）
+docker run -e AW_API_KEY=... -p 127.0.0.1:8000:8000 agent-workbench
+# 推荐：docker compose（含 rootless 沙箱 daemon；需 AW_API_KEY）
+AW_API_KEY=... docker compose -f ops/docker-compose.yml up -d
 ```
 
-### Docker 沙箱（可选）
+### Docker 沙箱
 
 `sandbox.run_python` 默认使用 Docker（禁网 / 只读 rootfs / 非 root / cap_drop ALL / 内存 CPU pids 上限 / 超时 kill）。
-可提前预热镜像：
+Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；app 非 root、不挂宿主机 socket），
+代码与产物经 Docker archive 传输，不依赖宿主机 bind 路径。可提前预热镜像（与实际执行共用 `AW_SANDBOX_IMAGE`）：
 
 ```bash
-docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
+AW_API_KEY=... docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
 ```
 
+裸 `docker run` 没有配置 `DOCKER_HOST`/沙箱 daemon 时，沙箱工具会明确失败而不是静默降级。
 无 Docker 的环境可设 `AW_SANDBOX_MODE=local` 降级——**该模式没有任何隔离**；配置真实 LLM key 时启动即拒绝，
 除非显式 `AW_ALLOW_INSECURE_SANDBOX=true`（见 [docs/SECURITY.md](docs/SECURITY.md)）。
 
