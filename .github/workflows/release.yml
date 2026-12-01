@@ -1,0 +1,205 @@
+name: Release
+
+# Publish only an existing vX.Y.Z tag whose commit is already on main. The
+# repository currently has no branch-protection API object, so the release gate
+# explicitly names the CI/image/CodeQL checks instead of treating that as a pass.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing vX.Y.Z tag already merged into main'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    name: Validate and publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      checks: read
+      statuses: read
+    outputs:
+      tag: ${{ steps.notes.outputs.tag }}
+      version: ${{ steps.notes.outputs.version }}
+      commit: ${{ steps.notes.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag and extract CHANGELOG notes
+        id: notes
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG:-}"
+          else
+            TAG="${GITHUB_REF_NAME:-}"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid or empty vX.Y.Z tag."
+            exit 1
+          fi
+          if ! git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null 2>&1; then
+            echo "::error::Tag '$TAG' does not exist."
+            exit 1
+          fi
+          TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+            git fetch origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          MAIN_COMMIT="$(git rev-parse origin/main)"
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" "$MAIN_COMMIT"; then
+            echo "::error::Tag $TAG is not an ancestor of origin/main."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          awk -v v="$VERSION" '
+            /^## \[/ { if (printing) exit }
+            $0 ~ "^## \\[" v "\\]" { printing = 1; next }
+            printing { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::CHANGELOG.md has no [$VERSION] section."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Require CI, image and CodeQL checks at the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG_COMMIT: ${{ steps.notes.outputs.commit }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          required = [
+              "backend (ubuntu-latest, 3.12)",
+              "backend (ubuntu-latest, 3.13)",
+              "backend (windows-latest, 3.12)",
+              "backend (windows-latest, 3.13)",
+              "frontend",
+              "e2e",
+              "single-image",
+              "analyze (python)",
+              "analyze (javascript-typescript)",
+          ]
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          commit = os.environ["TAG_COMMIT"]
+          url = (
+              f"https://api.github.com/repos/{os.environ['REPOSITORY']}"
+              f"/commits/{commit}/check-runs?per_page=100"
+          )
+          request = urllib.request.Request(url, headers=headers)
+          with urllib.request.urlopen(request, timeout=30) as response:
+              runs = json.load(response).get("check_runs") or []
+          failures = []
+          for context in required:
+              matching = [run for run in runs if run.get("name") == context]
+              if matching and all(
+                  run.get("status") == "completed" and run.get("conclusion") == "success"
+                  for run in matching
+              ):
+                  print(f"PASS {context}")
+              else:
+                  detail = [f"{run.get('status')}/{run.get('conclusion')}" for run in matching]
+                  failures.append(f"{context}: {', '.join(detail) or 'missing'}")
+          if failures:
+              print("::error::Required checks are not green at the tagged commit:", file=sys.stderr)
+              for failure in failures:
+                  print(f" - {failure}", file=sys.stderr)
+              sys.exit(1)
+          print(f"All {len(required)} required checks passed at {commit}.")
+          PY
+
+      - name: Create or update the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.notes.outputs.tag }}
+          VERSION: ${{ steps.notes.outputs.version }}
+        run: |
+          set -euo pipefail
+          TITLE="AgentWorkbench ${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --verify-tag --title "$TITLE" --notes-file release-notes.md
+          fi
+          gh release view "$TAG" --json tagName,name,isDraft,isPrerelease,url
+
+  image:
+    name: Build and push GHCR image with digest
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.publish.outputs.commit }}
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push the tagged image
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+          TAG_COMMIT: ${{ needs.publish.outputs.commit }}
+        run: |
+          set -euo pipefail
+          docker buildx version
+          REPO_LOWER="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${REPO_LOWER}:${VERSION}"
+          docker buildx build \
+            --tag "$IMAGE" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.revision=${TAG_COMMIT}" \
+            --metadata-file image-meta.json \
+            --push .
+          DIGEST="$(python3 -c 'import json; print(json.load(open("image-meta.json"))["containerimage.digest"])')"
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "Missing or invalid image digest: $DIGEST" >&2; exit 1 ;;
+          esac
+          echo "${IMAGE}@${DIGEST}" > digests.txt
+          cat digests.txt
+
+      - name: Attach the real digest to the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.publish.outputs.tag }}
+        run: gh release upload "$TAG" digests.txt --clobber
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digests-${{ needs.publish.outputs.tag }}
+          path: digests.txt
+          if-no-files-found: error
+          retention-days: 90

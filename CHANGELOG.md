@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## [0.1.0] - 2026-12-01
+
+首个正式发布版本。
+
+- **多 Agent 工作台**：自研编排循环、任务拓扑与持久化恢复、实时 SSE 事件流、高风险工具审批、浏览器操作、隔离代码执行及 Markdown 报告。
+- **安全边界**：应用不挂载宿主机 Docker socket；沙箱使用独立 rootless dind、非 root、只读与禁网约束。浏览器经仅回环监听的代理出网，实际 TCP 连接绑定预检 IP；非回环 API 强制密钥与 Host 校验。
+- **可靠性**：串行化任务启动/恢复，关闭时执行资源收尾，恢复完整事件计数，删除任务时清理专属状态；修复 MCP 读取错误传播与终态轮询竞态。
+- **交付与质量**：提供单镜像、Compose、真实 digest 发布清单和 CI 镜像冒烟；后端 376 项测试通过、1 项平台相关测试跳过，前端 90 项测试通过，Playwright E2E、Ruff、mypy、覆盖率及 npm audit 均通过。
+- **依赖基线**：完成 GitHub Actions、OpenAI 3.61.0、Tailwind CSS 4.3.5、React Markdown 10、Framer Motion 14 等兼容性升级；OpenAI 测试通过官方 HTTP 客户端注入继续执行原有 respx 断言。
+
 ## 2026-11-26 · P2 规模化完成（复检记录）
 
 关闭 P2 全部 31 项；P3 的 FUNC-12 死配置/死依赖清除完毕（token 级流式输出保留为产品候选）。
