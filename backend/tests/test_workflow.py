@@ -116,6 +116,24 @@ async def test_review_revise_loop(tmp_path: Path) -> None:
     ]
     assert len(reviewer_completions) == 2
 
+    report_requests = [
+        messages
+        for messages, _ in provider.requests
+        if any(
+            m.content
+            in {
+                "请基于以上结果撰写 Markdown 报告草稿（保留引用 URL）",
+                "请输出修订后的 Markdown 草稿",
+            }
+            for m in messages
+        )
+    ]
+    assert len(report_requests) == 2
+    for messages in report_requests:
+        assert messages[0].role == "system"
+        assert "当前阶段不是任务规划" in messages[0].content
+        assert "规划时输出 JSON" not in messages[0].content
+
 
 async def test_checkpoint_resume_skips_done_subtasks(tmp_path: Path) -> None:
     script = research_script()

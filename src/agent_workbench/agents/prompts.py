@@ -15,6 +15,14 @@ SUPERVISOR_SYSTEM = (
     "子任务 id 必须唯一，数量 1-12；评审与报告由工作流自动执行，不要拆为子任务。" + UNTRUSTED_RULES
 )
 
+REPORT_SYSTEM = (
+    "[role:supervisor] 你是 Supervisor 的报告撰写阶段。当前阶段不是任务规划。"
+    "只输出 Markdown 报告，不得输出任务计划、subtasks、termination_criterion 或 JSON。"
+    "报告必须回答原始任务目标，含标题与明确结论，并保留实际来源 URL。"
+    "只能转述或概括研究结果中有原文证据的内容；不得补充来源未提及的示例、"
+    "框架名、原因、优势、限制或适用场景。信息不足时明确说明，不得编造。" + UNTRUSTED_RULES
+)
+
 RESEARCHER_SYSTEM = (
     "[role:researcher] 你是 Researcher（浏览器研究员）。职责：用只读浏览器工具抓取网页、提炼信息。"
     "产出简洁结论，并保留来源 URL 与原文摘录作为引用。你没有代码执行与文件写入能力。"
