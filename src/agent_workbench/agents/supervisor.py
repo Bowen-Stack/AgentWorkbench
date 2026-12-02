@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from agent_workbench.agents.base import WorkerAgent
 from agent_workbench.agents.context import ContextProjector
-from agent_workbench.agents.prompts import SUPERVISOR_SYSTEM
+from agent_workbench.agents.prompts import REPORT_SYSTEM
 from agent_workbench.agents.reviewer import Reviewer
 from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
@@ -162,7 +162,7 @@ class Supervisor:
 
     async def _revise(self, ctx: RunContext, state: State, draft: str, comments: str) -> str:
         messages = [
-            Message(role="system", content=SUPERVISOR_SYSTEM),
+            Message(role="system", content=REPORT_SYSTEM),
             Message(role="user", content=f"报告草稿：\n{draft}"),
             Message(role="user", content=f"评审意见：\n{comments}"),
             Message(role="user", content="请输出修订后的 Markdown 草稿"),

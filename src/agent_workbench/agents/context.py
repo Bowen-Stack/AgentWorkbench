@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from agent_workbench.agents.prompts import ROLE_PROMPTS, SUPERVISOR_SYSTEM
+from agent_workbench.agents.prompts import REPORT_SYSTEM, ROLE_PROMPTS, SUPERVISOR_SYSTEM
 from agent_workbench.core.models import Message, SubTask
 from agent_workbench.core.state import State
 from agent_workbench.security.sanitize import frame_untrusted
@@ -29,8 +29,14 @@ class ContextProjector:
 
     @staticmethod
     def supervisor(state: State, include_content: bool = False) -> list[Message]:
+        report_phase = include_content
         messages = [
-            Message(role="system", content=ContextProjector._system(SUPERVISOR_SYSTEM)),
+            Message(
+                role="system",
+                content=ContextProjector._system(
+                    REPORT_SYSTEM if report_phase else SUPERVISOR_SYSTEM
+                ),
+            ),
             Message(
                 role="user",
                 content=f"任务目标：{state.task.goal}（task_id={state.task.id}）",
