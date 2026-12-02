@@ -1,8 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Suspense, lazy, useEffect, useRef } from 'react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { Suspense, lazy, useEffect } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { initPointer, pointer, prefersReducedMotion } from './lib/pointer'
+import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER } from './lib/agents'
+import { api } from './lib/api'
 import { NotFound } from './pages/NotFound'
 import { TaskList } from './pages/TaskList'
 
@@ -14,48 +15,55 @@ const queryClient = new QueryClient({
 })
 
 const NAV = [
-  { href: '#gallery', label: '作品集' },
-  { href: '#caps', label: '能力矩阵' },
-  { href: '#live', label: '实时看板' },
-  { href: '#about', label: '关于' },
+  { href: '#network', label: '线网总览' },
+  { href: '#tasks', label: '任务' },
+  { href: '#caps', label: '能力' },
 ]
 
-const NAV_LINK_CLASS = 'group relative transition-colors hover:text-ink'
-
-function PrismBackground() {
-  const orbRef = useRef<HTMLDivElement>(null)
-  const orb2Ref = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    initPointer()
-    if (prefersReducedMotion()) return
-
-    let frame = 0
-    let t = 0
-    const loop = () => {
-      t += 0.006
-      if (orbRef.current) {
-        orbRef.current.style.transform = `translate(${pointer.x * 34 - pointer.scrollY * 0.02}px, ${
-          pointer.y * 24 + Math.sin(t) * 14
-        }px) scale(${1 + Math.sin(t * 0.7) * 0.04})`
-      }
-      if (orb2Ref.current) {
-        orb2Ref.current.style.transform = `translate(${-pointer.x * 26}px, ${
-          -pointer.y * 20 + Math.cos(t * 0.8) * 12
-        }px)`
-      }
-      frame = requestAnimationFrame(loop)
-    }
-    frame = requestAnimationFrame(loop)
-    return () => cancelAnimationFrame(frame)
-  }, [])
-
+/** Transit roundel: four line inks inside a porcelain ring. */
+function Roundel() {
   return (
-    <div className="prism-bg" aria-hidden="true">
-      <div className="grid" />
-      <div ref={orbRef} className="orb" />
-      <div ref={orb2Ref} className="orb2" />
+    <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+      <circle cx="14" cy="14" r="12.5" fill="#0f1c33" stroke="#f4f6fa" strokeWidth="1.5" />
+      {AGENT_ORDER.map((agent, i) => (
+        <rect
+          key={agent}
+          x="6"
+          y={7.5 + i * 3.4}
+          width="16"
+          height="2.2"
+          rx="1.1"
+          fill={AGENT_COLORS[agent]}
+        />
+      ))}
+    </svg>
+  )
+}
+
+function LineLegend() {
+  return (
+    <div className="hidden items-center gap-4 lg:flex" aria-label="Agent 线路图例">
+      {AGENT_ORDER.map((agent) => (
+        <span key={agent} className="line-chip">
+          <i style={{ background: AGENT_COLORS[agent] }} />
+          {AGENT_LABELS[agent]}
+        </span>
+      ))}
     </div>
+  )
+}
+
+/** Real backend signal, derived from the stats query — never a hardcoded claim. */
+function SignalStatus() {
+  const stats = useQuery({ queryKey: ['stats'], queryFn: api.getStats, refetchInterval: 5000 })
+  const state = stats.isError ? 'down' : stats.isSuccess ? 'live' : 'connecting'
+  const color = state === 'live' ? '#3FA66A' : state === 'down' ? '#FF6B5A' : '#E8A33D'
+  const label = state === 'live' ? '遥测实时' : state === 'down' ? '后端未连接' : '连接中'
+  return (
+    <span className="line-chip" role="status">
+      <i style={{ background: color, width: 8, height: 8, borderRadius: 999 }} />
+      {label}
+    </span>
   )
 }
 
@@ -74,61 +82,39 @@ function ScrollToHash() {
 }
 
 /**
- * FE-09: the in-page anchors only exist on the home page. On subpages they
- * become router links to `/#section` so they always lead somewhere real.
+ * FE-09: in-page anchors only exist on the home page; on subpages they become
+ * router links to `/#section` so they always lead somewhere real.
  */
 function Header() {
   const { pathname } = useLocation()
   const onHome = pathname === '/'
-  const underline = (
-    <span className="absolute -bottom-[5px] left-0 right-full h-px bg-brand transition-[right] duration-300 group-hover:right-0" />
-  )
   return (
-    <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[rgba(243,244,242,0.78)] backdrop-blur-xl">
-      <div className="mx-auto flex max-w-[1280px] items-center gap-7 px-5 py-[15px] lg:px-8">
-        <Link to="/" className="group flex items-center gap-[11px]">
-          <span className="grid h-[30px] w-[30px] place-items-center rounded-lg bg-ink transition-transform duration-500 group-hover:rotate-6 group-hover:scale-110 [transform:rotate(-8deg)]">
-            <i className="h-3 w-3 rotate-[8deg] rounded-[3px] border-2 border-lime" />
-          </span>
-          <b className="display text-base font-bold tracking-tight">
+    <header className="sticky top-0 z-30 border-b border-hud bg-paper/90 backdrop-blur-xl">
+      <div className="mx-auto flex max-w-[1280px] items-center gap-6 px-5 py-3 lg:px-8">
+        <Link to="/" className="flex items-center gap-2.5" aria-label="AgentWorkbench 首页">
+          <Roundel />
+          <b className="display text-base font-extrabold tracking-tight">
             agent<span className="text-brand">workbench</span>
           </b>
         </Link>
-        <nav
-          aria-label="主导航"
-          className="hidden items-center gap-7 text-[13px] text-ink-soft md:flex"
-        >
-          {NAV.map((item) =>
-            onHome ? (
-              <a key={item.href} href={item.href} className={NAV_LINK_CLASS}>
-                {item.label}
-                {underline}
-              </a>
-            ) : (
-              <Link key={item.href} to={`/${item.href}`} className={NAV_LINK_CLASS}>
-                {item.label}
-                {underline}
-              </Link>
-            ),
-          )}
-        </nav>
+        <LineLegend />
         <div className="ml-auto flex items-center gap-3">
-          {onHome ? (
-            <a href="#live" className="btn ghost hidden sm:inline-flex">
-              查看看板
-            </a>
-          ) : (
-            <Link to="/#live" className="btn ghost hidden sm:inline-flex">
-              查看看板
-            </Link>
-          )}
+          <SignalStatus />
+          <a
+            href="https://github.com/ybw0405-study"
+            target="_blank"
+            rel="noreferrer"
+            className="micro hidden transition-colors hover:text-ink sm:inline"
+          >
+            GitHub ↗
+          </a>
           {onHome ? (
             <a href="#console" className="btn">
-              启动研究 ↗
+              新建任务
             </a>
           ) : (
             <Link to="/#console" className="btn">
-              启动研究 ↗
+              新建任务
             </Link>
           )}
         </div>
@@ -137,31 +123,70 @@ function Header() {
   )
 }
 
+function Rail() {
+  const { pathname } = useLocation()
+  const onHome = pathname === '/'
+  return (
+    <nav
+      aria-label="主导航"
+      className="shell-rail sticky top-[57px] hidden h-[calc(100vh-57px)] w-[210px] shrink-0 flex-col gap-1 border-r border-hud px-4 py-6 lg:flex"
+    >
+      {NAV.map((item) =>
+        onHome ? (
+          <a
+            key={item.href}
+            href={item.href}
+            className="rounded-md px-3 py-2 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+          >
+            {item.label}
+          </a>
+        ) : (
+          <Link
+            key={item.href}
+            to={`/${item.href}`}
+            className="rounded-md px-3 py-2 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+          >
+            {item.label}
+          </Link>
+        ),
+      )}
+      <div className="mt-auto border-t border-hud pt-4">
+        <p className="micro leading-5">
+          自研多 Agent
+          <br />
+          编排循环
+        </p>
+      </div>
+    </nav>
+  )
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ScrollToHash />
-        <PrismBackground />
-        <div className="prism-shell min-h-screen">
+        <div className="min-h-screen">
           <Header />
-          <main>
-            <ErrorBoundary>
-              <Suspense fallback={<p className="micro px-6 py-10">加载中…</p>}>
-                <Routes>
-                  <Route path="/" element={<TaskList />} />
-                  <Route path="/task/:id" element={<TaskDetail />} />
-                  <Route path="/task/:id/report" element={<Report />} />
-                  <Route path="*" element={<NotFound />} />
-                </Routes>
-              </Suspense>
-            </ErrorBoundary>
-          </main>
-
-          <footer id="about" className="mt-16 border-t border-[var(--line)] px-5 py-7 lg:px-8">
+          <div className="mx-auto flex max-w-[1280px]">
+            <Rail />
+            <main className="min-w-0 flex-1">
+              <ErrorBoundary>
+                <Suspense fallback={<p className="micro px-6 py-10">加载中…</p>}>
+                  <Routes>
+                    <Route path="/" element={<TaskList />} />
+                    <Route path="/task/:id" element={<TaskDetail />} />
+                    <Route path="/task/:id/report" element={<Report />} />
+                    <Route path="*" element={<NotFound />} />
+                  </Routes>
+                </Suspense>
+              </ErrorBoundary>
+            </main>
+          </div>
+          <footer className="border-t border-hud px-5 py-6 lg:px-8">
             <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-3">
               <span className="micro">agentworkbench · Python 后端 + React 控制台</span>
-              <span className="micro">MIT 许可证 · 用心构建</span>
+              <span className="micro">MIT 许可证 · 结论可回溯 · 高风险有人签字 · 运行可回放</span>
             </div>
           </footer>
         </div>

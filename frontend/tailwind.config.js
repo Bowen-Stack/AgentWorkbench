@@ -1,25 +1,26 @@
 /**
- * PRISM design tokens (FE-07: semantic naming).
+ * Midnight Transit design tokens — 午夜行车图.
  *
- * Surfaces & text:
- *   paper      page background          #f3f4f2
- *   surface    card / panel background  #fbfbf9
- *   ink        primary text             #0d1117
- *   ink-soft   secondary text           #5b6270
- *   muted      tertiary text (AA >=4.5:1 on paper, FE-01)  #656c7a
+ * The world lends type, palette, density and one signature move (the live
+ * transit diagram). Layout, navigation and controls stay standard web.
  *
- * Accents:
- *   brand          primary indigo accent            #4f46e5
- *   accent         cyan accent (decorative)         #0ea5e9
- *   accent-text    AA-safe cyan for text             #0e7490
- *   lime           highlight on dark surfaces        #c6f24e
- *   warning        amber (decorative borders/LEDs)   #f59e0b
- *   warning-text   AA-safe amber for text            #b45309
- *   danger         AA-safe rose for text             #be123c
+ * Surfaces & text (dark enamel first):
+ *   paper      midnight ground        #0F1C33
+ *   surface    panel enamel           #16243F
+ *   ink        porcelain text         #F4F6FA
+ *   ink-soft   soft porcelain         #C3CEDF
+ *   muted      tertiary (AA on both)  #93A3BE
  *
- * The old misleading aliases (teal=indigo, frost=ink, slate, space/hull/panel,
- * amberink/cyanink/roseink, …) were removed; components use the semantic names.
- * Agent-specific accents live in src/lib/agents.ts (AGENT_* COLORS).
+ * Accents / line inks:
+ *   brand          cobalt (links/active/primary fill)  #5B93FF
+ *   accent         scarlet (alert line)                #E4573D
+ *   accent-text    AA scarlet for text                 #FF8A75
+ *   lime           green (supervisor line)             #3FA66A
+ *   warning        amber (degraded)                    #E8A33D
+ *   warning-text   AA amber for text                   #F2BE6B
+ *   danger         AA red for text                     #FF6B5A
+ *
+ * Agent line inks live in src/lib/agents.ts (AGENT_* COLORS).
  * @type {import('tailwindcss').Config}
  */
 export default {
@@ -27,56 +28,50 @@ export default {
   theme: {
     extend: {
       colors: {
-        paper: '#f3f4f2',
-        surface: '#fbfbf9',
-        ink: '#0d1117',
-        'ink-soft': '#5b6270',
-        muted: '#656c7a',
-        brand: '#4f46e5',
-        accent: '#0ea5e9',
-        'accent-text': '#0e7490',
-        lime: '#c6f24e',
-        warning: '#f59e0b',
-        'warning-text': '#b45309',
-        danger: '#be123c',
+        paper: '#0f1c33',
+        surface: '#16243f',
+        ink: '#f4f6fa',
+        'ink-soft': '#c3cedf',
+        muted: '#93a3be',
+        brand: '#5b93ff',
+        accent: '#e4573d',
+        'accent-text': '#ff8a75',
+        lime: '#3fa66a',
+        warning: '#e8a33d',
+        'warning-text': '#f2be6b',
+        danger: '#ff6b5a',
       },
       fontFamily: {
-        sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        display: ['"Space Grotesk"', 'Inter', 'sans-serif'],
-        tech: ['"Space Grotesk"', 'Inter', 'sans-serif'],
-        mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
-        pixel: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+        sans: ['Overpass', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        display: ['Overpass', 'ui-sans-serif', 'sans-serif'],
+        tech: ['Overpass', 'ui-sans-serif', 'sans-serif'],
+        mono: ['"Overpass Mono"', 'ui-monospace', 'monospace'],
       },
       borderColor: {
-        hud: 'rgba(13,17,23,0.10)',
-        hud2: 'rgba(79,70,229,0.38)',
-        dim: 'rgba(13,17,23,0.07)',
+        hud: 'rgba(244,246,250,0.12)',
+        hud2: 'rgba(91,147,255,0.5)',
+        dim: 'rgba(244,246,250,0.07)',
       },
       letterSpacing: {
-        micro: '0.16em',
-        tight2: '-0.055em',
+        micro: '0.14em',
+        tight2: '-0.03em',
       },
       boxShadow: {
-        glass: '0 30px 80px rgba(13,17,23,0.12), inset 0 1px 0 rgba(255,255,255,0.9)',
-        lift: '0 24px 54px rgba(79,70,229,0.18)',
+        panel: '0 1px 0 rgba(244,246,250,0.04), 0 10px 30px rgba(0,0,0,0.30)',
+        lift: '0 16px 40px rgba(0,0,0,0.38)',
       },
       animation: {
-        'spin-slow': 'spin 5s linear infinite',
-        'spin-slower': 'spin 40s linear infinite',
-        blip: 'blip 1.8s ease-in-out infinite',
-        sheen: 'sheen 6s ease-in-out infinite',
-        'float-tag': 'floatTag 5s ease-in-out infinite',
-        'bar-pulse': 'barPulse 2.6s ease-in-out infinite alternate',
+        reveal: 'reveal .6s cubic-bezier(.16,1,.3,1) both',
+        bloom: 'bloom .5s cubic-bezier(.16,1,.3,1) both',
       },
       keyframes: {
-        blip: { '50%': { boxShadow: '0 0 0 8px rgba(79,70,229,0)' } },
-        sheen: {
-          '0%,60%': { transform: 'translateX(-100%)' },
-          '100%': { transform: 'translateX(100%)' },
+        reveal: {
+          from: { opacity: '0', transform: 'translateY(16px)' },
+          to: { opacity: '1', transform: 'none' },
         },
-        floatTag: { '50%': { transform: 'translateY(-12px)' } },
-        barPulse: {
-          to: { filter: 'brightness(1.35)', transform: 'scaleY(.82)', transformOrigin: 'bottom' },
+        bloom: {
+          from: { opacity: '0', transform: 'scale(.6)' },
+          to: { opacity: '1', transform: 'scale(1)' },
         },
       },
     },

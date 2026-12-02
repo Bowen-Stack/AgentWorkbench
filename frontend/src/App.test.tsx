@@ -3,8 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { api } from './lib/api'
 
-vi.mock('./components/Prism3D', () => ({ Prism3D: () => null }))
-
 describe('App routing (FE-06)', () => {
   it('renders the 404 catch-all page for unknown routes', () => {
     window.history.pushState({}, '', '/no-such-page')
@@ -21,19 +19,17 @@ describe('header navigation (FE-09)', () => {
     vi.spyOn(api, 'getStats').mockRejectedValue(new Error('offline'))
     window.history.pushState({}, '', '/')
     render(<App />)
-    expect(screen.getByRole('link', { name: '作品集' })).toHaveAttribute('href', '#gallery')
-    expect(screen.getByRole('link', { name: '启动研究 ↗' })).toHaveAttribute('href', '#console')
+    expect(screen.getByRole('link', { name: '线网总览' })).toHaveAttribute('href', '#network')
+    expect(screen.getByRole('link', { name: '新建任务' })).toHaveAttribute('href', '#console')
     vi.restoreAllMocks()
   })
 
   it('rewrites anchors to home-route links on subpages', () => {
     window.history.pushState({}, '', '/no-such-page')
     render(<App />)
-    expect(screen.getByRole('link', { name: '作品集' })).toHaveAttribute('href', '/#gallery')
-    expect(screen.getByRole('link', { name: '能力矩阵' })).toHaveAttribute('href', '/#caps')
-    expect(screen.getByRole('link', { name: '实时看板' })).toHaveAttribute('href', '/#live')
-    expect(screen.getByRole('link', { name: '关于' })).toHaveAttribute('href', '/#about')
-    expect(screen.getByRole('link', { name: '启动研究 ↗' })).toHaveAttribute('href', '/#console')
-    expect(screen.getByRole('link', { name: '查看看板' })).toHaveAttribute('href', '/#live')
+    expect(screen.getByRole('link', { name: '线网总览' })).toHaveAttribute('href', '/#network')
+    expect(screen.getByRole('link', { name: '任务' })).toHaveAttribute('href', '/#tasks')
+    expect(screen.getByRole('link', { name: '能力' })).toHaveAttribute('href', '/#caps')
+    expect(screen.getByRole('link', { name: '新建任务' })).toHaveAttribute('href', '/#console')
   })
 })

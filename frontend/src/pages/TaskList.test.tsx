@@ -6,8 +6,6 @@ import { api } from '../lib/api'
 import type { Stats } from '../lib/types'
 import { TaskList } from './TaskList'
 
-vi.mock('../components/Prism3D', () => ({ Prism3D: () => null }))
-
 const EMPTY_STATS: Stats = {
   tasks: 0,
   completed: 0,
