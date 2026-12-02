@@ -1,0 +1,20 @@
+# CODEOWNERS
+#
+# 所有路径默认由维护者与审查账号共同负责；后续可按模块细化。
+# 文档：https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# 评审边界：第二个账号用于满足非作者批准要求，不构成独立第三方审计。
+# 实际质量把关还依赖必需检查、发布门禁与真实模型 nightly。
+
+* @ybw0405-study @Y-super000
+/src/ @ybw0405-study @Y-super000
+/backend/ @ybw0405-study @Y-super000
+/frontend/ @ybw0405-study @Y-super000
+/ops/ @ybw0405-study @Y-super000
+/docs/ @ybw0405-study @Y-super000
+/scripts/ @ybw0405-study @Y-super000
+/.github/ @ybw0405-study @Y-super000
+/pyproject.toml @ybw0405-study @Y-super000
+/uv.lock @ybw0405-study @Y-super000
+/Dockerfile @ybw0405-study @Y-super000
+/CHANGELOG.md @ybw0405-study @Y-super000
