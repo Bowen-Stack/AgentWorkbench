@@ -49,3 +49,13 @@ frontend/.impeccable/
 coverage.json
 .coverage
 requirements.lock
+
+# --- 其他 AI 工具本机配置与缓存（不入库）---
+.agents/
+.claude/
+.codex/
+.qoder/
+.impeccable/
+
+# --- 插件产物（impeccable 生成，不入库）---
+PRODUCT.md

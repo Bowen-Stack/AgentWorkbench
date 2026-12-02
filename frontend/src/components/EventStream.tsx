@@ -77,7 +77,7 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
         </button>
       </div>
       {needsConfirm && !armed && (
-        <p className="mt-2 font-mono text-[10px] text-warning-text">
+        <p className="mt-2 font-mono text-[11px] text-warning-text">
           高风险代码执行：点击「批准」后需再次确认
         </p>
       )}
@@ -158,8 +158,8 @@ export function EventStream({ taskId, events }: EventStreamProps) {
 
   const rows = visible.map((event) => {
     const payload = event.payload
-    const color = AGENT_COLORS[event.agent ?? ''] ?? '#4f46e5'
-    const textColor = AGENT_TEXT_COLORS[event.agent ?? ''] ?? '#4f46e5'
+    const color = AGENT_COLORS[event.agent ?? ''] ?? '#5B93FF'
+    const textColor = AGENT_TEXT_COLORS[event.agent ?? ''] ?? '#C3CEDF'
     switch (event.type) {
       case 'agent.stream': {
         const group = streamByFirstSeq.get(event.seq)
@@ -170,7 +170,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
               <span
                 aria-hidden="true"
                 className="absolute left-0 top-[5px] h-1.5 w-1.5 animate-pulse rounded-full"
-                style={{ backgroundColor: color, boxShadow: `0 0 6px ${color}88` }}
+                style={{ backgroundColor: color }}
               />
               <span
                 aria-hidden="true"
@@ -219,7 +219,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
       case 'approval.timeout':
         return (
           <Row key={event.seq}>
-            <p className="border-l-2 border-warning/70 pl-3 font-mono text-[11px] text-warning-text">
+            <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-1.5 font-mono text-[12px] text-warning-text">
               <span aria-hidden="true">⚠ </span>
               {event.type} · {String(payload.reason ?? payload.name ?? '')}
             </p>
@@ -256,7 +256,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
               <span
                 aria-hidden="true"
                 className="absolute left-0 top-[5px] h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: color, boxShadow: `0 0 6px ${color}88` }}
+                style={{ backgroundColor: color }}
               />
               <span
                 aria-hidden="true"

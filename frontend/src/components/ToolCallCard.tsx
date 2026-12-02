@@ -22,7 +22,7 @@ export function ToolCallCard({ call }: ToolCallCardProps) {
         {call.risk_level === 'high' && <span className="micro text-warning-text">⚠ 高风险</span>}
         {call.approval && <span className="micro">{APPROVAL_LABEL[call.approval]}</span>}
         {call.duration_ms != null && (
-          <span className="ml-auto font-mono text-[10px] text-muted">{call.duration_ms}ms</span>
+          <span className="ml-auto font-mono text-[11px] text-muted">{call.duration_ms}ms</span>
         )}
       </div>
       <details>

@@ -1,17 +1,28 @@
-/** Bright indicator colors — only for LEDs, bars and blips, never for text on light panels. */
+/**
+ * Four agent line inks — the transit network's named lines.
+ * AGENT_COLORS: saturated line inks for strokes, bars, stations and blips.
+ * AGENT_TEXT_COLORS: brightened variants that hold WCAG AA on the enamel panels.
+ */
 export const AGENT_COLORS: Record<string, string> = {
-  supervisor: '#FFB86B',
-  researcher: '#00E5FF',
-  coder: '#FF3D81',
-  reviewer: '#8B5CF6',
+  supervisor: '#3FA66A',
+  researcher: '#E4573D',
+  coder: '#3E7BFA',
+  reviewer: '#E8A33D',
 }
 
-/** Dark text variants (FE-01): all >= 4.5:1 on paper/card for WCAG AA. */
 export const AGENT_TEXT_COLORS: Record<string, string> = {
-  supervisor: '#92400e',
-  researcher: '#0e7490',
-  coder: '#be123c',
-  reviewer: '#6d28d9',
+  supervisor: '#6fcf97',
+  researcher: '#ff8a75',
+  coder: '#7fb0ff',
+  reviewer: '#f2be6b',
 }
 
 export const AGENT_ORDER = ['supervisor', 'researcher', 'coder', 'reviewer'] as const
+
+/** Chinese line names for legends and labels. */
+export const AGENT_LABELS: Record<string, string> = {
+  supervisor: '督导',
+  researcher: '采集',
+  coder: '执行',
+  reviewer: '评审',
+}

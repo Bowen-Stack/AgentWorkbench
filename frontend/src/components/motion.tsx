@@ -1,5 +1,5 @@
 import { animate } from 'framer-motion'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 const EXPO = [0.16, 1, 0.3, 1] as const
 
@@ -30,20 +30,28 @@ export function CountUp({
   suffix = '',
   duration = 0.9,
   decimals = 0,
+  style,
 }: {
   value: number
   className?: string
   suffix?: string
   duration?: number
   decimals?: number
+  style?: CSSProperties
 }) {
-  const [display, setDisplay] = useState(0)
+  const [display, setDisplay] = useState(value)
+  // Transition from the last shown value, not from 0: live telemetry refetches
+  // every 2s and a reset-to-zero sweep makes running numbers unreadable.
+  const fromRef = useRef(value)
 
   useEffect(() => {
-    const controls = animate(0, value, {
+    const controls = animate(fromRef.current, value, {
       duration,
       ease: EXPO,
-      onUpdate: (latest) => setDisplay(latest),
+      onUpdate: (latest) => {
+        fromRef.current = latest
+        setDisplay(latest)
+      },
     })
     return () => controls.stop()
   }, [value, duration])
@@ -54,7 +62,7 @@ export function CountUp({
   })
 
   return (
-    <span className={className}>
+    <span className={className} style={style}>
       {formatted}
       {suffix && <em className="not-italic text-ink-soft">{suffix}</em>}
     </span>

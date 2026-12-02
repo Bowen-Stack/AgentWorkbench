@@ -13,17 +13,17 @@ import type { AgentEvent } from '../lib/types'
 import { AGENT_COLORS, AGENT_ORDER } from '../lib/agents'
 
 const TOOLTIP_STYLE = {
-  background: 'rgba(251,251,249,0.97)',
-  border: '1px solid rgba(79,70,229,0.28)',
+  background: 'rgba(11,21,38,0.97)',
+  border: '1px solid rgba(244,246,250,0.16)',
   borderRadius: 8,
-  fontSize: 11,
-  fontFamily: '"JetBrains Mono", monospace',
-  color: '#0d1117',
-  boxShadow: '0 12px 30px rgba(13,17,23,0.12)',
+  fontSize: 12,
+  fontFamily: '"Overpass Mono", monospace',
+  color: '#f4f6fa',
+  boxShadow: '0 12px 30px rgba(0,0,0,0.4)',
 }
 
-const AXIS_STYLE = { stroke: 'rgba(13,17,23,0.12)' }
-const TICK_STYLE = { fontSize: 9, fill: '#8a9099', fontFamily: '"JetBrains Mono", monospace' }
+const AXIS_STYLE = { stroke: 'rgba(244,246,250,0.12)' }
+const TICK_STYLE = { fontSize: 10, fill: '#93a3be', fontFamily: '"Overpass Mono", monospace' }
 
 export function StepsByAgent({ events }: { events: AgentEvent[] }) {
   const data = AGENT_ORDER.map((agent) => ({
@@ -50,13 +50,13 @@ export function StepsByAgent({ events }: { events: AgentEvent[] }) {
           />
           <Tooltip
             contentStyle={TOOLTIP_STYLE}
-            labelStyle={{ color: '#8a9099' }}
-            itemStyle={{ color: '#4f46e5' }}
-            cursor={{ fill: 'rgba(79,70,229,0.06)' }}
+            labelStyle={{ color: '#93a3be' }}
+            itemStyle={{ color: '#7fb0ff' }}
+            cursor={{ fill: 'rgba(91,147,255,0.08)' }}
           />
           <Bar dataKey="steps" radius={[4, 4, 0, 0]}>
             {data.map((entry) => (
-              <Cell key={entry.agent} fill={AGENT_COLORS[entry.agent]} fillOpacity={0.8} />
+              <Cell key={entry.agent} fill={AGENT_COLORS[entry.agent]} fillOpacity={0.85} />
             ))}
           </Bar>
         </BarChart>
@@ -66,11 +66,11 @@ export function StepsByAgent({ events }: { events: AgentEvent[] }) {
 }
 
 const MIX_COLORS: Record<string, string> = {
-  agent: '#4f46e5',
-  tool: '#0ea5e9',
-  state: '#8a9099',
-  security: '#f59e0b',
-  task: '#7c3aed',
+  agent: '#5B93FF',
+  tool: '#3FA66A',
+  state: '#93A3BE',
+  security: '#E8A33D',
+  task: '#E4573D',
 }
 
 export function EventMix({ events }: { events: AgentEvent[] }) {
@@ -99,10 +99,10 @@ export function EventMix({ events }: { events: AgentEvent[] }) {
             stroke="none"
           >
             {data.map((entry) => (
-              <Cell key={entry.name} fill={MIX_COLORS[entry.name]} fillOpacity={0.85} />
+              <Cell key={entry.name} fill={MIX_COLORS[entry.name]} fillOpacity={0.9} />
             ))}
           </Pie>
-          <Tooltip contentStyle={TOOLTIP_STYLE} itemStyle={{ color: '#0d1117' }} />
+          <Tooltip contentStyle={TOOLTIP_STYLE} itemStyle={{ color: '#f4f6fa' }} />
         </PieChart>
       </ResponsiveContainer>
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
@@ -115,24 +115,21 @@ export function EventMix({ events }: { events: AgentEvent[] }) {
 
 export function LatencyBars({ items }: { items: { name: string; ms: number }[] }) {
   if (items.length === 0) {
-    return <p className="py-4 text-center font-mono text-[10px] text-muted">暂无工具调用</p>
+    return <p className="py-4 text-center font-mono text-[12px] text-muted">暂无工具调用</p>
   }
   const max = Math.max(...items.map((i) => i.ms), 1)
   return (
     <div className="space-y-2">
       {items.slice(-8).map((item, index) => (
         <div key={`${item.name}-${index}`} className="flex items-center gap-2">
-          <span className="w-32 truncate font-mono text-[10px] text-muted">{item.name}</span>
-          <div className="h-1.5 flex-1 rounded-full bg-brand/10">
+          <span className="w-32 truncate font-mono text-[11px] text-muted">{item.name}</span>
+          <div className="h-1.5 flex-1 rounded-full bg-ink/10">
             <div
-              className="h-full rounded-full bg-brand/70"
-              style={{
-                width: `${Math.max(4, (item.ms / max) * 100)}%`,
-                boxShadow: '0 0 8px rgba(79,70,229,0.3)',
-              }}
+              className="h-full rounded-full bg-brand/80"
+              style={{ width: `${Math.max(4, (item.ms / max) * 100)}%` }}
             />
           </div>
-          <span className="w-12 text-right font-mono text-[10px] text-ink-soft">{item.ms}ms</span>
+          <span className="w-12 text-right font-mono text-[11px] text-ink-soft">{item.ms}ms</span>
         </div>
       ))}
     </div>

@@ -31,7 +31,7 @@ export function CostPanel({ events }: CostPanelProps) {
       <div className="grid grid-cols-3 divide-x divide-hud">
         {stats.map((stat) => (
           <div key={stat.label} className="px-3 first:pl-0">
-            <CountUp value={stat.value} className="font-tech text-xl font-semibold text-ink" />
+            <CountUp value={stat.value} className="display text-xl font-bold text-ink" />
             <p className="micro mt-0.5">{stat.label}</p>
           </div>
         ))}
@@ -43,44 +43,43 @@ export function CostPanel({ events }: CostPanelProps) {
             <AreaChart data={points} margin={{ top: 4, right: 0, bottom: 0, left: -22 }}>
               <defs>
                 <linearGradient id="tokenFade" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="rgba(79,70,229,0.22)" />
-                  <stop offset="100%" stopColor="rgba(79,70,229,0)" />
+                  <stop offset="0%" stopColor="rgba(91,147,255,0.28)" />
+                  <stop offset="100%" stopColor="rgba(91,147,255,0)" />
                 </linearGradient>
               </defs>
               <XAxis
                 dataKey="step"
-                stroke="rgba(13,17,23,0.12)"
-                tick={{ fontSize: 9, fill: '#8a9099', fontFamily: '"JetBrains Mono", monospace' }}
+                stroke="rgba(244,246,250,0.12)"
+                tick={{ fontSize: 10, fill: '#93a3be', fontFamily: '"Overpass Mono", monospace' }}
                 tickLine={false}
                 axisLine={false}
               />
               <YAxis
-                stroke="rgba(13,17,23,0.12)"
-                tick={{ fontSize: 9, fill: '#8a9099' }}
+                stroke="rgba(244,246,250,0.12)"
+                tick={{ fontSize: 10, fill: '#93a3be' }}
                 tickLine={false}
                 axisLine={false}
               />
               <Tooltip
                 contentStyle={{
-                  background: 'rgba(251,251,249,0.97)',
-                  border: '1px solid rgba(79,70,229,0.28)',
+                  background: 'rgba(11,21,38,0.97)',
+                  border: '1px solid rgba(244,246,250,0.16)',
                   borderRadius: 8,
-                  fontSize: 11,
-                  fontFamily: '"JetBrains Mono", monospace',
-                  color: '#0d1117',
-                  boxShadow: '0 12px 30px rgba(13,17,23,0.12)',
+                  fontSize: 12,
+                  fontFamily: '"Overpass Mono", monospace',
+                  color: '#f4f6fa',
+                  boxShadow: '0 12px 30px rgba(0,0,0,0.4)',
                 }}
-                labelStyle={{ color: '#8a9099' }}
-                itemStyle={{ color: '#4f46e5' }}
-                cursor={{ stroke: 'rgba(79,70,229,0.2)' }}
+                labelStyle={{ color: '#93a3be' }}
+                itemStyle={{ color: '#7fb0ff' }}
+                cursor={{ stroke: 'rgba(91,147,255,0.25)' }}
               />
               <Area
                 type="monotone"
                 dataKey="tokens"
-                stroke="#4f46e5"
+                stroke="#5B93FF"
                 strokeWidth={1.5}
                 fill="url(#tokenFade)"
-                style={{ filter: 'drop-shadow(0 0 6px rgba(79,70,229,0.3))' }}
               />
             </AreaChart>
           </ResponsiveContainer>
