@@ -1,6 +1,5 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@config '../tailwind.config.js';
 
 /* ============================================================
    Midnight Transit — 午夜行车图
@@ -117,13 +116,6 @@ summary:focus-visible,
     background: rgba(244, 246, 250, 0.06);
     border-color: rgba(244, 246, 250, 0.28);
   }
-  .btn-hud {
-    @apply btn;
-  }
-  .btn-ghost {
-    @apply btn ghost;
-  }
-
   .pill {
     border: 1px solid var(--line);
     background: var(--surface);
