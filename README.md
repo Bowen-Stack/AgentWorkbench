@@ -3,7 +3,7 @@
 > 纯 Python 后端 + React 前端。自研 Agent 编排循环，多 Agent（Supervisor / Researcher / Coder / Reviewer）
 > 协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务。
 
-版本 0.1.0 · Python ≥ 3.12 · 未配置 LLM 时自动使用 MockProvider，**离线即可跑通全链路**。
+版本 0.1.1 · Python ≥ 3.12 · 未配置 LLM 时自动使用 MockProvider，**离线即可跑通全链路**。
 
 > **当前状态（2026-11-26）**：深度体检（85 项，[docs/AUDIT.md](docs/AUDIT.md)）后的修复已完成
 > **P0 止血全部 15 项**，**P1 夯实**大部分轨道（质量门禁、架构收口、数据流、安全收口、可观测、交付）；

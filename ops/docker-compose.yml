@@ -5,7 +5,7 @@
 # 代码与产物经 docker put_archive/get_archive 传输，不依赖 daemon 可见的宿主机路径。
 services:
   app:
-    image: ghcr.io/ybw0405-study/agentworkbench:${AW_IMAGE_TAG:-0.1.0}
+    image: ghcr.io/ybw0405-study/agentworkbench:${AW_IMAGE_TAG:-0.1.1}
     build:
       context: ..
       dockerfile: Dockerfile

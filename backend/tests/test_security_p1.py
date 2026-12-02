@@ -94,6 +94,24 @@ async def test_write_report_versioned_and_confined(tmp_path: Path) -> None:
     assert not (tmp_path / "evil.md").exists()
 
 
+async def test_write_report_masks_secret_material(tmp_path: Path) -> None:
+    registry = _artifact_registry(tmp_path)
+    ctx = ToolContext(task_id=TASK_A, role="supervisor")
+    secret = "synthetic-report-secret"
+    outcome = await registry.call(
+        "supervisor",
+        ToolCall(
+            name="builtin.write_report",
+            arguments={"content": f"凭据=api_key = {secret}", "filename": "secret.md"},
+        ),
+        ctx,
+    )
+    assert outcome.error is None
+    stored = (tmp_path / TASK_A / "report" / "secret-v001.md").read_text(encoding="utf-8")
+    assert secret not in stored
+    assert "api_key=***redacted***" in stored
+
+
 async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict = {}
 

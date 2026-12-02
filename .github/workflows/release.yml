@@ -1,8 +1,8 @@
 name: Release
 
 # Publish only an existing vX.Y.Z tag whose commit is already on main. The
-# repository currently has no branch-protection API object, so the release gate
-# explicitly names the CI/image/CodeQL checks instead of treating that as a pass.
+# release gate explicitly names the CI/image/CodeQL checks so validation does
+# not require Administration access to the Branch Protection API.
 on:
   push:
     tags:

@@ -102,7 +102,7 @@ class MCPClient:
             params={
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": ClientCapabilities().model_dump(),
-                "clientInfo": {"name": "agent-workbench", "version": "0.1.0"},
+                "clientInfo": {"name": "agent-workbench", "version": "0.1.1"},
             },
         )
 
