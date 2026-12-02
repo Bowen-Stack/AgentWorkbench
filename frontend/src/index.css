@@ -81,7 +81,9 @@ summary:focus-visible,
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
-    box-shadow: 0 1px 0 rgba(244, 246, 250, 0.04), 0 10px 30px rgba(0, 0, 0, 0.3);
+    box-shadow:
+      0 1px 0 rgba(244, 246, 250, 0.04),
+      0 10px 30px rgba(0, 0, 0, 0.3);
   }
 
   .btn {
@@ -97,7 +99,10 @@ summary:focus-visible,
     font-size: 13px;
     font-weight: 700;
     cursor: pointer;
-    transition: background 0.18s, border-color 0.18s, color 0.18s;
+    transition:
+      background 0.18s,
+      border-color 0.18s,
+      color 0.18s;
   }
   .btn:hover:not(:disabled) {
     background: #7fabff;
@@ -125,7 +130,10 @@ summary:focus-visible,
     font-weight: 600;
     color: var(--ink-soft);
     cursor: pointer;
-    transition: background 0.16s, color 0.16s, border-color 0.16s;
+    transition:
+      background 0.16s,
+      color 0.16s,
+      border-color 0.16s;
   }
   .pill:hover:not(:disabled) {
     color: var(--ink);

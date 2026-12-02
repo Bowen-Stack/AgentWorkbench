@@ -73,7 +73,11 @@ export function LatencyTicks({ values, color = '#5B93FF' }: { values: number[]; 
         <span
           key={i}
           className="flex-1 rounded-t-sm"
-          style={{ height: `${18 + (v / max) * 82}%`, background: color, opacity: 0.55 + (v / max) * 0.45 }}
+          style={{
+            height: `${18 + (v / max) * 82}%`,
+            background: color,
+            opacity: 0.55 + (v / max) * 0.45,
+          }}
         />
       ))}
     </div>
@@ -105,7 +109,11 @@ export function TrackBar({
       <div className="relative mt-2 h-2 rounded-full bg-ink/10">
         <div
           className="absolute inset-y-0 left-0 rounded-full"
-          style={{ width: `${pct}%`, background: color, transition: 'width .6s cubic-bezier(.16,1,.3,1)' }}
+          style={{
+            width: `${pct}%`,
+            background: color,
+            transition: 'width .6s cubic-bezier(.16,1,.3,1)',
+          }}
         />
         {[25, 50, 75].map((t) => (
           <span

@@ -125,7 +125,9 @@ export function TaskList() {
             className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-danger/40 bg-danger/10 px-4 py-2.5"
           >
             <span className="text-sm font-semibold text-danger">后端未连接</span>
-            <span className="text-[13px] text-ink-soft">遥测与任务列表暂时不可用，请确认 API 已启动。</span>
+            <span className="text-[13px] text-ink-soft">
+              遥测与任务列表暂时不可用，请确认 API 已启动。
+            </span>
             <button
               className="btn ghost ml-auto"
               onClick={() => {
@@ -142,9 +144,16 @@ export function TaskList() {
           <Reveal className="hud-panel p-4">
             <div className="flex items-center justify-between">
               <h2 className="display text-sm font-bold">编排行车图</h2>
-              <span className="micro">{running ? '实时 · 列车随事件移动' : '机制示意 · 详情见任务'}</span>
+              <span className="micro">
+                {running ? '实时 · 列车随事件移动' : '机制示意 · 详情见任务'}
+              </span>
             </div>
-            <TransitDiagram className="mt-1" progress={homeProgress} running={running} showTrain={running} />
+            <TransitDiagram
+              className="mt-1"
+              progress={homeProgress}
+              running={running}
+              showTrain={running}
+            />
             <div className="mt-2 flex flex-wrap gap-4 border-t border-hud pt-2.5">
               {AGENT_ORDER.map((agent) => (
                 <span key={agent} className="line-chip">
@@ -172,7 +181,11 @@ export function TaskList() {
                 <TrackBar value={budgetPct} max={100} label="预算剩余" color="#3FA66A" />
                 <div className="grid grid-cols-3 gap-2 border-t border-hud pt-3">
                   <div>
-                    <CountUp value={s.running} className="display text-lg font-bold" style={{ color: '#5B93FF' }} />
+                    <CountUp
+                      value={s.running}
+                      className="display text-lg font-bold"
+                      style={{ color: '#5B93FF' }}
+                    />
                     <p className="micro mt-0.5">运行中</p>
                   </div>
                   <div>
@@ -180,12 +193,17 @@ export function TaskList() {
                     <p className="micro mt-0.5">任务</p>
                   </div>
                   <div>
-                    <CountUp value={s.injections} className="display text-lg font-bold" style={{ color: '#F2BE6B' }} />
+                    <CountUp
+                      value={s.injections}
+                      className="display text-lg font-bold"
+                      style={{ color: '#F2BE6B' }}
+                    />
                     <p className="micro mt-0.5">拦截注入</p>
                   </div>
                 </div>
                 <p className="text-[11px] leading-5 text-muted">
-                  {s.tokens.toLocaleString()} / {s.budget_tokens.toLocaleString()} tokens · {s.events} 事件
+                  {s.tokens.toLocaleString()} / {s.budget_tokens.toLocaleString()} tokens ·{' '}
+                  {s.events} 事件
                 </p>
               </div>
             ) : (
@@ -216,7 +234,11 @@ export function TaskList() {
                 {item}
               </button>
             ))}
-            <button className="pill ml-auto" onClick={() => setSortDesc((v) => !v)} title="切换排序方向">
+            <button
+              className="pill ml-auto"
+              onClick={() => setSortDesc((v) => !v)}
+              title="切换排序方向"
+            >
               创建时间 {sortDesc ? '最新 ↓' : '最早 ↑'}
             </button>
           </div>
@@ -238,7 +260,10 @@ export function TaskList() {
                     <tr key={task.id}>
                       <td className="font-mono text-muted">{String(index + 1).padStart(2, '0')}</td>
                       <td className="max-w-[320px] truncate">
-                        <Link to={`/task/${task.id}`} className="font-semibold text-ink hover:text-brand">
+                        <Link
+                          to={`/task/${task.id}`}
+                          className="font-semibold text-ink hover:text-brand"
+                        >
                           {task.title}
                         </Link>
                       </td>
@@ -274,9 +299,15 @@ export function TaskList() {
               </table>
             </div>
             <div className="flex items-center justify-between border-t border-hud px-4 py-2.5">
-              <span className="micro text-muted">第 {page + 1} 页 · 每页 {pageSize} 条</span>
+              <span className="micro text-muted">
+                第 {page + 1} 页 · 每页 {pageSize} 条
+              </span>
               <div className="flex gap-2">
-                <button className="pill" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+                <button
+                  className="pill"
+                  disabled={page === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                >
                   ← 上一页
                 </button>
                 <button className="pill" disabled={!hasMore} onClick={() => setPage((p) => p + 1)}>
@@ -330,7 +361,9 @@ export function TaskList() {
                 </button>
               </div>
               {create.isError && (
-                <p className="mt-2 font-mono text-[12px] text-danger">启动失败：{(create.error as Error).message}</p>
+                <p className="mt-2 font-mono text-[12px] text-danger">
+                  启动失败：{(create.error as Error).message}
+                </p>
               )}
             </div>
           </Reveal>
@@ -409,7 +442,8 @@ export function TaskList() {
               结论可回溯
             </span>
             <p className="mt-3 text-[13px] leading-[1.8] text-ink-soft">
-              每个结论带引用，全过程写入 append-only 的 <code className="font-mono text-brand">trace.jsonl</code>，
+              每个结论带引用，全过程写入 append-only 的{' '}
+              <code className="font-mono text-brand">trace.jsonl</code>，
               评审记录随报告版本化保存。打开任意已完成任务的报告即可逐条回访。
             </p>
           </Reveal>
@@ -429,8 +463,8 @@ export function TaskList() {
               运行可确定性回放
             </span>
             <p className="mt-3 text-[13px] leading-[1.8] text-ink-soft">
-              record/replay 让同一运行确定性复现，golden set 作为评测门禁。
-              中断的任务可续跑，事件按 seq 去重，不会留下永久 running。
+              record/replay 让同一运行确定性复现，golden set 作为评测门禁。 中断的任务可续跑，事件按
+              seq 去重，不会留下永久 running。
             </p>
           </Reveal>
         </div>

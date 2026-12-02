@@ -50,7 +50,14 @@ export function Gauge({ value, max, label }: { value: number; max: number; label
   return (
     <div className="flex items-center gap-4">
       <svg viewBox="0 0 80 80" className="h-20 w-20 -rotate-90">
-        <circle cx="40" cy="40" r="34" fill="none" stroke="rgba(244,246,250,0.12)" strokeWidth="5" />
+        <circle
+          cx="40"
+          cy="40"
+          r="34"
+          fill="none"
+          stroke="rgba(244,246,250,0.12)"
+          strokeWidth="5"
+        />
         <circle
           cx="40"
           cy="40"

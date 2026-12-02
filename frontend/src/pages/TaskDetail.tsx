@@ -177,7 +177,11 @@ export function TaskDetail() {
       )}
 
       <Panel title="编排行车图" right={<span className="micro">列车随实时事件移动</span>}>
-        <TransitDiagram progress={progress} running={status === 'running'} showTrain={events.length > 0} />
+        <TransitDiagram
+          progress={progress}
+          running={status === 'running'}
+          showTrain={events.length > 0}
+        />
       </Panel>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -189,7 +193,10 @@ export function TaskDetail() {
           return (
             <div key={agent} className="hud-panel px-4 py-3">
               <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full" style={{ background: AGENT_COLORS[agent] }} />
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ background: AGENT_COLORS[agent] }}
+                />
                 <span className="font-mono text-[12px]" style={{ color: AGENT_TEXT_COLORS[agent] }}>
                   {AGENT_LABELS[agent]}
                 </span>
@@ -204,7 +211,10 @@ export function TaskDetail() {
               <div className="mt-2 h-1 rounded-sm bg-ink/10">
                 <div
                   className="h-full rounded-sm"
-                  style={{ width: `${Math.min(100, steps * 12)}%`, backgroundColor: AGENT_COLORS[agent] }}
+                  style={{
+                    width: `${Math.min(100, steps * 12)}%`,
+                    backgroundColor: AGENT_COLORS[agent],
+                  }}
                 />
               </div>
             </div>
@@ -213,7 +223,11 @@ export function TaskDetail() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <Panel title="事件流" right={<span className="micro">{events.length} 条事件</span>} className="lg:col-span-7">
+        <Panel
+          title="事件流"
+          right={<span className="micro">{events.length} 条事件</span>}
+          className="lg:col-span-7"
+        >
           <div className="h-[58vh]">
             <EventStream taskId={id!} events={events} />
           </div>

@@ -34,8 +34,20 @@ export function StepsByAgent({ events }: { events: AgentEvent[] }) {
     <div className="h-36">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 4, right: 0, bottom: 0, left: -26 }}>
-          <XAxis dataKey="agent" {...AXIS_STYLE} tick={TICK_STYLE} tickLine={false} axisLine={false} />
-          <YAxis {...AXIS_STYLE} tick={TICK_STYLE} tickLine={false} axisLine={false} allowDecimals={false} />
+          <XAxis
+            dataKey="agent"
+            {...AXIS_STYLE}
+            tick={TICK_STYLE}
+            tickLine={false}
+            axisLine={false}
+          />
+          <YAxis
+            {...AXIS_STYLE}
+            tick={TICK_STYLE}
+            tickLine={false}
+            axisLine={false}
+            allowDecimals={false}
+          />
           <Tooltip
             contentStyle={TOOLTIP_STYLE}
             labelStyle={{ color: '#93a3be' }}
@@ -77,7 +89,15 @@ export function EventMix({ events }: { events: AgentEvent[] }) {
     <div className="relative h-36">
       <ResponsiveContainer width="100%" height="100%">
         <PieChart>
-          <Pie data={data} dataKey="value" nameKey="name" innerRadius="62%" outerRadius="88%" paddingAngle={2} stroke="none">
+          <Pie
+            data={data}
+            dataKey="value"
+            nameKey="name"
+            innerRadius="62%"
+            outerRadius="88%"
+            paddingAngle={2}
+            stroke="none"
+          >
             {data.map((entry) => (
               <Cell key={entry.name} fill={MIX_COLORS[entry.name]} fillOpacity={0.9} />
             ))}

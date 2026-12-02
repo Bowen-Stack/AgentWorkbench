@@ -84,7 +84,9 @@ export function TransitDiagram({
   const segments = useMemo(() => buildSegments(), [])
   const train = useMemo(() => pointAt(segments, progress), [segments, progress])
   const trainColor =
-    SEGMENT_COLORS[Math.min(SEGMENT_COLORS.length - 1, Math.floor(progress * SEGMENT_COLORS.length))]
+    SEGMENT_COLORS[
+      Math.min(SEGMENT_COLORS.length - 1, Math.floor(progress * SEGMENT_COLORS.length))
+    ]
 
   return (
     <svg

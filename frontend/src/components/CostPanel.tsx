@@ -74,7 +74,13 @@ export function CostPanel({ events }: CostPanelProps) {
                 itemStyle={{ color: '#7fb0ff' }}
                 cursor={{ stroke: 'rgba(91,147,255,0.25)' }}
               />
-              <Area type="monotone" dataKey="tokens" stroke="#5B93FF" strokeWidth={1.5} fill="url(#tokenFade)" />
+              <Area
+                type="monotone"
+                dataKey="tokens"
+                stroke="#5B93FF"
+                strokeWidth={1.5}
+                fill="url(#tokenFade)"
+              />
             </AreaChart>
           </ResponsiveContainer>
         </div>
