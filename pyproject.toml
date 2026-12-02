@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-workbench"
-version = "0.1.0"
+version = "0.1.1"
 description = "端到端多 Agent 研究工作台：自研编排循环，多 Agent 协作完成调研、浏览器操作、代码执行与报告生成"
 readme = "README.md"
 requires-python = ">=3.12"
