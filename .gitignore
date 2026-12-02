@@ -56,3 +56,6 @@ requirements.lock
 .codex/
 .qoder/
 .impeccable/
+
+# --- 插件产物（impeccable 生成，不入库）---
+PRODUCT.md
