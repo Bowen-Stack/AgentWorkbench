@@ -101,7 +101,7 @@ function Header() {
         <div className="ml-auto flex items-center gap-3">
           <SignalStatus />
           <a
-            href="https://github.com/ybw0405-study"
+            href="https://github.com/Bowen-Stack"
             target="_blank"
             rel="noreferrer"
             className="micro hidden transition-colors hover:text-ink sm:inline"

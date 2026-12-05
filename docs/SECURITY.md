@@ -10,7 +10,7 @@
   `local` 模式在配置真实 key 时**启动即拒绝**，除非显式 `AW_ALLOW_INSECURE_SANDBOX=true`（P0 SEC-07）。
 - 人工审批是高风险动作的唯一闸门：审批条现在展示脱敏后的完整参数与风险等级，
   `sandbox.run_python` 需二次确认（P0 SEC-04）。**看清参数再批准。**
-- 漏洞报告：请通过 [GitHub Security Advisories](https://github.com/ybw0405-study/AgentWorkbench/security/advisories/new) 提交，避免在公开 issue 中披露细节。
+- 漏洞报告：请通过 [GitHub Security Advisories](https://github.com/Bowen-Stack/AgentWorkbench/security/advisories/new) 提交，避免在公开 issue 中披露细节。
 
 ## 2. 威胁模型
 

@@ -15,8 +15,8 @@
 对外表述收敛为三件事：**结论可回溯**（引用 + append-only 轨迹 + 评审记录）、
 **高风险动作有人签字**（fail-closed 审批，载荷带脱敏参数）、**运行可确定性回放**（record/replay + golden set 门禁）。
 
-与 [AgentFlow](https://github.com/ybw0405-study/AgentFlow)（Vue + Java 控制面 + 自研事件溯源引擎）和
-[DocQA](https://github.com/ybw0405-study/DocQA)（Vue + Java + LangGraph）相比，本项目的差异化在于：
+与 [AgentFlow](https://github.com/Bowen-Stack/AgentFlow)（Vue + Java 控制面 + 自研事件溯源引擎）和
+[DocQA](https://github.com/Bowen-Stack/DocQA)（Vue + Java + LangGraph）相比，本项目的差异化在于：
 
 | 维度 | AgentFlow | DocQA | **AgentWorkbench** |
 |---|---|---|---|

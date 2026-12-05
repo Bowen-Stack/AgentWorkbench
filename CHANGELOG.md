@@ -113,7 +113,7 @@ FE-07~09、CODE-05~07、REL-08/09/10、HYG-04/05、DOC-01 复核。
 
 ### 关闭条目
 
-HYG-01（git 基线 + 私有仓库 ybw0405-study/AgentWorkbench）、HYG-02（LICENSE MIT/袁博文 + CI 恢复）、
+HYG-01（git 基线 + 仓库 Bowen-Stack/AgentWorkbench，初建时为私有、现已公开）、HYG-02（LICENSE MIT/袁博文 + CI 恢复）、
 DEP-01（vite 8.3.8 / plugin-react 6.3.0 / react-router-dom 7.18.7，npm audit 4→0）、
 REL-01、REL-02、REL-04、REL-05、SEC-01、SEC-02、SEC-03、SEC-04、SEC-07、FUNC-03、FUNC-06、FUNC-09；
 门禁提前：FUNC-08 的 goal 上限（32k，探针 P20）。
