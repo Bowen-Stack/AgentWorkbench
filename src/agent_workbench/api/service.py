@@ -154,6 +154,8 @@ class TaskService:
         return {
             "task_id": task_id,
             "status": state.task.status.value,
+            # P0-1 双轴：质量结论独立暴露，前端/评测不再从 status 反推
+            "quality_status": state.task.quality_status.value,
             "markdown": state.final_output,
             "review": state.review.model_dump() if state.review is not None else None,
             "results": [r.model_dump() for r in state.results],

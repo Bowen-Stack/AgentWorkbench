@@ -23,6 +23,7 @@ from agent_workbench.core.models import (
     EventType,
     LLMResponse,
     Plan,
+    QualityStatus,
     Result,
     SubTask,
     Task,
@@ -118,7 +119,9 @@ async def test_review_not_passed_marks_report_and_payload(tmp_path: Path) -> Non
     finally:
         await bus.stop()
 
-    assert state.task.status is TaskStatus.COMPLETED
+    assert state.task.status is TaskStatus.COMPLETED  # 执行轴：流程确实跑完
+    # P0-1：质量轴独立——评审未通过必须落 FAILED，绝不再只加 header 当作完成
+    assert state.task.quality_status is QualityStatus.FAILED
     assert state.review is not None
     assert state.review.rounds == 2
     assert state.review.approved is False
@@ -130,6 +133,8 @@ async def test_review_not_passed_marks_report_and_payload(tmp_path: Path) -> Non
     completed = bus.history(state.task.id)[-1]
     assert completed.type is EventType.TASK_COMPLETED
     assert completed.payload["review_approved"] is False
+    assert completed.payload["execution_status"] == "completed"
+    assert completed.payload["quality_status"] == "failed"
 
 
 async def test_citations_verified_with_fixture_page(tmp_path: Path) -> None:

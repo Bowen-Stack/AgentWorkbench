@@ -27,6 +27,7 @@ from agent_workbench.core.models import (
     LLMResponse,
     Message,
     Plan,
+    QualityStatus,
     Result,
     ReviewRecord,
     SubTask,
@@ -36,7 +37,12 @@ from agent_workbench.core.models import (
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider, research_script
 from agent_workbench.memory.checkpoint import CheckpointStore
-from agent_workbench.memory.persistence import MIGRATIONS, EventStore, TaskRepository
+from agent_workbench.memory.persistence import (
+    MIGRATIONS,
+    EventStore,
+    TaskRepository,
+    apply_migrations,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -141,6 +147,47 @@ async def test_schema_migration_versioning(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.undo()
     with pytest.raises(RuntimeError, match="newer than supported"):
         await repo.load(state.task.id)
+
+
+async def test_quality_status_migration_backfills_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-1：历史数据口径显式回填——带 REVIEW NOT PASSED 的旧 COMPLETED → failed，
+    其余旧 COMPLETED → not_evaluated（不可比较），不能冒充 passed。"""
+    db_path = tmp_path / "legacy.db"
+    v1_only = MIGRATIONS[:-1]  # 去掉 v2（质量轴）迁移，模拟旧库
+
+    async def write_legacy() -> None:
+        async with aiosqlite.connect(db_path) as db:
+            assert await apply_migrations(db) == len(v1_only)  # 建 v1 schema + schema_version 表
+            now = "2026-01-01T00:00:00+00:00"
+            await db.execute(
+                "INSERT INTO tasks (id, title, goal, mode, status, created_at, updated_at, "
+                "final_output, error, plan_json, results_json, review_json, agent_stats_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("failed-task", "t1", "g", "research", "completed", now, now,
+                 "未通过评审 [REVIEW NOT PASSED]\n...", None, None, None, None, "{}"),
+            )
+            await db.execute(
+                "INSERT INTO tasks (id, title, goal, mode, status, created_at, updated_at, "
+                "final_output, error, plan_json, results_json, review_json, agent_stats_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("passed-task", "t2", "g", "research", "completed", now, now,
+                 "# 报告", None, None, None, None, "{}"),
+            )
+            await db.commit()
+
+    monkeypatch.setattr("agent_workbench.memory.persistence.MIGRATIONS", v1_only)
+    await write_legacy()
+    monkeypatch.undo()
+
+    # 升级到含 v2 的代码：迁移应原地加列并回填
+    repo = TaskRepository(db_path)
+    failed = await repo.load("failed-task")
+    passed = await repo.load("passed-task")
+    assert failed is not None and passed is not None
+    assert failed.task.quality_status is QualityStatus.FAILED
+    assert passed.task.quality_status is QualityStatus.NOT_EVALUATED  # 不可比较，不冒充 passed
 
 
 async def test_repository_roundtrip_and_interrupted_marking(tmp_path: Path) -> None:

@@ -113,6 +113,8 @@ class AgentEvent(BaseModel):
 
 
 class TaskStatus(StrEnum):
+    """执行轴：只描述流程是否跑完，不承载质量结论（P0-1 双轴拆分）."""
+
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
@@ -120,6 +122,24 @@ class TaskStatus(StrEnum):
     CANCELLED = "cancelled"
     # FUNC-04：进程重启后未到终态的任务标记为 interrupted，可经 resume 续跑
     INTERRUPTED = "interrupted"
+
+
+class QualityStatus(StrEnum):
+    """质量轴（P0-1）：与执行轴正交，独立表达评审结论。
+
+    绝不再把质量结论塞回 TaskStatus——否则「流程跑完」与「质量合格」
+    混为一谈，污染评测成功率。取值与方案 §3.1 双轴设计一致：
+
+    - NOT_EVALUATED：尚未评审（run 模式无 Reviewer / 历史不可比较数据）
+    - PASSED：评审通过
+    - FAILED：达到最大评审轮次仍未通过
+    - NEEDS_HUMAN_REVIEW：需人工介入（状态机择一，避免组合爆炸）
+    """
+
+    NOT_EVALUATED = "not_evaluated"
+    PASSED = "passed"
+    FAILED = "failed"
+    NEEDS_HUMAN_REVIEW = "needs_human_review"
 
 
 TERMINAL_TASK_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED})
@@ -131,6 +151,7 @@ class Task(BaseModel):
     goal: str
     mode: Literal["run", "research"] = "run"
     status: TaskStatus = TaskStatus.PENDING
+    quality_status: QualityStatus = QualityStatus.NOT_EVALUATED
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

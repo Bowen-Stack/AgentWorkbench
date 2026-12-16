@@ -8,6 +8,8 @@ import type { components } from './api-types'
 
 /** Backend enum — now includes `interrupted` (P1 resume support). */
 export type TaskStatus = components['schemas']['TaskStatus']
+/** P0-1 质量轴：与执行轴正交，评审未通过不得当作任务成功。 */
+export type QualityStatus = components['schemas']['QualityStatus']
 export type TaskMode = components['schemas']['Task']['mode']
 
 /**

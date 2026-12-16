@@ -15,13 +15,14 @@ vi.mock('../components/charts', () => ({
   LatencyBars: () => null,
 }))
 
-function task(status: Task['status']): Task {
+function task(status: Task['status'], quality: Task['quality_status'] = 'not_evaluated'): Task {
   return {
     id: 't1',
     title: 'demo mission',
     goal: 'research something',
     mode: 'research',
     status,
+    quality_status: quality,
     created_at: '2026-11-26T00:00:00Z',
     updated_at: '2026-11-26T00:00:00Z',
   }
@@ -108,5 +109,18 @@ describe('TaskDetail polling (FE-05)', () => {
       await vi.advanceTimersByTimeAsync(4100)
     })
     expect(spy.mock.calls.length).toBeGreaterThanOrEqual(3)
+  })
+})
+
+describe('TaskDetail 质量轴展示 (P0-1)', () => {
+  it('completed + 评审未通过时显式标注质量失败，不让人误读为成功', async () => {
+    vi.spyOn(api, 'getTask').mockResolvedValue(task('completed', 'failed'))
+    renderDetail()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    const mark = screen.getByText(/评审未通过/)
+    expect(mark).toBeInTheDocument()
+    expect(mark.closest('[data-quality]')).toHaveAttribute('data-quality', 'failed')
   })
 })

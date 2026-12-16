@@ -318,6 +318,8 @@ async def test_result_and_trace_endpoints(tmp_path: Path) -> None:
             assert len(body["results"]) == 2
             assert body["review"] is not None
             assert isinstance(body["artifacts"], list)
+            # P0-1：质量轴随 result 端点暴露（默认评审通过的 mock 脚本）
+            assert body["quality_status"] == "passed"
 
             await app.state.bus.flush()
             trace = await client.get(f"/api/v1/tasks/{task_id}/trace")

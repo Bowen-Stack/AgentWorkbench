@@ -26,6 +26,7 @@ from agent_workbench.core.models import (
     AgentStats,
     EventType,
     Plan,
+    QualityStatus,
     Result,
     ReviewRecord,
     Task,
@@ -63,14 +64,26 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX idx_events_task_seq ON events (task_id, seq);
     """,
+    # v2（P0-1 双轴状态）：新增质量轴列，并显式回填历史数据口径。
+    # 规则（方案 §3.1 改动清单）：
+    #   - 旧 COMPLETED 且报告带 "REVIEW NOT PASSED" → quality=failed（明确失败）
+    #   - 其余旧 COMPLETED → quality=not_evaluated（不可比较，不计入 task_success；
+    #     历史评审结论未被双轴记录，不能冒充 passed）
+    #   - 非 COMPLETED 终态保持 not_evaluated
+    # 这是一次性回填，不改写已应用的历史迁移。
+    """
+    ALTER TABLE tasks ADD COLUMN quality_status TEXT NOT NULL DEFAULT 'not_evaluated';
+    UPDATE tasks SET quality_status = 'failed'
+      WHERE status = 'completed' AND final_output LIKE '%REVIEW NOT PASSED%';
+    """,
 )
 
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
 
 _TASK_SELECT = (
-    "SELECT id, title, goal, mode, status, created_at, updated_at, final_output, "
-    "error, plan_json, results_json, review_json, agent_stats_json FROM tasks"
+    "SELECT id, title, goal, mode, status, quality_status, created_at, updated_at, "
+    "final_output, error, plan_json, results_json, review_json, agent_stats_json FROM tasks"
 )
 
 
@@ -172,15 +185,16 @@ class TaskRepository(_Store):
         )
         async with self._connect() as db:
             await db.execute(
-                "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, created_at, "
-                "updated_at, final_output, error, plan_json, results_json, review_json, "
-                "agent_stats_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, quality_status, "
+                "created_at, updated_at, final_output, error, plan_json, results_json, "
+                "review_json, agent_stats_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     task.id,
                     task.title,
                     task.goal,
                     task.mode,
                     task.status.value,
+                    task.quality_status.value,
                     task.created_at.isoformat(),
                     task.updated_at.isoformat(),
                     final_output,
@@ -238,17 +252,18 @@ def _state_from_row(row: sqlite3.Row) -> State:
         goal=row[2],
         mode=row[3],
         status=TaskStatus(row[4]),
-        created_at=datetime.fromisoformat(row[5]),
-        updated_at=datetime.fromisoformat(row[6]),
+        quality_status=QualityStatus(row[5]),
+        created_at=datetime.fromisoformat(row[6]),
+        updated_at=datetime.fromisoformat(row[7]),
     )
-    stats = _STATS_ADAPTER.validate_json(row[12]) if row[12] else {}
+    stats = _STATS_ADAPTER.validate_json(row[13]) if row[13] else {}
     return State(
         task=task,
-        final_output=row[7],
-        error=row[8],
-        plan=Plan.model_validate_json(row[9]) if row[9] else None,
-        results=_RESULTS_ADAPTER.validate_json(row[10]) if row[10] else [],
-        review=ReviewRecord.model_validate_json(row[11]) if row[11] else None,
+        final_output=row[8],
+        error=row[9],
+        plan=Plan.model_validate_json(row[10]) if row[10] else None,
+        results=_RESULTS_ADAPTER.validate_json(row[11]) if row[11] else [],
+        review=ReviewRecord.model_validate_json(row[12]) if row[12] else None,
         agent_stats=stats,
         steps=sum(s.steps for s in stats.values()),
         tokens_used=sum(s.tokens for s in stats.values()),

@@ -76,7 +76,12 @@ class RunContext:
         await self.transition(AgentPhase.COMPLETED)
         self.state.set_status(TaskStatus.COMPLETED)
         await self._bus.publish(self.state.task.id, EventType.AGENT_COMPLETED, agent=self._role)
-        payload: dict[str, Any] = {"output": output}
+        payload: dict[str, Any] = {
+            "output": output,
+            # P0-1 双轴：事件显式携带两轴，前端/评测/审计不再从 status 反推质量
+            "execution_status": self.state.task.status.value,
+            "quality_status": self.state.task.quality_status.value,
+        }
         if self.state.review is not None:
             payload["review_approved"] = self.state.review.approved
         await self._bus.publish(self.state.task.id, EventType.TASK_COMPLETED, payload=payload)
