@@ -34,7 +34,11 @@ def _truncate(value: str) -> str:
 
 
 def redact_payload(value: Any) -> Any:
-    """键名命中即整体掩码；长字符串截断（审批载荷口径，保持既有行为）."""
+    """审批载荷口径：键名命中整体掩码 + 字符串值中的秘密材料掩码 + 长字符串截断.
+
+    仅按键名掩码会漏掉藏在普通参数值里的凭据（如 url 里的 token、命令里的
+    AWS key），因此字符串值同样过 mask_secrets（与事件落盘同口径）。
+    """
     if isinstance(value, dict):
         return {
             k: _REDACTED if _SECRET_KEY_RE.search(str(k)) else redact_payload(v)
@@ -43,7 +47,7 @@ def redact_payload(value: Any) -> Any:
     if isinstance(value, list):
         return [redact_payload(item) for item in value]
     if isinstance(value, str):
-        return _truncate(value)
+        return _truncate(mask_secrets(value))
     return value
 
 

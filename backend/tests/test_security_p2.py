@@ -87,6 +87,24 @@ def test_redact_event_payload_masks_secret_values() -> None:
     assert redact_event_payload(f"raw {DIGEST} end") == "raw ***redacted*** end"
 
 
+def test_redact_payload_masks_secret_values_not_just_keys() -> None:
+    """审批载荷不能只按键名掩码：藏在普通参数值里的凭据同样要掩码."""
+    aws_key = "AKIA" + "ABCDEFGHIJKLMNOP"
+    gh_token = "ghp_" + "a" * 36
+    payload = {
+        "url": f"https://example.com/cb?token={gh_token}",
+        "command": f"AWS_ACCESS_KEY_ID={aws_key} python job.py",
+        "headers": f"Authorization: Bearer {'x' * 24}",
+        "note": "ordinary text stays",
+    }
+    out = redact_payload(payload)
+    # 注意：token=... 键值形式会把 token 键整体替换成 ***redacted***，只要原值不在即可
+    assert aws_key not in out["command"]
+    assert gh_token not in out["url"]
+    assert "x" * 24 not in out["headers"]
+    assert out["note"] == "ordinary text stays"
+
+
 def test_approval_uses_security_redact() -> None:
     assert approval._redact is redact_payload
 
