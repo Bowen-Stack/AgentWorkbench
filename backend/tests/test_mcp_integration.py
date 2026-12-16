@@ -15,6 +15,7 @@ from agent_workbench.core.registry import ToolContext, ToolRegistry
 from agent_workbench.mcp.client import CallToolResult, ToolDefinition
 from agent_workbench.mcp.integration import (
     MCPServerConfigError,
+    _connect_server,
     close_mcp_clients,
     load_mcp_tools,
     parse_mcp_servers,
@@ -51,6 +52,45 @@ def test_parse_non_array() -> None:
 def test_parse_entry_missing_command_and_url() -> None:
     with pytest.raises(MCPServerConfigError, match="needs 'url' or 'command'"):
         parse_mcp_servers('[{"foo": "bar"}]')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("server", "expected_argv"),
+    [
+        ({"command": ["npx"], "args": ["-y", "foo"]}, ["npx", "-y", "foo"]),
+        ({"command": "npx", "args": ["-y", "foo"]}, ["npx", "-y", "foo"]),
+        ({"command": ["uvx", "mcp-server"]}, ["uvx", "mcp-server"]),
+    ],
+)
+async def test_connect_server_builds_flat_stdio_argv(
+    monkeypatch: pytest.MonkeyPatch,
+    server: dict,
+    expected_argv: list[str],
+) -> None:
+    """command 为列表时不能嵌套成 [["npx"], ...]，必须拼成扁平 argv."""
+    seen: list[list[str]] = []
+
+    class _FakeTransport:
+        async def close(self) -> None:
+            return None
+
+    class _FakeClient:
+        def __init__(self, transport: object) -> None:
+            self.transport = transport
+
+        async def initialize(self) -> None:
+            return None
+
+    async def fake_stdio_transport(command: list[str]) -> _FakeTransport:
+        seen.append(command)
+        return _FakeTransport()
+
+    monkeypatch.setattr("agent_workbench.mcp.integration.stdio_transport", fake_stdio_transport)
+    monkeypatch.setattr("agent_workbench.mcp.integration.MCPClient", _FakeClient)
+
+    await _connect_server(server)
+    assert seen == [expected_argv]
 
 
 # ---- load_mcp_tools 端到端 ----

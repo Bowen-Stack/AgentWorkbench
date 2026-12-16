@@ -12,6 +12,10 @@ list_tools → 生成 Tool 子类 → 注册进 ToolRegistry。之后 MCP 工具
 设计要点（面试可讲）：MCP 工具进来后不是「裸奔接入」，而是落到既有的
 治理链上。这正是「广度补进来、深度不掉队」——第三方能力自动获得本地安全
 保证，无需为每个 MCP server 单独写治理代码。
+
+信任边界：MCP server 进程本身是**受信任的扩展代码**（与加载第三方库同级），
+六层防线约束的是「模型调用工具」而非「server 进程内部行为」。stdio server
+只继承最小系统环境变量（`minimal_subprocess_env`），不会拿到父进程的 LLM key。
 """
 
 from __future__ import annotations
@@ -54,7 +58,10 @@ async def _connect_server(server: dict[str, Any]) -> MCPClient:
     if "url" in server:
         transport = await http_transport(server["url"])
     else:
-        command = [server["command"], *server.get("args", [])]
+        # 配置约定 command 是 argv 列表（如 ["npx"]）；兼容写成单个可执行文件字符串
+        raw_command = server["command"]
+        command = [raw_command] if isinstance(raw_command, str) else list(raw_command)
+        command.extend(server.get("args", []))
         transport = await stdio_transport(command)
 
     client = MCPClient(transport)
