@@ -2,18 +2,24 @@
 
 > 纯 Python 后端 + React 前端。自研 Agent 编排循环，多 Agent（Supervisor / Researcher / Coder / Reviewer）
 > 协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务。
+>
+> **这个项目不是什么**：不是生产级多 Agent 系统。它是 **Agent 循环与工具使用、同条件对照的实验平台**——
+> 金标准集降级为冒烟、评测口径已改为双轴状态，Replay 边界与 LangGraph 取舍均有独立文档；
+> 生产级部署、自主协商式协作不在本项目范围内。
 
 版本 0.1.1 · Python ≥ 3.12 · 未配置 LLM 时自动使用 MockProvider，**离线即可跑通全链路**。
 
-> **当前状态（2026-11-26）**：深度体检（85 项，[docs/AUDIT.md](docs/AUDIT.md)）后的修复已完成
-> **P0 止血全部 15 项**，**P1 夯实**大部分轨道（质量门禁、架构收口、数据流、安全收口、可观测、交付）；
-> 持久化与断点续跑（FUNC-04）收尾中。路线与门禁见 [docs/ROADMAP.md](docs/ROADMAP.md)。
-> 本 README 只陈述当前代码真实具备的能力。
+> **当前状态（2026-12-16 核对）**：核心链路（六层安全、持久化与断点续跑、离线冒烟评测）有自动化回归。
+> 断点续跑（FUNC-04）覆盖**真进程硬杀**场景：规划后 / 首个子任务后 / 评审中 kill 进程，新进程
+> `resume` 不重跑已完成子任务（`backend/tests/test_crash_recovery_process.py`）。
+> 评测口径为双轴状态（execution / quality），方法与结果见 [docs/EVAL.md](docs/EVAL.md)；
+> 历史体检项、未关闭缺口与路线见 [docs/AUDIT.md](docs/AUDIT.md)、[docs/ROADMAP.md](docs/ROADMAP.md)。
+> 本文只陈述当前代码真实具备的能力，不宣称生产级可靠性。
 
 ## 定位
 
 对外表述收敛为三件事：**结论可回溯**（引用 + append-only 轨迹 + 评审记录）、
-**高风险动作有人签字**（fail-closed 审批，载荷带脱敏参数）、**运行可确定性回放**（record/replay + golden set 门禁）。
+**高风险动作有人签字**（fail-closed 审批，载荷键名 + 值级脱敏）、**运行可确定性回放**（record/replay + 离线冒烟门禁）。
 
 与 [AgentFlow](https://github.com/Bowen-Stack/AgentFlow)（Vue + Java 控制面 + 自研事件溯源引擎）和
 [DocQA](https://github.com/Bowen-Stack/DocQA)（Vue + Java + LangGraph）相比，本项目的差异化在于：
@@ -25,7 +31,7 @@
 | 编排 | DAG 工作流（无自主循环） | LangGraph 单 Agent | **自研编排循环，多 Agent 监督式协作 + 子任务依赖图** |
 | 真实世界操作 | 无 | 无 | **Playwright 只读浏览器 + Docker 禁网沙箱** |
 | 安全 | 租户隔离 + 提示注入围栏 | 租户隔离 + 提示注入围栏 | **不可信输入的六层纵深防御 + INJ-01~06 回归用例** |
-| 可回放 | — | — | **record/replay 确定性回放 + golden set 评测门禁** |
+| 可回放 | — | — | **record/replay 确定性回放 + 离线冒烟门禁；对照评测见 docs/EVAL.md** |
 
 ## 架构
 
@@ -169,12 +175,14 @@ make typecheck     # mypy --strict core/llm + 前端 tsc
 make test          # pytest + 前端 Vitest
 make coverage      # 覆盖率门禁：整体 ≥85，core/security ≥95，适配层 ≥80
 make e2e           # Playwright 冒烟：创建任务 → 事件 → 报告
-python -m agent_workbench.eval                 # 离线 golden set 回归门禁
-python -m agent_workbench.eval --nightly       # 真模型门禁（需 AW_LLM_API_KEY）
+python -m agent_workbench.eval                 # 离线冒烟门禁：5 个 fixture 任务，只证明链路通
+python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_LLM_API_KEY）
+# 真实任务对照 / 跨任务统计验证 / LangGraph 对照见 docs/EVAL.md（--compare / --cross-task / --langgraph-compare）
 ```
 
-当前基线：后端 125+ 用例通过 / 1 跳过（Docker 用例本机无 daemon 时跳过，CI 实际执行且镜像 digest 固定）；
-行覆盖率约 91%；前端 62 单测 + 1 e2e；CI 矩阵 ubuntu/windows × Python 3.12/3.13。
+当前基线（2026-12-16 本机实测）：后端 **447 通过 / 1 跳过**（Docker 用例无 daemon 时跳过，CI 中实际执行）；
+前端 **91 单测** + 1 e2e 冒烟；CI 矩阵 ubuntu/windows × Python 3.12/3.13，覆盖率门禁（整体 ≥85%、core/security ≥95%）
+由 `make coverage` 与 CI 执行。
 
 ## 安全模型（摘要）
 
@@ -196,8 +204,9 @@ artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺�
 ## 已知限制
 
 - 浏览器为只读工具集，不支持点击等交互（P3 决策项）。
-- golden set 仅 3 个同构任务；nightly 真模型门禁仍使用 fixture 网页（TEST-05，P2）。
-- 离线指标只代表链路回归，不代表模型泛化能力。
+- 离线 smoke 集仅 5 个手写 fixture 任务，只用于链路冒烟；nightly 真模型门禁仍使用 fixture 网页（TEST-05）。
+- 离线指标只代表链路回归，不代表模型泛化能力；对照评测结论的适用范围见 [docs/EVAL.md](docs/EVAL.md)。
+- 审批 pending 为单进程内存态，无多用户身份体系（`operator` 目前固定记为 `user`）；MCP stdio server 仍是受信任扩展代码。
 - 引用回访有并发上限（Semaphore=5），但引用数极多时仍可能耗时较长。
 
 完整清单与修复方案见 [docs/AUDIT.md](docs/AUDIT.md)。
@@ -237,6 +246,7 @@ AgentWorkbench/
 | [docs/PLAN.md](docs/PLAN.md) | 设计说明书（重建版；代码注释中 `§x.y` 的出处） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构详解：模块、数据流、ADR |
 | [docs/SECURITY.md](docs/SECURITY.md) | 威胁模型、防御层次、已知缺口、安全配置基线 |
+| [docs/EVAL.md](docs/EVAL.md) | 评测口径单一事实源：四档评测、禁止措辞、原始记录与限制 |
 | [docs/API.md](docs/API.md) | HTTP / SSE 接口、事件目录、工具目录 |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | 配置参考、运行与部署、排障手册 |
 | [docs/AUDIT.md](docs/AUDIT.md) | 深度体检报告：85 项问题、证据与修复方案 |
@@ -246,8 +256,8 @@ AgentWorkbench/
 
 ## 路线图
 
-M0–M3 原型已完成；体检后 **P0 止血已关闭**，**P1 夯实**推进中（持久化收尾），随后
-**P2 规模化** → **P3 产品化**。见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；历史 P0/P1/P2 各项的落地情况与仍未关闭的缺口
+以 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/AUDIT.md](docs/AUDIT.md) 为准，不笼统宣称“全部关闭”。
 
 ## 许可证
 
