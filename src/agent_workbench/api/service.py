@@ -32,6 +32,7 @@ from agent_workbench.core.models import (
     AgentPhase,
     LLMResponse,
     Message,
+    QualityStatus,
     Result,
     Task,
     TaskStatus,
@@ -115,7 +116,12 @@ class TaskService:
     async def load_persisted(self) -> None:
         """加载任务与事件历史；未到终态的任务标记为 interrupted."""
         interrupted = await self._c.repository.mark_interrupted()
-        for state in await self._c.repository.load_all():
+        for loaded in await self._c.repository.load_all():
+            state = loaded
+            if loaded.task.status is TaskStatus.INTERRUPTED:
+                # 中断任务用完整 checkpoint 补齐执行内容，避免重启后查询视图与恢复视图不一致
+                state = await self._resolve_resume_state(loaded)
+                state.phase = AgentPhase.PENDING
             self.states[state.task.id] = state
         # Counters need the complete event stream; MessageBus retains only the recent window.
         for task_id, events in (await self._c.event_store.load_all()).items():
@@ -291,16 +297,10 @@ class TaskService:
                 raise TaskConflict("task is running")
             if current.task.status is not TaskStatus.INTERRUPTED:
                 raise TaskConflict("task is not interrupted")
-            state = await self._c.repository.load(task_id)
-            if state is None:
+            persisted = await self._c.repository.load(task_id)
+            if persisted is None:
                 raise TaskNotFound("task not found")
-            # checkpoint 补充预算计数与消息历史；plan/results 以任务仓库为准
-            snapshot = await self._c.checkpoint.latest(task_id)
-            if snapshot is not None:
-                state.messages = snapshot.messages
-                state.steps = snapshot.steps
-                state.tokens_used = snapshot.tokens_used
-                state.artifacts = snapshot.artifacts
+            state = await self._resolve_resume_state(persisted)
             state.phase = AgentPhase.PENDING
             try:
                 await self._c.repository.save(state)
@@ -317,6 +317,25 @@ class TaskService:
         finally:
             lock.release()
             self._resuming.discard(task_id)
+
+    async def _resolve_resume_state(self, persisted: State) -> State:
+        """FUNC-04：选出恢复用的权威快照。
+
+        checkpoint 保存完整 State（plan / results / review / messages / agent_stats /
+        quality_status），任务仓库只是生命周期索引且更新时机与 checkpoint 不完全一致
+        （例如规划完成后只写 checkpoint）。因此恢复时以最新 checkpoint 为执行内容
+        权威来源；任务标识与生命周期状态取仓库行（已由 mark_interrupted 标为
+        INTERRUPTED）。没有 checkpoint（如单 Agent 模式）时回退仓库行。
+        """
+        snapshot = await self._c.checkpoint.latest(persisted.task.id)
+        if snapshot is None or snapshot.task.id != persisted.task.id:
+            return persisted
+        # 任务元数据与生命周期以仓库为准；质量结论只增不减，优先保留快照里的终态结论
+        task = persisted.task.model_copy()
+        if snapshot.task.quality_status is not QualityStatus.NOT_EVALUATED:
+            task.quality_status = snapshot.task.quality_status
+        snapshot.task = task
+        return snapshot
 
     def cancel(self, task_id: str) -> None:
         self.get(task_id)
@@ -430,6 +449,11 @@ class TaskService:
                 logger.error(
                     "task runner escaped without terminal state", task_id=task_id, error=str(exc)
                 )
+                # REL-01 兜底：runner 逃逸异常也必须落到终态，不能留下永久 RUNNING
+                state = self.states.get(task_id)
+                if state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
+                    state.error = f"runner crashed: {type(exc).__name__}: {exc}"
+                    state.set_status(TaskStatus.FAILED)
         self._user_cancelled.discard(task_id)
         finalize = asyncio.create_task(self._finalize(task_id))
         self._finalizers.add(finalize)
