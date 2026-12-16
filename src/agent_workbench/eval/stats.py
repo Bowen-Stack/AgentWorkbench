@@ -130,9 +130,7 @@ def paired_bootstrap_ci(
     if n == 0:
         return 0.0, 0.0
     rng = random.Random(seed)  # noqa: S311 - 统计采样固定种子，非密码学用途
-    means = sorted(
-        sum(values[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_resamples)
-    )
+    means = sorted(sum(values[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_resamples))
     alpha = (1.0 - level) / 2.0
     return _quantile(means, alpha), _quantile(means, 1.0 - alpha)
 

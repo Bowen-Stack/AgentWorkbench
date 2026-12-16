@@ -365,9 +365,7 @@ def _paired_block(runs: list[dict[str, Any]], rounds: list[int]) -> dict[str, An
     for metric in SECONDARY_METRICS:
         metric_diffs = [float(r["diff"][metric]) for r in rows]
         p_value, method = paired_sign_flip_p(metric_diffs, n_resamples=N_RESAMPLES, seed=STATS_SEED)
-        lo, hi = paired_bootstrap_ci(
-            metric_diffs, n_resamples=BOOTSTRAP_RESAMPLES, seed=STATS_SEED
-        )
+        lo, hi = paired_bootstrap_ci(metric_diffs, n_resamples=BOOTSTRAP_RESAMPLES, seed=STATS_SEED)
         raw_p[metric] = p_value
         secondary[metric] = {
             "meanDiff": round(sum(metric_diffs) / n_tasks, 2) if n_tasks else 0.0,
@@ -384,9 +382,7 @@ def _paired_block(runs: list[dict[str, Any]], rounds: list[int]) -> dict[str, An
     descriptive: dict[str, Any] = {}
     for metric in DESCRIPTIVE_METRICS:
         metric_diffs = [float(r["diff"][metric]) for r in rows]
-        lo, hi = paired_bootstrap_ci(
-            metric_diffs, n_resamples=BOOTSTRAP_RESAMPLES, seed=STATS_SEED
-        )
+        lo, hi = paired_bootstrap_ci(metric_diffs, n_resamples=BOOTSTRAP_RESAMPLES, seed=STATS_SEED)
         descriptive[metric] = {
             "meanDiff": round(sum(metric_diffs) / n_tasks, 2) if n_tasks else 0.0,
             "medianDiff": summary_stats(metric_diffs)["median"],
@@ -460,9 +456,7 @@ def analyze_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
 def summarize_runs(
     runs: list[dict[str, Any]], arm: str, split: str | None = None
 ) -> dict[str, Any]:
-    subset = [
-        r for r in runs if r["arm"] == arm and (split is None or r["split"] == split)
-    ]
+    subset = [r for r in runs if r["arm"] == arm and (split is None or r["split"] == split)]
     n = len(subset)
     tokens = [float(r["tokens"]) for r in subset]
     steps = [float(r["steps"]) for r in subset]
@@ -483,9 +477,7 @@ def summarize_runs(
         "steps": {"total": int(sum(steps)), **summary_stats(steps)},
         "wallS": summary_stats(wall),
         "judgeMean": summary_stats(judge)["mean"],
-        "reviewRoundsMean": round(
-            sum(int(r["reviewRounds"]) for r in subset) / n, 4
-        )
+        "reviewRoundsMean": round(sum(int(r["reviewRounds"]) for r in subset) / n, 4)
         if n
         else None,
         "runErrors": sum(1 for r in subset if r["runError"]),

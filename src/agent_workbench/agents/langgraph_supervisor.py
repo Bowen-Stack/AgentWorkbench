@@ -85,7 +85,8 @@ class LangGraphSupervisor:
         self._graph: Any = self._build_graph()
 
     def _build_graph(self) -> Any:
-        builder: StateGraph[SupervisorGraphState] = StateGraph(SupervisorGraphState)
+        # langgraph 的 add_node 重载对 TypedDict 节点函数推断不出匹配签名，builder 走 Any
+        builder: Any = StateGraph(SupervisorGraphState)
         builder.add_node("begin", self._node_begin)
         builder.add_node("plan", self._node_plan)
         builder.add_node("dispatch", self._node_dispatch)
