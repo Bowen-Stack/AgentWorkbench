@@ -85,9 +85,7 @@ async def test_timeout_governance() -> None:
 
 async def test_tool_exception_does_not_leak_details_into_error() -> None:
     registry = _registry()
-    call = await registry.call(
-        "supervisor", ToolCall(name="test.failing", arguments={"text": "x"})
-    )
+    call = await registry.call("supervisor", ToolCall(name="test.failing", arguments={"text": "x"}))
     assert call.error == "tool execution failed"
     assert call.error_code is ToolErrorCode.EXECUTION
     # 异常类名与消息（可能含敏感信息）不得回灌进模型可见的 error 字段
