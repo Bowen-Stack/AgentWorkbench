@@ -10,11 +10,14 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
 from pydantic import ValidationError
 
 from agent_workbench.core.models import ToolCall, ToolErrorCode
 from agent_workbench.core.tool import Tool
 from agent_workbench.observability.tracing import span
+
+logger = structlog.get_logger()
 
 
 @dataclass(frozen=True)
@@ -82,7 +85,12 @@ class ToolRegistry:
             call.error_code = ToolErrorCode.CANCELLED
             raise
         except Exception as exc:  # noqa: BLE001 -- 治理边界：工具异常一律转为协议错误
-            call.error = f"{type(exc).__name__}: {exc}"
+            # 保留工具抛出的治理语义消息（如 "not in allowlist"、"HTTP 404"、"path escapes"，
+            # 均为开发者编写的常量文本，模型需要据此调整），但剥离异常类名这一实现细节：
+            # `f"{type(exc).__name__}: {exc}"` 会把 ValueError/RuntimeError 等类型名暴露给模型，
+            # 既泄露实现又无必要。类型名仅记日志供运维排查。
+            logger.warning("tool execution failed", tool=call.name, error_type=type(exc).__name__)
+            call.error = str(exc)
             call.error_code = ToolErrorCode.EXECUTION
         call.duration_ms = int((time.perf_counter() - started) * 1000)
         return call
