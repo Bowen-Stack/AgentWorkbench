@@ -1,4 +1,4 @@
-"""轨迹保留策略：统一走 `Settings.retention_days`（C-H-004 修复）.
+"""轨迹保留策略：统一走 `Settings.retention_days`.
 
 生产清理路径唯一：`TaskService.gc`（周期任务 + CLI `agent-workbench gc`）。
 本模块不再读取独立的 `AW_TRACE_RETENTION_DAYS`——它从未接入生产清理，只会造成

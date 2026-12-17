@@ -61,7 +61,7 @@ export function Report() {
 }
 
 /**
- * SEC-14 前端纵深防御：报告里的 <img src> 只放行 data:image/、blob:、以及
+ * 前端纵深防御：报告里的 <img src> 只放行 data:image/、blob:、以及
  * 同源/相对路径；外链 http(s):// 一律替换为空，杜绝追踪像素与任意外链加载。
  */
 function sanitizeImgSrc(src: string | undefined): string {

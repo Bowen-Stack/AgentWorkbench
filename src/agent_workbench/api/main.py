@@ -116,7 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_requests=settings.rate_limit_per_minute,
         window_s=60.0,
     )
-    # C-G-003：全局反点击劫持 + 报告响应禁外链图片
+    # 全局反点击劫持 + 报告响应禁外链图片
     app.add_middleware(SecurityHeadersMiddleware)
 
     @app.middleware("http")
