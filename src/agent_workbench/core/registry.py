@@ -85,11 +85,12 @@ class ToolRegistry:
             call.error_code = ToolErrorCode.CANCELLED
             raise
         except Exception as exc:  # noqa: BLE001 -- 治理边界：工具异常一律转为协议错误
-            # 异常详情只进日志（运维排查用），不回灌模型：`call.error` 是工具消息内容、
-            # 会经 frame_tool_result 进入模型上下文，混入异常类名/消息/堆栈既泄露实现细节
-            # 又为提示注入留出攻击面。模型侧只需稳定的失败信号，机器可读原因走 error_code。
+            # 保留工具抛出的治理语义消息（如 "not in allowlist"、"HTTP 404"、"path escapes"，
+            # 均为开发者编写的常量文本，模型需要据此调整），但剥离异常类名这一实现细节：
+            # `f"{type(exc).__name__}: {exc}"` 会把 ValueError/RuntimeError 等类型名暴露给模型，
+            # 既泄露实现又无必要。类型名仅记日志供运维排查。
             logger.warning("tool execution failed", tool=call.name, error_type=type(exc).__name__)
-            call.error = "tool execution failed"
+            call.error = str(exc)
             call.error_code = ToolErrorCode.EXECUTION
         call.duration_ms = int((time.perf_counter() - started) * 1000)
         return call
