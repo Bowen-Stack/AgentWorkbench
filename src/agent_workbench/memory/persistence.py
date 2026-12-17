@@ -1,4 +1,4 @@
-"""TaskRepository + EventStore（FUNC-04）：SQLite WAL + schema 版本管理.
+"""TaskRepository + EventStore：SQLite WAL + schema 版本管理.
 
 - tasks 表是任务清单与 resume 的权威来源（plan / results / review / agent_stats）；
 - events 表由 MessageBus 的唯一 writer 协程串行追加（单写者约定不变）；
@@ -64,9 +64,9 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX idx_events_task_seq ON events (task_id, seq);
     """,
-    # v2（P0-1 双轴状态）：新增质量轴列，并显式回填历史数据口径。
-    # 规则（方案 §3.1 改动清单）：
-    #   - 旧 COMPLETED 且报告带 "REVIEW NOT PASSED" → quality=failed（明确失败）
+    # v2（双轴状态）：新增质量轴列，并显式回填历史数据口径。
+    # 规则（改动清单）：
+    # - 旧 COMPLETED 且报告带 "REVIEW NOT PASSED" → quality=failed（明确失败）
     #   - 其余旧 COMPLETED → quality=not_evaluated（不可比较，不计入 task_success；
     #     历史评审结论未被双轴记录，不能冒充 passed）
     #   - 非 COMPLETED 终态保持 not_evaluated
@@ -153,7 +153,7 @@ class _Store:
             self._write_conn = None
 
     async def writable(self) -> bool:
-        """OBS-03：就绪探针——取写锁后立即回滚，不改数据也不改 schema."""
+        """就绪探针——取写锁后立即回滚，不改数据也不改 schema."""
         try:
             async with self._connect() as db:
                 await db.execute("BEGIN IMMEDIATE")
@@ -168,7 +168,7 @@ class TaskRepository(_Store):
 
     async def save(self, state: State) -> None:
         task = state.task
-        # SEC-13：final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
+        # final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
         # （与事件落盘同口径 redact_storage_payload，不截断）。
         final_output = redact_storage_payload(state.final_output)
         error = redact_storage_payload(state.error)
@@ -239,7 +239,7 @@ class TaskRepository(_Store):
         return ids
 
     async def delete(self, task_id: str) -> None:
-        """REL-03：删除任务行（调用方负责校验任务已到终态）."""
+        """删除任务行（调用方负责校验任务已到终态）."""
         async with self._connect() as db:
             await db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             await db.commit()
@@ -323,7 +323,7 @@ class EventStore(_Store):
         return [_event_from_row(row) for row in rows]
 
     async def load_after(self, task_id: str, seq: int) -> list[AgentEvent]:
-        """REL-03：SSE 回放超出内存保留窗口时，按 (task_id, seq) 索引读全量事件."""
+        """SSE 回放超出内存保留窗口时，按 (task_id, seq) 索引读全量事件."""
         async with self._connect() as db:
             cursor = await db.execute(
                 "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
@@ -363,7 +363,7 @@ class EventStore(_Store):
         return grouped
 
     async def delete(self, task_id: str) -> None:
-        """REL-03：删除任务的全部事件行."""
+        """删除任务的全部事件行."""
         async with self._connect() as db:
             await db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             await db.commit()

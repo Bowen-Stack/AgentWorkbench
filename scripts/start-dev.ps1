@@ -53,6 +53,11 @@ if ($Containers) {
     $env:AW_API_KEY = 'awb-' + [guid]::NewGuid().ToString('N')
     Write-Host ('    未设置 AW_API_KEY，已生成本次运行专用密钥：{0}' -f $env:AW_API_KEY)
   }
+  # 对外绑定默认拒绝无 LLM key 启动；离线演示需显式允许 mock（真实 key 存在时不设置）。
+  if (-not $env:AW_LLM_API_KEY -and -not $env:AW_ALLOW_MOCK) {
+    $env:AW_ALLOW_MOCK = 'true'
+    Write-Host '    未配置 AW_LLM_API_KEY：已设置 AW_ALLOW_MOCK=true，容器使用离线 MockProvider'
+  }
   docker compose -f (Join-Path $root 'ops/docker-compose.yml') up -d --build
   if ($LASTEXITCODE -ne 0) { throw 'docker compose up (app) failed — 请先启动 Docker Desktop' }
   Write-Host '==> [2/2] 等待容器后端就绪（/readyz）'

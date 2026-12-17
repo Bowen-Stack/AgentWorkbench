@@ -1,4 +1,4 @@
-"""SkillRuntime 单测（P3 §2.2）：知识注入 + 工具注册."""
+"""SkillRuntime 单测：知识注入 + 工具注册."""
 
 from __future__ import annotations
 

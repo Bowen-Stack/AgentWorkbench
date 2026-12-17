@@ -70,9 +70,16 @@
 |---|---|---|---|---|
 | 2026-12-14 | 同源 LLM `Reviewer` | 8/12 | 11/12 | 只能写「观察到差异」，且 `judgeMean` 反向（0.8333 vs 0.7500） |
 | 2026-12-15 | `DeterministicReviewer` | 12/12 | 12/12 | 同条件对照结论：本次两臂 `task_success` **无差异**；引用回访均 100% |
+| 2026-12-17 | `DeterministicReviewer` | 12/12 | 12/12 | 复测结论同上：两臂 `task_success` 无差异；tokens 183161 vs 194587（+6.2%），steps 58 vs 70，引用回访 100% |
 
 2026-12-15 轮记录：`docs/eval-runs/compare-20261215T030210Z-qwen-plus.json`（现场
 `artifacts/compare-20261215-103010-317661/`，耗时 32m03s，24 次运行，`runErrors` 两臂为空）。
+
+2026-12-17 轮记录：`docs/eval-runs/compare-20261217T102426Z-qwen-plus.json`（现场
+`artifacts/compare-20261217-182426-189171/`，DashScope `qwen-plus`，耗时约 34 分钟，24 次运行，
+`runErrors` 两臂为空）。两臂 `task_success` 12/12、`qualityPassed` 12/12、引用回访 100%
+（native 36/36 = json 31/31）；过程量：tokens 183161 vs 194587（+11 426，+6.2%）、steps 58 vs 70（+12）、
+任务墙钟合计 799.27 s vs 831.35 s（+32.08 s）；`judgeMean` 0.9167 vs 0.9167（仅参考）。
 
 - `taskSuccess` 两臂 12/12、`qualityPassed` 12/12、引用回访 native 36/36 = json 32/32 = 100%。
 - 差异只在过程量：tokens native 182 724 vs json 196 201（json +13 477，+7.4%）；steps 58 vs 77（+19）；

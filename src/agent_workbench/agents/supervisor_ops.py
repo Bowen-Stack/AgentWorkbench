@@ -96,7 +96,7 @@ async def revise(
 
 
 async def verify_citations(state: State, *, registry: ToolRegistry) -> None:
-    """FUNC-05：程序化回访——以 reviewer 身份经注册表抓取引用 URL，核对摘录.
+    """程序化回访——以 reviewer 身份经注册表抓取引用 URL，核对摘录.
 
     抓取失败（页面不存在 / 出网拦截 / 超时）一律 verified=False，fail-closed。
     L10：按 (url, selector) 去重，同一 URL 只回访一次；并发生成回访任务，
@@ -122,7 +122,7 @@ async def verify_citations(state: State, *, registry: ToolRegistry) -> None:
         # M1：回访结果经 frame_untrusted 转义，须还原后再做子串匹配。
         return WorkerAgent._unwrap_frame(outcome.result)
 
-    # AW-09：回访并发上限——避免引用较多时同时创建大量页面和外部请求
+    # 回访并发上限——避免引用较多时同时创建大量页面和外部请求
     sem = asyncio.Semaphore(5)
 
     async def bounded_verify(url: str, selector: str | None) -> str:
@@ -142,7 +142,7 @@ async def verify_citations(state: State, *, registry: ToolRegistry) -> None:
 async def inject_memories(
     state: State, view: list[Message], *, longterm: LongTermMemory | None
 ) -> list[Message]:
-    """P3 §6：检索与当前目标相关的历史长期记忆，注入 supervisor 规划视图."""
+    """检索与当前目标相关的历史长期记忆，注入 supervisor 规划视图."""
     if longterm is None:
         return view
     memories = await recall(longterm, state.task.goal, limit=3, threshold=0.1)
@@ -160,7 +160,7 @@ async def inject_memories(
 
 
 async def persist_memory(state: State, draft: str, *, longterm: LongTermMemory | None) -> None:
-    """P3 §6：任务定稿后，把目标 + 结论摘要沉淀为长期记忆（供后续任务检索）."""
+    """任务定稿后，把目标 + 结论摘要沉淀为长期记忆（供后续任务检索）."""
     if longterm is None:
         return
     summary = draft.strip()

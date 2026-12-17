@@ -1,4 +1,4 @@
-"""配置治理回归（REL-05 校验 / SEC-07 local 护栏 / FUNC-06 env 链路）."""
+"""配置治理回归（校验 / local 护栏 / env 链路）."""
 
 from __future__ import annotations
 
@@ -14,6 +14,10 @@ from agent_workbench.config import Settings
     "overrides",
     [
         {"concurrency": 0},
+        {"max_concurrent_tasks": 0},
+        {"rate_limit_per_minute": 0},
+        {"memory_max_items": 0},
+        {"memory_ttl_days": 0},
         {"max_steps": -5},
         {"budget_tokens": -1},
         {"budget_tokens": 0},

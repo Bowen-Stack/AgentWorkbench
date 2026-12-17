@@ -14,6 +14,8 @@ from typing import Any, Literal
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -23,9 +25,13 @@ class Settings(BaseSettings):
     llm_base_url: str | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str = "gpt-4o-mini"
-    # P3 §5：多模型 provider 路由。anthropic 走 Messages API（自研 httpx 适配器），
+    # 多模型 provider 路由。anthropic 走 Messages API（自研 httpx 适配器），
     # ollama 复用 OpenAI 兼容协议（本地 base_url，通常无需 key）。
     llm_provider: Literal["openai", "anthropic", "ollama"] = "openai"
+    # 无 key 时的离线 MockProvider 回退开关。None=自动（仅回环绑定允许离线演示），
+    # True=显式允许 mock，False=必须配置真实 key。非回环部署未设该开关且无 key 时
+    # 启动即拒绝：避免对外服务在「以为接了真实模型」的情况下静默返回脚本化假回答。
+    allow_mock: bool | None = None
     tool_protocol: Literal["native", "json"] = "native"
     # H2：流式是否请求 usage。auto = 默认请求，遇兼容端点 400 时去掉重试一次；
     # on = 强制请求；off = 不请求（老端点 token 恒 0，预算门禁失效）。
@@ -37,6 +43,10 @@ class Settings(BaseSettings):
     research_max_steps: int = Field(default=40, ge=1)
     budget_tokens: int = Field(default=200_000, gt=0)
     concurrency: int = Field(default=2, ge=1)
+    # 全局同时运行的任务上限：超出的任务在信号量上排队，防止慢模型下无限创建 runner 拖垮进程。
+    max_concurrent_tasks: int = Field(default=4, ge=1)
+    # 任务创建/启动/恢复接口的单 IP 每分钟请求上限（固定窗口），超出返回 429。
+    rate_limit_per_minute: int = Field(default=120, ge=1)
     approval_timeout_s: int = Field(default=300, ge=0)
     approval_timeout_action: Literal["fail", "reject"] = "fail"
     review_max_rounds: int = Field(default=2, ge=1)
@@ -55,11 +65,11 @@ class Settings(BaseSettings):
     sandbox_image: str = "python:3.12-slim"
     allow_insecure_sandbox: bool = False
 
-    # P3 §1 MCP：要连接的 MCP server 列表（JSON 字符串，默认空 = 不连，保持离线可跑）。
+    # MCP：要连接的 MCP server 列表（JSON 字符串，默认空 = 不连，保持离线可跑）。
     # 每项：{"command": [...], "args": [...]} 走 stdio，或 {"url": "..."} 走 streamable-http。
     mcp_servers: str = ""
 
-    # P3 §2 Skill：领域能力包目录（每个子目录含 SKILL.md）。默认空 = 不加载，保持离线可跑。
+    # Skill：领域能力包目录（每个子目录含 SKILL.md）。默认空 = 不加载，保持离线可跑。
     skills_dir: str = ""
 
     # H1：LLM 轨迹录制/回放开关。live = 直连真实 provider；
@@ -69,15 +79,18 @@ class Settings(BaseSettings):
 
     artifacts_dir: Path = Path("artifacts")
     checkpoint_db: Path = Path("artifacts/checkpoints.db")
-    # FUNC-04：任务仓库 + 事件存储共用库；缺省跟随 artifacts_dir（测试隔离友好）
+    # 任务仓库 + 事件存储共用库；缺省跟随 artifacts_dir（测试隔离友好）
     state_db: Path | None = None
-    # REL-03：总线每任务内存历史上限（EventStore 仍是全量来源）
+    # 总线每任务内存历史上限（EventStore 仍是全量来源）
     history_limit: int = Field(default=500, ge=1)
-    # REL-07：SSE 订阅队列上限，溢出丢弃最旧事件
+    # SSE 订阅队列上限，溢出丢弃最旧事件
     sse_queue_size: int = Field(default=256, ge=1)
-    # HYG-05：终态任务保留天数；service.gc() 清理超期的 DB 行与产物目录
+    # 终态任务保留天数；service.gc 清理超期的 DB 行与产物目录
     retention_days: int = Field(default=30, ge=1)
-    # OBS-04：成本估算单价（每 1k tokens 的金额，0 = 不估算）
+    # 长期记忆治理：单命名空间最大条数与条目存活天数（超限淘汰最旧、过期不参与检索）
+    memory_max_items: int = Field(default=500, ge=1)
+    memory_ttl_days: int = Field(default=90, ge=1)
+    # 成本估算单价（每 1k tokens 的金额，0 = 不估算）
     cost_per_1k_tokens: float = Field(default=0.0, ge=0)
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
@@ -96,7 +109,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_coherent(self) -> Settings:
-        # REL-10：相对数据路径解析为绝对路径，避免从 frontend/ 等目录启动时数据漂移。
+        # 相对数据路径解析为绝对路径，避免从 frontend/ 等目录启动时数据漂移。
         # 可编辑安装时 __file__ 位于 src/agent_workbench/config.py，parents[2] 即仓库根；
         # wheel 安装（如 Docker 镜像）时 __file__ 位于 site-packages，不能再用 parents[2]
         # 定位仓库根，否则会把 artifacts 写到 Python 安装目录下导致 PermissionError。
@@ -125,18 +138,38 @@ class Settings(BaseSettings):
                     "(model-generated code would run unsandboxed on this machine); "
                     "use docker, or explicitly set AW_ALLOW_INSECURE_SANDBOX=true"
                 )
-        # SEC-07 加固：真实模型判据与 factory 的「有 key = 真实、无 key = mock」约定耦合。
+        # 加固：真实模型判据与 factory 的「有 key = 真实、无 key = mock」约定耦合。
         # 若未来新增无需 key 的本地 provider（如免密 vLLM），必须在 factory 与本处同步
         # 更新该判据，否则 local 沙箱防线会被静默绕过。当前无 key 一律退回 MockProvider，
         # 不产生模型生成代码，故 local 沙箱此时是安全的离线开发降级。
         # Docker sets AW_API_HOST=0.0.0.0 to match its actual uvicorn bind address.
-        if self.api_host not in {"127.0.0.1", "localhost", "::1"} and self.api_key is None:
+        if self.api_host not in _LOOPBACK_HOSTS and self.api_key is None:
             raise ValueError(
                 "AW_API_KEY must be set when AW_API_HOST is not a loopback address "
                 "(the API would otherwise be exposed without authentication)"
             )
+        # 无 key 的 MockProvider 回退门禁：回放模式（replay）不需要 key，其余场景下
+        # 显式关闭 mock、或对外绑定却未显式允许 mock 时，启动即失败而不是静默跑假模型。
+        if self.llm_api_key is None and self.llm_mode != "replay":
+            self._check_mock_fallback()
         self._check_subsystems(repo_root)
         return self
+
+    def _check_mock_fallback(self) -> None:
+        if self.allow_mock is False:
+            raise ValueError("AW_LLM_API_KEY must be set when AW_ALLOW_MOCK=false")
+        if self.allow_mock is None and self.api_host not in _LOOPBACK_HOSTS:
+            raise ValueError(
+                "AW_LLM_API_KEY must be set when AW_API_HOST is not a loopback address "
+                "(offline MockProvider fallback is disabled for network-exposed deployments); "
+                "set AW_ALLOW_MOCK=true to explicitly opt in to mock mode"
+            )
+
+    def mock_provider_allowed(self) -> bool:
+        """无 LLM key 时是否允许回退 MockProvider：显式开关优先，未设时仅回环绑定允许."""
+        if self.allow_mock is not None:
+            return self.allow_mock
+        return self.api_host in _LOOPBACK_HOSTS
 
     def _check_subsystems(self, repo_root: Path) -> None:
         """H1：校验并规范化 MCP / Skill 配置（独立方法，避免 _check_coherent 分支过多）.

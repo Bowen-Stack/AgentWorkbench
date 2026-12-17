@@ -6,7 +6,7 @@ import { isTerminal } from '../lib/types'
 import { useStreamStore } from '../stores/streamStore'
 
 /**
- * FE-08: spec-compliant SSE consumption (see lib/sse.ts). Parse failures are
+ * spec-compliant SSE consumption (see lib/sse.ts). Parse failures are
  * logged and skipped instead of killing the stream; connection errors are
  * surfaced through streamStore.error and retried with exponential backoff;
  * the reader is cancelled once a terminal event arrives.

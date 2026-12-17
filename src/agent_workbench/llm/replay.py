@@ -1,4 +1,4 @@
-"""record/replay（§12.1）：把 LLM 轨迹录为 fixture，离线确定性回归.
+"""record/replay：把 LLM 轨迹录为 fixture，离线确定性回归.
 
 索引键 = agent 角色 + 角色内步序 + messages_hash；消息归一化时把随机
 tool_call id 映射为序号，保证跨运行哈希稳定。回放严格匹配，miss 即报错。

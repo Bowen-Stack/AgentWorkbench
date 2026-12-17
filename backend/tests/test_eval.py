@@ -1,4 +1,4 @@
-"""评测 harness 确定性回归：离线 golden set 门禁 + 引用回访核验 + TEST-05 卫生."""
+"""评测 harness 确定性回归：离线 golden set 门禁 + 引用回访核验 + 卫生."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ async def test_offline_golden_gate(tmp_path: Path) -> None:
     reports = await run_offline(tmp_path)
     assert len(reports) == len(GOLDEN_SET) >= 5
     assert all(r.completed for r in reports)
-    # P0-1：评审通过才计入 task_success；golden 脚本评审 approved=true
+    # 评审通过才计入 task_success；golden 脚本评审 approved=true
     assert all(r.quality_status is QualityStatus.PASSED for r in reports)
     assert all(r.task_success for r in reports)
     assert all(r.judge.score == 1.0 for r in reports)
@@ -34,7 +34,7 @@ async def test_offline_golden_gate(tmp_path: Path) -> None:
 
 
 def test_gate_rejects_quality_failed_even_when_execution_completed() -> None:
-    """P0-1 核心回归：评审失败的任务即便 execution=COMPLETED 也不得计入成功/过门禁。"""
+    """核心回归：评审失败的任务即便 execution=COMPLETED 也不得计入成功/过门禁。"""
     base = CaseReport(
         task_id="g-fail",
         completed=True,
@@ -54,7 +54,7 @@ def test_gate_rejects_quality_failed_even_when_execution_completed() -> None:
 
 
 def test_golden_set_is_diverse() -> None:
-    """TEST-05：任务形态不再单一——多页依赖链与列表结构化页面必须在场."""
+    """任务形态不再单一——多页依赖链与列表结构化页面必须在场."""
     assert len({t.goal for t in GOLDEN_SET}) == len(GOLDEN_SET)
     assert any(len(t.required_citations) > 1 for t in GOLDEN_SET)
     assert any("<li>" in html for t in GOLDEN_SET for html in t.pages.values())

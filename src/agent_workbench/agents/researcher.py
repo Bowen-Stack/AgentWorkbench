@@ -1,6 +1,6 @@
 """Researcher：浏览器研究员（只读白名单；fake/playwright 由配置切换）.
 
-FUNC-01：子任务完成后把 summary/content/citations 落盘到
+子任务完成后把 summary/content/citations 落盘到
 {artifacts}/{task_id}/research/{subtask_id}.json（agent 级写入，不是模型工具），
 产物路径写入 Result.artifacts，供下游 Coder 的上下文投影消费。
 """

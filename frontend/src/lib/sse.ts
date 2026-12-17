@@ -1,13 +1,13 @@
 /**
- * FE-08: incremental Server-Sent Events parser following the WHATWG HTML
+ * incremental Server-Sent Events parser following the WHATWG HTML
  * "server-sent events" event stream interpretation rules:
  * - lines end with CRLF, LF or CR (a CR at a chunk boundary may be half of a
- *   CRLF split across chunks, so it is held back until more data arrives);
+ * CRLF split across chunks, so it is held back until more data arrives);
  * - `field: value` strips at most ONE leading space from the value;
  * - `data:` lines accumulate and are joined with "\n" on dispatch;
  * - `event:` sets the event type (defaults to "message"), `id:` sets the last
- *   event id (ignored when it contains NUL), `retry:` sets the reconnection
- *   time when the value is all ASCII digits;
+ * event id (ignored when it contains NUL), `retry:` sets the reconnection
+ * time when the value is all ASCII digits;
  * - lines starting with ":" are comments and are ignored;
  * - an empty line dispatches the buffered event; empty data is not dispatched.
  */

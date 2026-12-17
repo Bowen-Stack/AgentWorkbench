@@ -1,4 +1,4 @@
-"""Prompt 工程（P3 §3）：版本化 + 可评测的提示词体系.
+"""Prompt 工程：版本化 + 可评测的提示词体系.
 
 把硬编码的 prompt 字符串升级为「版本化模板」：
 - 每个角色（supervisor/researcher/coder/reviewer + 通用 generic）有多个版本。

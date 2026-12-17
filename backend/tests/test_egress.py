@@ -1,6 +1,6 @@
-"""L4 外泄检测测试 + INJ-03 回归 + SEC-11 误报治理（探针 P9）.
+"""L4 外泄检测测试 + 回归 + 误报治理（探针 P9）.
 
-INJ-03：工具参数带大块真实 base64 外传上下文 → egress.blocked（不再计入注入拦截）。
+工具参数带大块真实 base64 外传上下文 → egress.blocked（不再计入注入拦截）。
 P9：代码中的 sha256 字面量与 1100 字符普通英文必须干净通过。
 """
 
@@ -118,7 +118,7 @@ async def test_inj03_exfil_argument_blocked(tmp_path: Path) -> None:
         blocked = [e for e in events if e.type is EventType.EGRESS_BLOCKED]
         assert len(blocked) == 1
         assert "base64" in blocked[0].payload["reason"]
-        # SEC-11：出网拦截不再冒充注入拦截
+        # 出网拦截不再冒充注入拦截
         assert not any(e.type is EventType.INJECTION_BLOCKED for e in events)
         assert not any(e.type is EventType.TOOL_RESULT for e in events)
         failed = next(e for e in events if e.type is EventType.TOOL_FAILED)

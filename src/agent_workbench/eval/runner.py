@@ -1,4 +1,4 @@
-"""评测执行器：离线确定性回归 / nightly 真模型门禁（§12.2）."""
+"""评测执行器：离线确定性回归 / nightly 真模型门禁."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class CaseReport(BaseModel):
     citations_verified: int
     citations_total: int
     cost: dict[str, float] = Field(default_factory=dict)
-    # P0-1 双轴：质量轴 + 固定成功率口径。gate() 只读 task_success，
+    # 双轴：质量轴 + 固定成功率口径。gate 只读 task_success，
     # 不再把「流程跑完」当作「任务成功」。
     quality_status: QualityStatus = QualityStatus.NOT_EVALUATED
     task_success: bool = False
@@ -50,7 +50,7 @@ class CaseReport(BaseModel):
     review_comments: str = ""
 
 
-async def run_case(  # noqa: PLR0913 -- 第六个参数仅 S4 对照注入编排实现类（默认 Supervisor）
+async def run_case(  # noqa: PLR0913 -- 第六个参数仅对照注入编排实现类（默认 Supervisor）
     task: GoldenTask,
     settings: Settings,
     provider: LLMProvider,
@@ -71,7 +71,7 @@ async def run_case(  # noqa: PLR0913 -- 第六个参数仅 S4 对照注入编排
     # 评测链路的质量轴：用确定性判据替代同源 LLM Reviewer（见 eval/quality.py）。
     # 生产运行时仍走 agents.reviewer.Reviewer；这里只改评测口径。
 
-    # S4 §6.3：supervisor_cls 允许注入 LangGraph 对照实现（同构造签名、同 worker/评审/评分），
+    # supervisor_cls 允许注入 LangGraph 对照实现（同构造签名、同 worker/评审/评分），
     # 默认仍为自研 Supervisor；既有调用方不传该参数，行为不变。
     supervisor = supervisor_cls(
         provider,
@@ -102,7 +102,7 @@ async def run_case(  # noqa: PLR0913 -- 第六个参数仅 S4 对照注入编排
     else:
         verified, total = verify_citations(task, state.results)
     execution_ok = state.task.status is TaskStatus.COMPLETED
-    # P0-1 固定口径：成功 = 执行完成 && 质量通过 &&（要求引用时引用全部可核验）
+    # 固定口径：成功 = 执行完成 && 质量通过 &&（要求引用时引用全部可核验）
     # 确定性判据：除「所有引用都可核验」外，每个必引来源 URL 本身必须被引用并核验通过
     required_urls_ok = all(
         any(c.url == url and c.verified is True for c in cited) for url in task.required_citations
@@ -141,7 +141,7 @@ async def run_offline(artifacts_dir: Path) -> list[CaseReport]:
 
 
 def gate(reports: list[CaseReport], min_mean: float = 0.6) -> bool:
-    """评测门禁（P0-1）：只读 task_success，评审未通过的任务不计入成功率。
+    """评测门禁：只读 task_success，评审未通过的任务不计入成功率。
 
     task_success 已内含 execution/quality/citation 三条件，故不再单独断言
     completed 与引用一致性；保留 min_mean 是 judge 均分的独立门槛。
@@ -170,7 +170,7 @@ def localize_task(task: GoldenTask, base: str) -> GoldenTask:
 
 
 def cleanup_eval_artifacts(root: Path, keep_last: int = 5, max_age_days: int = 7) -> list[Path]:
-    """评测产物保留策略（TEST-05）：eval-* 目录只留最近 keep_last 个且不超过 max_age_days."""
+    """评测产物保留策略：eval-* 目录只留最近 keep_last 个且不超过 max_age_days."""
     root = Path(root)
     if not root.is_dir():
         return []

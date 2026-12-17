@@ -1,4 +1,4 @@
-"""P2 安全增强回归：SEC-11 统计拆分 / SEC-13 脱敏与保留 / SEC-14 报告 CSP."""
+"""安全增强回归：统计拆分 / 脱敏与保留 / 报告 CSP."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from agent_workbench.security.retention import (
 DIGEST = hashlib.sha256(b"p2").hexdigest()
 
 
-# ---- SEC-13：脱敏 ----
+# ---- 脱敏 ----
 
 
 def test_redact_payload_masks_secret_keys_and_truncates() -> None:
@@ -81,7 +81,7 @@ def test_redact_event_payload_masks_secret_values() -> None:
     }
     out = redact_event_payload(payload)
     assert "x" * 24 not in out["result"]
-    # 代码字面量保留（SEC-11 口径），裸摘要被掩码
+    # 代码字面量保留（口径），裸摘要被掩码
     assert out["code"] == payload["code"]
     assert blob not in out["blob"]
     assert redact_event_payload(f"raw {DIGEST} end") == "raw ***redacted*** end"
@@ -109,7 +109,7 @@ def test_approval_uses_security_redact() -> None:
     assert approval._redact is redact_payload
 
 
-# ---- SEC-13：保留策略 ----
+# ---- 保留策略 ----
 
 
 def test_retention_days_sources(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,7 +153,7 @@ def test_purge_expired_traces(tmp_path: Path) -> None:
     assert purge_expired_traces(tmp_path / "missing", days=30, now=now) == []
 
 
-# ---- SEC-14：报告 CSP ----
+# ---- 报告 CSP ----
 
 
 def test_report_csp_middleware_paths() -> None:
@@ -199,7 +199,7 @@ async def test_report_response_carries_csp(tmp_path: Path) -> None:
             assert health.headers["x-frame-options"] == "DENY"
 
 
-# ---- SEC-11：统计拆分 ----
+# ---- 统计拆分 ----
 
 
 async def test_stats_separate_egress_from_injections(tmp_path: Path) -> None:

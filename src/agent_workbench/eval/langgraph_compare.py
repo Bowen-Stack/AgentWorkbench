@@ -1,4 +1,4 @@
-"""S4 §6.3 LangGraph 实现对照：自研 Supervisor vs LangGraph StateGraph 编排.
+"""LangGraph 实现对照：自研 Supervisor vs LangGraph StateGraph 编排.
 
 预注册计划见 `docs/eval-runs/protocol-langgraph-20261216.md`（结果未见时写定）：
 - 唯一变量 = 编排实现（`custom` = 命令式 `Supervisor`，`langgraph` = `LangGraphSupervisor`）；

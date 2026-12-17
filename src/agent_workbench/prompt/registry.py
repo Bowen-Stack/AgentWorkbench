@@ -1,8 +1,8 @@
-"""PromptRegistry（P3 §3.1）：角色提示词的版本化注册与查询.
+"""PromptRegistry：角色提示词的版本化注册与查询.
 
 注册表把「角色 → 版本 → 模板」组织起来：
 - 默认注册 v1（即当前 agents/prompts.py 的既有文案），保证向后兼容、语义零漂移。
-- 新增版本用 register() 追加，旧版本不删除（可回放、可回归对比）。
+- 新增版本用 register 追加，旧版本不删除（可回放、可回归对比）。
 - get_role(role, version) 缺版本时 fail-closed 抛 KeyError，绝不静默回退到其他版本
   （评测时「拿错版本」是最危险的隐性错误）。
 

@@ -1,4 +1,4 @@
-"""Provider 工厂（ARCH-01）：配置 → Provider 的装配属于 llm 层，config 保持无应用依赖."""
+"""Provider 工厂：配置 → Provider 的装配属于 llm 层，config 保持无应用依赖."""
 
 from __future__ import annotations
 
@@ -39,6 +39,14 @@ def build_provider(settings: Settings, mode: str = "run") -> LLMProvider:
                 protocol=settings.tool_protocol,
                 stream_usage=settings.llm_stream_usage,
             )
+    elif not settings.mock_provider_allowed():
+        # 无 key 且部署形态不允许离线 mock（对外绑定或显式关闭）：直接失败，
+        # 不静默返回脚本化响应冒充真实模型。
+        raise RuntimeError(
+            "no LLM API key configured (AW_LLM_API_KEY is empty) and offline mock mode is "
+            "not allowed for this deployment; set AW_LLM_API_KEY + AW_LLM_BASE_URL, or set "
+            "AW_ALLOW_MOCK=true to explicitly run with the scripted MockProvider"
+        )
     elif mode == "research":
         provider = MockProvider(by_role=research_script())
     else:

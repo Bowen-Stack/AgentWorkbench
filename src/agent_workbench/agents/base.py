@@ -1,8 +1,8 @@
-"""WorkerAgent 基类：子任务级工具循环 → Result（§8.3）.
+"""WorkerAgent 基类：子任务级工具循环 → Result.
 
 worker 的消息史是局部视图（ContextProjector 裁剪），不写入 State.messages
 （那里只保留 Supervisor 决策链）；共享的是任务级 steps/tokens 预算计数，
-按 agent 的用量另记 State.agent_stats（ARCH-04）。
+按 agent 的用量另记 State.agent_stats。
 """
 
 from __future__ import annotations

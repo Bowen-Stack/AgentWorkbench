@@ -1,20 +1,33 @@
 # AgentWorkbench · 端到端多 Agent 研究工作台
 
-> 纯 Python 后端 + React 前端。自研 Agent 编排循环，多 Agent（Supervisor / Researcher / Coder / Reviewer）
-> 协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务。
->
-> **这个项目不是什么**：不是生产级多 Agent 系统。它是 **Agent 循环与工具使用、同条件对照的实验平台**——
-> 金标准集降级为冒烟、评测口径已改为双轴状态，Replay 边界与 LangGraph 取舍均有独立文档；
-> 生产级部署、自主协商式协作不在本项目范围内。
+纯 Python 后端（FastAPI）+ React 18 前端。自研 Agent 编排循环，多 Agent（Supervisor / Researcher / Coder / Reviewer）协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务。
 
-版本 0.1.1 · Python ≥ 3.12 · 未配置 LLM 时自动使用 MockProvider，**离线即可跑通全链路**。
+## 问题
 
-> **当前状态（2026-12-16 核对）**：核心链路（六层安全、持久化与断点续跑、离线冒烟评测）有自动化回归。
-> 断点续跑（FUNC-04）覆盖**真进程硬杀**场景：规划后 / 首个子任务后 / 评审中 kill 进程，新进程
-> `resume` 不重跑已完成子任务（`backend/tests/test_crash_recovery_process.py`）。
-> 评测口径为双轴状态（execution / quality），方法与结果见 [docs/EVAL.md](docs/EVAL.md)；
-> 历史体检项、未关闭缺口与路线见 [docs/AUDIT.md](docs/AUDIT.md)、[docs/ROADMAP.md](docs/ROADMAP.md)。
-> 本文只陈述当前代码真实具备的能力，不宣称生产级可靠性。
+让 Agent 自主完成一次真实调研，难点不在多调几次模型，而在：工具输出可能藏着提示注入、高风险动作要有人签字、任务中途崩了不能重跑已完成步骤、离线也要能确定性复现整条链路。
+
+## 做法
+
+- **自研编排循环**：Supervisor 规划（契约校验 + 回喂重试）→ 按依赖拓扑派发 Researcher / Coder 子任务 → 汇总 → Reviewer 引用回访评审 → 定稿；任何未预期异常都落到终态，不留永久 running 的任务。
+- **工具与边界**：工具返回统一包进 `<untrusted source="tool://…">` 再进模型上下文；六层防御覆盖输入清洗、工具白名单、高风险审批（fail-closed）、浏览器只读策略与 Docker 禁网沙箱；外发内容均经 PII 掩码。
+- **可恢复与可回放**：SQLite WAL checkpoint 持久化，真进程硬杀后可 `resume` 不重跑已完成子任务；record/replay 确定性回放；离线冒烟评测作为回归门禁。
+- **运行治理**：任务写接口固定窗口限流（默认 120 次/分钟）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）、长期记忆按用户命名空间隔离且有 500 条上限与 90 天 TTL。
+
+## 数字（2026-12-17 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
+
+| 指标 | 数值 | 口径 |
+|---|---|---|
+| 后端测试 / 覆盖率 | 465 passed, 1 skipped；覆盖率 88.28% | `pytest --cov=agent_workbench`（离线，约 92 s），门槛 85%；ruff / mypy strict / import-linter 通过 |
+| 离线冒烟评测 | 5/5 任务通过，quality=passed，引用 1/1–2/2，tokens 450–670，wall 0.01–0.02 s | `python -m agent_workbench.eval`（MockProvider，只证明链路通，不代表模型效果） |
+| 同条件对照（本机复测） | 12 任务单轮：两臂 `task_success` 均 12/12，引用回访 100%（native 36/36、json 31/31）；tokens 183161 vs 194587，steps 58 vs 70 | `--compare`，DashScope qwen-plus；单轮不具统计显著性，方法见 [docs/EVAL.md](docs/EVAL.md) |
+| 跨任务验证（仓库记录） | 24 任务 × 2 轮 × 2 臂 = 96 次，任务级置换检验 | 2026-12-15 记录，本机未重跑；见 [docs/EVAL.md](docs/EVAL.md) |
+
+版本 0.1.1 · Python ≥ 3.12 · 未配置 LLM 时，回环地址（`127.0.0.1` / `localhost` / `::1`）自动使用 MockProvider，对外绑定地址需显式 `AW_ALLOW_MOCK=true`（见 [docs/OPERATIONS.md](docs/OPERATIONS.md)），**离线即可跑通全链路**。
+
+> **这个项目不是什么**：不是生产级多 Agent 系统。它是 **Agent 循环与工具使用、同条件对照的实验平台**；
+> 单实例定位（内存态任务表 + SQLite），生产级部署与自主协商式协作不在本项目范围内。
+> 断点续跑覆盖**真进程硬杀**场景：规划后 / 首个子任务后 / 评审中 kill 进程，新进程 `resume` 不重跑已完成子任务
+> （`backend/tests/test_crash_recovery_process.py`）。历史体检项与路线见 [docs/AUDIT.md](docs/AUDIT.md)、[docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 定位
 
@@ -30,7 +43,7 @@
 | 后端控制面 | Java Spring Boot | Java Spring Boot | **纯 Python（FastAPI）** |
 | 编排 | DAG 工作流（无自主循环） | LangGraph 单 Agent | **自研编排循环，多 Agent 监督式协作 + 子任务依赖图** |
 | 真实世界操作 | 无 | 无 | **Playwright 只读浏览器 + Docker 禁网沙箱** |
-| 安全 | 租户隔离 + 提示注入围栏 | 租户隔离 + 提示注入围栏 | **不可信输入的六层纵深防御 + INJ-01~06 回归用例** |
+| 安全 | 租户隔离 + 提示注入围栏 | 租户隔离 + 提示注入围栏 | **不可信输入的六层纵深防御 + 注入回归用例** |
 | 可回放 | — | — | **record/replay 确定性回放 + 离线冒烟门禁；对照评测见 docs/EVAL.md** |
 
 ## 架构
@@ -72,7 +85,7 @@ flowchart LR
 - **前端**：React 18 + TypeScript（strict）· Vite 8 · Tailwind CSS · TanStack Query · Zustand · Recharts ·
   react-markdown · framer-motion · 自托管 Inter / JetBrains Mono
 - **测试**：pytest + pytest-asyncio + pytest-cov · respx 模拟 OpenAI 端点 · MockProvider 脚本化响应 ·
-  record/replay 确定性回放 · INJ-01~06 注入回归 · mypy --strict（core/llm）· import-linter ·
+  record/replay 确定性回放 · 注入回归用例 · mypy --strict（全量源码）· import-linter ·
   前端 Vitest + Testing Library + Playwright e2e 冒烟 · ESLint + Prettier
 
 ## 快速开始
@@ -95,7 +108,7 @@ export AW_LLM_BASE_URL="https://api.openai.com/v1"
 export AW_LLM_MODEL="gpt-4o-mini"
 ```
 
-启动日志会声明运行模式（real model / mock），**不会打印 key**。未设置 key 时自动走 MockProvider。
+启动日志会声明运行模式（real model / mock），**不会打印 key**。未设置 key 时，回环地址默认走 MockProvider；非回环绑定必须显式设 `AW_ALLOW_MOCK=true`，否则启动即拒绝。
 
 ```bash
 agent-workbench run "列出 artifacts 目录"                          # 单 Agent，离线可跑
@@ -124,7 +137,7 @@ cd AgentWorkbench
 
 - **本地模式**：源码直跑，改代码即时热更新，适合日常开发调试。
 - **容器模式**：构建产物单容器交付，模拟生产部署，不依赖本机 Python / Node。
-- LLM 密钥自动派生：未设 `AW_LLM_API_KEY` 时，脚本会按 `DASHSCOPE_API_KEY` → `DEEPSEEK_API_KEY` 顺序从环境变量派生，两者都没有则走 MockProvider 离线兜底。
+- LLM 密钥自动派生：未设 `AW_LLM_API_KEY` 时，脚本会按 `DASHSCOPE_API_KEY` → `DEEPSEEK_API_KEY` 顺序从环境变量派生，两者都没有则走 MockProvider 离线兜底（`-Containers` 模式脚本会显式注入 `AW_ALLOW_MOCK=true`）。
 - 日志与 pid 写入 `logs/`（已 gitignore）。
 
 ### 单镜像部署
@@ -158,9 +171,13 @@ AW_API_KEY=... docker compose -f ops/docker-compose.yml --profile warmup up sand
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `AW_LLM_API_KEY` | 空 | 为空则走 MockProvider |
+| `AW_LLM_API_KEY` | 空 | 为空且为回环地址时走 MockProvider；对外绑定需同时设 `AW_ALLOW_MOCK=true` |
 | `AW_LLM_BASE_URL` / `AW_LLM_MODEL` | 空 / `gpt-4o-mini` | OpenAI 兼容端点 |
+| `AW_ALLOW_MOCK` | 空（按绑定地址判定） | 显式允许无 key 时走 MockProvider；`false` 则无 key 启动即拒绝 |
 | `AW_MAX_STEPS` / `AW_BUDGET_TOKENS` | `20` / `200000` | 单任务步数与 token 预算 |
+| `AW_MAX_CONCURRENT_TASKS` | `4` | 全局同时运行的任务上限，超出的排队 |
+| `AW_RATE_LIMIT_PER_MINUTE` | `120` | 任务写接口（创建 / 启动 / 恢复）每 IP 每分钟请求上限，超限返回 429 + `Retry-After` |
+| `AW_MEMORY_MAX_ITEMS` / `AW_MEMORY_TTL_DAYS` | `500` / `90` | 长期记忆每用户命名空间的条数上限与过期天数 |
 | `AW_APPROVAL_TIMEOUT_S` / `AW_APPROVAL_TIMEOUT_ACTION` | `300` / `fail` | 审批超时；fail=任务失败，reject=跳过该次调用 |
 | `AW_API_KEY` | 空 | 配置后 /api/* 需携带；非回环绑定必填 |
 | `AW_BROWSER_MODE` | `fake` | `fake`（fixture）/ `playwright`（真实抓取） |
@@ -204,7 +221,7 @@ artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺�
 ## 已知限制
 
 - 浏览器为只读工具集，不支持点击等交互（P3 决策项）。
-- 离线 smoke 集仅 5 个手写 fixture 任务，只用于链路冒烟；nightly 真模型门禁仍使用 fixture 网页（TEST-05）。
+- 离线 smoke 集仅 5 个手写 fixture 任务，只用于链路冒烟；nightly 真模型门禁仍使用 fixture 网页。
 - 离线指标只代表链路回归，不代表模型泛化能力；对照评测结论的适用范围见 [docs/EVAL.md](docs/EVAL.md)。
 - 审批 pending 为单进程内存态，无多用户身份体系（`operator` 目前固定记为 `user`）；MCP stdio server 仍是受信任扩展代码。
 - 引用回访有并发上限（Semaphore=5），但引用数极多时仍可能耗时较长。
@@ -243,7 +260,7 @@ AgentWorkbench/
 | 文档 | 内容 |
 |---|---|
 | [docs/INDEX.md](docs/INDEX.md) | 文档导航与阅读顺序 |
-| [docs/PLAN.md](docs/PLAN.md) | 设计说明书（重建版；代码注释中 `§x.y` 的出处） |
+| [docs/PLAN.md](docs/PLAN.md) | 设计说明书（重建版） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构详解：模块、数据流、ADR |
 | [docs/SECURITY.md](docs/SECURITY.md) | 威胁模型、防御层次、已知缺口、安全配置基线 |
 | [docs/EVAL.md](docs/EVAL.md) | 评测口径单一事实源：四档评测、禁止措辞、原始记录与限制 |

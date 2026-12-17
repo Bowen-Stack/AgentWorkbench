@@ -1,4 +1,4 @@
-"""Anthropic Messages API 适配器测试（P3 §5）：respx 模拟端点，离线覆盖消息/工具/流式转换."""
+"""Anthropic Messages API 适配器测试：respx 模拟端点，离线覆盖消息/工具/流式转换."""
 
 from __future__ import annotations
 

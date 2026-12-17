@@ -1,11 +1,11 @@
-"""MCP §1.5：resources / prompts 读取 + sampling 反向调用（P3_PLAN §1.3 步骤 1.5）.
+"""MCP：resources / prompts 读取 + sampling 反向调用（步骤 1.5）.
 
 MCP 除了 `tools`（可调用副作用），还有两类**只读**能力：
 
 - **resources**：server 暴露的「数据资源」（文件内容、数据库查询结果等），
   客户端通过 `resources/list` + `resources/read` 读取，**不产生副作用**。
 - **prompts**：server 提供的「提示词模板」，客户端通过 `prompts/list` +
-  `prompts/get` 获取，作为本地 LLM 的 prompt 来源（与 P3 §3 Prompt 体系打通）。
+  `prompts/get` 获取，作为本地 LLM 的 prompt 来源（与 Prompt 体系打通）。
 
 以及 MCP 最精妙的能力——**sampling（反向调用）**：
 

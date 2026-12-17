@@ -14,14 +14,14 @@
 
 安全
     - 所有产物写入系统临时目录下新建的 aw_probe_* 目录，脚本正常结束时删除；不写入项目目录。
-    - P1 会故意触发沙箱的路径穿越，但穿越目标仍位于上述临时目录之内。
+    - 会故意触发沙箱的路径穿越，但穿越目标仍位于上述临时目录之内。
     - P7 只读取 approval.required 事件的载荷；被审批的代码不会执行（审批超时设为 0，fail-closed）。
     - P8 读取的"机密文件"是脚本自己生成的一段标记文本。
 
 编号沿用编写探针时的原始标签，因此不连续（没有 P12 / P14 / P15 / P18）。
 
 兼容性说明
-    本脚本基于 2026-11-26 的代码结构编写。ARCH-02 / FUNC-04 之后，内部结构已演进
+    本脚本基于 2026-11-26 的代码结构编写。 / 之后，内部结构已演进
     （如 AppContainer、TaskService、TaskRepository）。直接复跑前请确认与当前
     `api/main.py` / `AppContainer` 的兼容性；已修复的问题建议优先在 backend/tests/
     中维护正式回归用例。
@@ -76,7 +76,7 @@ async def main() -> None:
 
     quiet = Settings(artifacts_dir=tmp / "s", llm_api_key=None, log_level="CRITICAL")
 
-    # ---------- P2: run mode, unexpected provider exception ----------
+    # ---------- run mode, unexpected provider exception ----------
     class Boom(LLMProvider):
         async def generate(self, messages, tools=None):
             raise ConnectionError("simulated LLM network failure")
@@ -111,7 +111,7 @@ async def main() -> None:
             rec("P20 2MB goal accepted", f"HTTP {big.status_code}")
     m.build_provider = lambda settings, mode="run": MockProvider()
 
-    # ---------- P1: sandbox task_id path traversal ----------
+    # ---------- sandbox task_id path traversal ----------
     root = tmp / "artifacts"
     try:
         tool = SandboxRunPythonTool(root, mode="local", timeout_s=5)
@@ -121,7 +121,7 @@ async def main() -> None:
     except Exception as exc:  # noqa: BLE001
         rec("P1 sandbox.run_python task_id traversal", f"exception {type(exc).__name__}: {exc}")
 
-    # ---------- P3: plan that uses assignee=reviewer (allowed by the prompt schema) ----------
+    # ---------- plan that uses assignee=reviewer (allowed by the prompt schema) ----------
     settings = quiet.model_copy(update={"artifacts_dir": tmp / "p3"})
     bus = MessageBus(tmp / "p3")
     await bus.start()

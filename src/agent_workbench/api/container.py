@@ -1,4 +1,4 @@
-"""AppContainer（ARCH-02）：显式依赖装配，create_app 只保留路由与中间件.
+"""AppContainer：显式依赖装配，create_app 只保留路由与中间件.
 
 所有长生命周期依赖（总线 / 注册表 / 审批 / checkpoint / 任务仓库 / 事件存储 /
 provider）在此创建一次；测试可替换 provider_factory 注入脚本化模型。
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 
 def _require_optional(module: str, extra: str) -> None:
-    """DEP-03：按配置检查可选依赖，缺失时给出明确安装提示."""
+    """按配置检查可选依赖，缺失时给出明确安装提示."""
     try:
         importlib.import_module(module)
     except ImportError as exc:
@@ -61,7 +61,7 @@ class AppContainer:
         db_path = settings.state_db or settings.artifacts_dir / "workbench.db"
         self.repository = TaskRepository(db_path)
         self.event_store = EventStore(db_path)
-        # OBS-04：LLM 每调用延迟/tokens 增量记账；enricher 把同协程最近一次
+        # LLM 每调用延迟/tokens 增量记账；enricher 把同协程最近一次
         # LLM 调用的明细挂到 agent.step 事件载荷（duration_ms / tokens）
         self.llm_metrics = LLMMetrics()
         # 事件落库与 trace 共用总线唯一 writer 协程（单写者约定）
@@ -84,8 +84,13 @@ class AppContainer:
         self.registry: ToolRegistry = build_registry(settings, self.browser)
         self.gate = ApprovalGate(self.bus, settings.approval_timeout_s)
         self.checkpoint = CheckpointStore(settings.checkpoint_db)
-        # P3 §6：长期记忆独立库文件（避免与任务仓库 schema 混用）
-        self.longterm_memory = LongTermMemory(settings.artifacts_dir / "longterm_memory.db")
+        # 长期记忆独立库文件（避免与任务仓库 schema 混用）；
+        # 单租户本地部署命名空间为 None，容量上限与 TTL 来自配置
+        self.longterm_memory = LongTermMemory(
+            settings.artifacts_dir / "longterm_memory.db",
+            max_items=settings.memory_max_items,
+            ttl_days=settings.memory_ttl_days,
+        )
         # H1：Skill 注册表在容器构造时加载（skills_dir 非空时扫描），供 system prompt 增强
         self.skill_registry = SkillRegistry()
         if settings.skills_dir:
@@ -95,7 +100,7 @@ class AppContainer:
         ContextProjector.skill_text = f"# 已加载技能\n{rendered}" if rendered else ""
         # H1：MCP client 列表（startup 时连接，shutdown 时关闭）
         self.mcp_clients: list[MCPClient] = []
-        # ARCH-08：真实模型客户端只建一次；provider_factory 可被测试替换
+        # 真实模型客户端只建一次；provider_factory 可被测试替换
         self.provider_factory: Callable[[Settings, str], LLMProvider] = build_provider
         self.shared_provider: LLMProvider | None = (
             build_provider(settings, "run") if settings.llm_api_key is not None else None

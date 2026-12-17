@@ -1,4 +1,4 @@
-"""Prompt 模板 + 注册表单测（P3 §3.1）."""
+"""Prompt 模板 + 注册表单测."""
 
 from __future__ import annotations
 

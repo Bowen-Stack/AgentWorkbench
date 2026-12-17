@@ -1,4 +1,4 @@
-"""Anthropic Messages API Provider（P3 §5）：自研 httpx 适配器，不引 anthropic SDK.
+"""Anthropic Messages API Provider：自研 httpx 适配器，不引 anthropic SDK.
 
 与 OpenAI 兼容端点相比，Anthropic Messages API 有三处结构性差异，本模块逐一适配：
 

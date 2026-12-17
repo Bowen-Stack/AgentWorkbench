@@ -1,6 +1,6 @@
-"""真进程级崩溃恢复回归（FUNC-04）：OS 硬杀子进程 → 新进程 resume.
+"""真进程级崩溃恢复回归：OS 硬杀子进程 → 新进程 resume.
 
-与 test_persistence.py 中同进程 `runner.cancel()` 的模拟不同，这里用独立 Python
+与 test_persistence.py 中同进程 `runner.cancel` 的模拟不同，这里用独立 Python
 子进程运行真实 app lifespan，在三个关键点硬杀（Windows TerminateProcess /
 POSIX SIGKILL），再起新进程调用 resume，验证：
 - 规划后未派发：plan 只在 checkpoint（仓库行没有），resume 不重新规划；

@@ -1,4 +1,4 @@
-"""L3 敏感动作审批（§5.2.2 / §9.2）：人在回路，fail-closed.
+"""L3 敏感动作审批：人在回路，fail-closed.
 
 - 超时未决 = 拒绝（approval.timeout），任务转 FAILED
 - 同一任务同时最多一个 pending approval：新请求到达时旧请求自动按拒绝处理
@@ -127,7 +127,7 @@ class ApprovalGate:
         self._pending_events.get(task_id, asyncio.Event()).clear()
 
     def cleanup_task(self, task_id: str) -> None:
-        """AW-16：任务删除时清理关联的 Event 对象，防止长生命周期进程内存累积."""
+        """任务删除时清理关联的 Event 对象，防止长生命周期进程内存累积."""
         self._pending_events.pop(task_id, None)
         self._pending.pop(task_id, None)
 

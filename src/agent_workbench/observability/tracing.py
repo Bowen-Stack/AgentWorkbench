@@ -1,7 +1,7 @@
-"""可选 OTel 追踪（§11）：AW_OTEL_ENABLED=false 时零开销 no-op.
+"""可选 OTel 追踪：AW_OTEL_ENABLED=false 时零开销 no-op.
 
 span 覆盖工具调用与 LLM 调用；配置 AW_OTEL_ENDPOINT 时走 OTLP HTTP 导出，
-否则 Console（OBS-01）。
+否则 Console。
 """
 
 from __future__ import annotations

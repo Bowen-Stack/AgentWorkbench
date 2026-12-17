@@ -1,14 +1,17 @@
-"""可观测性回归（OBS-01 /metrics 与 OTLP 配置、OBS-02 关联 ID）."""
+"""可观测性回归（/metrics 与 OTLP 配置、关联 ID）."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
+import structlog
 from opentelemetry import trace
 
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
+from agent_workbench.observability.logging import configure_logging
 from agent_workbench.observability.tracing import configure_tracing, span
 
 
@@ -36,6 +39,23 @@ def test_tracing_noop_when_disabled() -> None:
     configure_tracing(False)
     with span("probe") as ctx:
         assert ctx is None or hasattr(ctx, "__enter__")
+
+
+def test_logging_renders_exception_traceback_in_json(capsys) -> None:  # type: ignore[no-untyped-def]
+    """log.exception 必须把完整堆栈渲染进 JSON 的 exception 字段."""
+    configure_logging("INFO")
+    log = structlog.get_logger("probe.exception")
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        log.exception("run failed", task_id="t1")
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    payload = json.loads(line)
+    assert payload["event"] == "run failed"
+    assert payload["task_id"] == "t1"
+    assert payload["level"] == "error"
+    assert "Traceback" in payload["exception"]
+    assert "ValueError: boom" in payload["exception"]
 
 
 def test_tracing_otlp_endpoint_configures() -> None:

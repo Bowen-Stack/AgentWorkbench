@@ -1,4 +1,4 @@
-"""sandbox.run_python（§9.2 L6）：每任务独立沙箱，高风险强制审批.
+"""sandbox.run_python（L6）：每任务独立沙箱，高风险强制审批.
 
 docker 模式：network none / read-only + tmpfs / 内存与 CPU 上限 / no-new-privileges /
 超时 kill / 任务结束即 remove，任务间零共享。
@@ -80,7 +80,7 @@ class SandboxRunPythonTool(Tool):
         return f"{output}\nartifacts({task_id}/sandbox): {files or '(none)'}"
 
     async def _run_local(self, workdir: Path) -> str:
-        # REL-08：POSIX 用独立进程组，超时可整组 kill；Windows 走 taskkill /T
+        # POSIX 用独立进程组，超时可整组 kill；Windows 走 taskkill /T
         extra: dict[str, Any] = {} if sys.platform == "win32" else {"start_new_session": True}
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -91,7 +91,7 @@ class SandboxRunPythonTool(Tool):
             **extra,
         )
         try:
-            # AW-10：流式读取 stdout/stderr，到上限即截断，避免进程输出撑爆内存
+            # 流式读取 stdout/stderr，到上限即截断，避免进程输出撑爆内存
             stdout_chunks: list[bytes] = []
             stderr_chunks: list[bytes] = []
             MAX_STDOUT = 4000
@@ -136,7 +136,7 @@ class SandboxRunPythonTool(Tool):
                 await self._kill_tree(proc)
 
     async def _kill_tree(self, proc: asyncio.subprocess.Process) -> None:
-        """REL-08：超时杀进程树并回收管道（避免 unclosed transport 告警）.
+        """超时杀进程树并回收管道（避免 unclosed transport 告警）.
 
         Windows：taskkill /PID <pid> /T /F；taskkill 不可用时降级为只杀直接子进程。
         POSIX：killpg 整组（创建时 start_new_session=True）。

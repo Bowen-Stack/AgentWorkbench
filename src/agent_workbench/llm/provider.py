@@ -1,4 +1,4 @@
-"""LLMProvider 抽象（§5.3）：上层只见协议模型，不见 SDK 类型."""
+"""LLMProvider 抽象：上层只见协议模型，不见 SDK 类型."""
 
 from __future__ import annotations
 
@@ -15,11 +15,11 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
 class LLMUnavailableError(Exception):
-    """端点连接/超时/限流重试耗尽（FUNC-07）；编排边界据此落终态."""
+    """端点连接/超时/限流重试耗尽；编排边界据此落终态."""
 
 
 def extract_json_object(text: str) -> str:
-    """剥代码围栏并截取首个平衡的 { … }（FUNC-07：模型常见围栏输出）.
+    """剥代码围栏并截取首个平衡的 { … }（模型常见围栏输出）.
 
     L5：括号扫描感知字符串字面量与转义，JSON 字符串值里的 ``{``/``}`` 不会
     误判为结构括号；支持双引号字符串内的 ``\\"`` 转义。
@@ -73,7 +73,7 @@ class LLMProvider(ABC):
         tools: list[dict[str, Any]] | None = None,
         on_chunk: Callable[[StreamChunk], Awaitable[None]] | None = None,
     ) -> LLMResponse:
-        """token 级流式生成（P3 §4），默认回退到一次性 generate.
+        """token 级流式生成，默认回退到一次性 generate.
 
         默认实现把 `generate` 的结果拆成一个内容 chunk + 一个 done chunk，
         保证任何未实现真流式的 provider 也能被编排层统一按流式路径驱动
@@ -86,7 +86,7 @@ class LLMProvider(ABC):
         return response
 
     async def aclose(self) -> None:  # noqa: B027 -- 可选生命周期钩子，默认 no-op
-        """释放客户端资源（ARCH-08）；lifespan 关闭时调用."""
+        """释放客户端资源；lifespan 关闭时调用."""
 
     async def generate_structured(self, messages: list[Message], schema: type[_ModelT]) -> _ModelT:
         response = await self.generate(messages)
@@ -97,9 +97,9 @@ class LLMProvider(ABC):
 def parse_json_tool_calls(
     content: str, known_tools: frozenset[str] = frozenset()
 ) -> list[ToolCall]:
-    """json 通道：从模型文本输出解析工具调用（§5.2.6 双通道）.
+    """json 通道：从模型文本输出解析工具调用（双通道）.
 
-    仅当对象 name 是已注册工具且带 arguments 时才视为工具调用（FUNC-07/P19）；
+    仅当对象 name 是已注册工具且带 arguments 时才视为工具调用（/P19）；
     其余一律视为最终回答。known_tools 为空时不做注册过滤（离线解析用途）。
     """
     data = json.loads(extract_json_object(content))

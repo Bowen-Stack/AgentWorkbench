@@ -1,10 +1,10 @@
-"""python -m agent_workbench.eval [--nightly | --compare | --cross-task]（§12.2）.
+"""python -m agent_workbench.eval [--nightly | --compare | --cross-task].
 
 四种模式，等级与结论范围不同，禁止混报：
 
 1. 默认（离线）：mock + fixture，**smoke 级**链路回归门禁。分数只证明管线通，
    不代表模型能力（`golden.SMOKE_ONLY = True`）。
-2. `--nightly`：真模型跑同一批 smoke 任务 + LLM judge + INJ-05。仍是 smoke 集，
+2. `--nightly`：真模型跑同一批 smoke 任务 + LLM judge +。仍是 smoke 集，
    报告必须写「冒烟」；它证明的是「真模型能走通这条链路」，不是效果排名。
 3. `--compare`：12 个**真实任务**（仓库真实文档原文，sha256 留档）在
    `tool_protocol=native|json` 两臂下同条件对照；质量轴为确定性判据，
@@ -13,9 +13,9 @@
    按预注册计划（`docs/eval-runs/protocol-cross-task-20261215.md`）做配对置换检验、
    bootstrap CI 与等价性判断；不做门禁，结论只在预注册口径内表述。
 AW_BROWSER_MODE=playwright 时 nightly 用真实浏览器抓取本地伺服的 golden/注入页面
-（TEST-05），不再永远走 fake 浏览器。
+，不再永远走 fake 浏览器。
 产物写入带时间戳的 artifacts/eval-* 目录：门禁通过即清理，失败保留现场，
-并按保留策略清理历史运行（TEST-05）。
+并按保留策略清理历史运行。
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
 
 def _print_table(reports: list[CaseReport]) -> None:
-    # P0-1：done（执行轴）与 success（双轴口径）分列显示，避免把跑完当成功
+    # done（执行轴）与 success（双轴口径）分列显示，避免把跑完当成功
     print(
         f"{'task':<6}{'done':<6}{'quality':<10}{'success':<8}"
         f"{'judge':<7}{'citations':<12}{'tokens':<9}{'wall_s'}"
@@ -181,7 +181,7 @@ def _finish_run(run_root: Path, ok: bool) -> None:
 
 
 def _langgraph_compare_command(rounds: int) -> int:
-    """S4 实现对照 CLI 分支（延迟导入：langgraph 是实验依赖，不装也不影响默认入口）."""
+    """实现对照 CLI 分支（延迟导入：langgraph 是实验依赖，不装也不影响默认入口）."""
     if not get_settings().llm_api_key:
         print("LangGraph 实现对照需要 AW_LLM_API_KEY；未配置，不做对照（不编造结果）")
         return 2

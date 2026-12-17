@@ -1,10 +1,10 @@
-"""Supervisor 工作流（§5.4）：规划 → 派发 → 汇总 → 评审循环 → 定稿.
+"""Supervisor 工作流：规划 → 派发 → 汇总 → 评审循环 → 定稿.
 
-checkpoint 只由本工作流协程写（§5.2.3 单写者约定）；resume 时已完成
+checkpoint 只由本工作流协程写（单写者约定）；resume 时已完成
 subtask 不重跑，未完成的从头重建（浏览器恢复语义 = 重新抓取）。
-Scheduler 按 depends_on 分波派发并逐条写回 state.results（FUNC-02），
+Scheduler 按 depends_on 分波派发并逐条写回 state.results，
 本工作流不再 extend。评审结论落 State.review；未通过时定稿加标注，
-引用由程序化回访填充 verified（FUNC-05）。
+引用由程序化回访填充 verified。
 
 本类保留「命令式编排循环」作为基线实现；步骤原语在 `supervisor_ops.py`，
 与 LangGraph 对照实现（`langgraph_supervisor.py`）共用同一份语义实现。
@@ -44,7 +44,7 @@ logger = structlog.get_logger()
 
 
 class Supervisor:
-    def __init__(  # noqa: PLR0913, PLR0917 -- ARCH-03 RunContext 收口后消除
+    def __init__(  # noqa: PLR0913, PLR0917 -- RunContext 收口后消除
         self,
         provider: LLMProvider,
         registry: ToolRegistry,
@@ -88,7 +88,7 @@ class Supervisor:
             done = {r.subtask_id for r in state.results}
             pending = [st for st in state.plan.subtasks if st.id not in done]
             if pending:
-                # FUNC-02：Scheduler 逐条写回 state.results，这里不得再 extend
+                # Scheduler 逐条写回 state.results，这里不得再 extend
                 await self._scheduler.execute(state, pending)
                 await self._save(state)
 
@@ -103,7 +103,7 @@ class Supervisor:
                     break
                 draft = await self._revise(ctx, state, draft, verdict.comments)
 
-            # P0-1 双轴：流程终态与质量结论分开写。
+            # 双轴：流程终态与质量结论分开写。
             # 评审未通过 != 任务成功：execution 仍 COMPLETED（流程跑完），
             # 但 quality 落 FAILED，评测口径据此排除，避免污染成功率。
             await self._verify_citations(state)

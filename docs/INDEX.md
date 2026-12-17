@@ -17,7 +17,7 @@
 | 文档 | 回答的问题 | 来源 |
 |---|---|---|
 | [README](../README.md) | 这是什么、怎么跑起来、现在能做到什么 | 本次重写 |
-| [PLAN.md](PLAN.md) | 设计说明书；代码注释里 `§x.y` 的出处 | **重建**（原文已丢失，按代码反推） |
+| [PLAN.md](PLAN.md) | 设计说明书 | **重建**（原文已丢失，按代码反推） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 系统由什么组成、如何运转、打算往哪里演进；决策记录 | 本次新建 |
 | [SECURITY.md](SECURITY.md) | 防什么、怎么防、现在还有哪些洞、怎样安全地配置 | 本次新建 |
 | [API.md](API.md) | HTTP 与 SSE 接口、事件目录、工具目录 | 本次新建（逐项对照代码） |
@@ -53,7 +53,6 @@
 | `INJ-01` – `INJ-05` | 注入回归用例 | [SECURITY.md](SECURITY.md) 第 4 节 |
 | `ADR-000x` | 架构决策记录 | [ARCHITECTURE.md](ARCHITECTURE.md) 第 7 节 |
 | `M0` – `M3` | 已完成的里程碑 | [PLAN.md](PLAN.md) 第 13 节 |
-| `§x.y` | 设计说明书的章节号（代码注释引用） | [PLAN.md](PLAN.md)，对照表见其附录 C |
 
 ## 5. 还缺什么
 

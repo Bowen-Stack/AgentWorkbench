@@ -1,10 +1,10 @@
-"""OBS-04：LLM 每调用延迟 / token 的增量记账.
+"""LLM 每调用延迟 / token 的增量记账.
 
 不依赖 core 协议类型（分层契约：observability 只依赖 config）：
-- record() 由 api 层的计时 provider 包装在每次调用后写入；
+- record 由 api 层的计时 provider 包装在每次调用后写入；
 - 最近一次调用同时放入 ContextVar——同一协程随后发布的 agent.step
   事件由 api 层注入的 enricher 取走并挂上 duration_ms / tokens；
-- summary() 供 /stats 暴露调用数、平均/最大延迟与 token 明细。
+- summary 供 /stats 暴露调用数、平均/最大延迟与 token 明细。
 协议层 LLMResponse 只有合计 tokens（无输入/输出拆分），此处按合计记录。
 """
 

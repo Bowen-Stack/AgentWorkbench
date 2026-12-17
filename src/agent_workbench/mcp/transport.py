@@ -1,4 +1,4 @@
-"""MCP §1.2：传输抽象（P3_PLAN §1.3 步骤 1.2）.
+"""MCP：传输抽象（步骤 1.2）.
 
 MCP 官方定义两种 transport：
 
@@ -66,7 +66,7 @@ class StdioTransport(Transport):
     `readline`/`write` 可调用对象，避免真的起子进程。
     """
 
-    # REL-05：单次读行超时（秒）。server 挂起/僵死时不永久阻塞调用方，
+    # 单次读行超时（秒）。server 挂起/僵死时不永久阻塞调用方，
     # 由上层 ToolRegistry 的 wait_for 兜底取消，这里再给一层读侧保护。
     _READ_TIMEOUT_S = 30.0
     # M5：close() 时等待子进程优雅退出的宽限期（秒）
@@ -84,7 +84,7 @@ class StdioTransport(Transport):
         self._proc = proc
         self._drain = drain
         self._closed = False
-        # AW-11：单 reader + 请求路由——所有响应由同一个后台 reader 读取，
+        # 单 reader + 请求路由——所有响应由同一个后台 reader 读取，
         # 按 request.id 分发到对应的 Future，消除并发请求互吞响应的问题。
         self._pending: dict[str | int, asyncio.Future[Response]] = {}
         self._reader_task: asyncio.Task[None] | None = None

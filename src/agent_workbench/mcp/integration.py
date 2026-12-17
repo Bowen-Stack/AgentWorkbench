@@ -1,4 +1,4 @@
-"""MCP §1.6：接入 ToolRegistry + 六层安全（P3_PLAN §1.3 步骤 1.6）.
+"""MCP：接入 ToolRegistry + 六层安全（步骤 1.6）.
 
 把 MCP 能力接入 AgentWorkbench 的治理体系：解析配置 → 建立 transport → 握手 →
 list_tools → 生成 Tool 子类 → 注册进 ToolRegistry。之后 MCP 工具与 builtin 工具
@@ -68,7 +68,7 @@ async def _connect_server(server: dict[str, Any]) -> MCPClient:
     try:
         await client.initialize()
     except Exception:
-        # AW-12：握手失败时关闭 transport，防止 stdio 进程/HTTP 连接泄漏
+        # 握手失败时关闭 transport，防止 stdio 进程/HTTP 连接泄漏
         await transport.close()
         raise
     return client

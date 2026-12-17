@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 
 /**
- * P2 exit gate: 0 serious/critical axe violations on the core screens.
+ * exit gate: 0 serious/critical axe violations on the core screens.
  * API responses are mocked at the network layer so the scans are deterministic
  * (empty vs populated) and do not depend on backend state left by other specs.
  */

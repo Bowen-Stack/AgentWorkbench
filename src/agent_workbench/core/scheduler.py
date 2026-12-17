@@ -1,6 +1,6 @@
-"""Scheduler（§5.2.5）：监督式派发，Semaphore 钳制并发子 Agent 数.
+"""Scheduler：监督式派发，Semaphore 钳制并发子 Agent 数.
 
-FUNC-02：按 depends_on 拓扑分波派发——下游子任务只在其全部依赖完成后启动；
+按 depends_on 拓扑分波派发——下游子任务只在其全部依赖完成后启动；
 同一波内沿用 Semaphore 限并发与 TaskGroup 兄弟取消。每个子任务一完成即写回
 state.results（调用方不得再次 extend），失败时已完成的兄弟结果不丢。
 """
@@ -27,7 +27,7 @@ class Scheduler:
     ) -> None:
         self._workers = workers
         self._semaphore = asyncio.Semaphore(concurrency)
-        # FUNC-04：每个子任务完成即回调（服务层借此落 checkpoint + 任务仓库）
+        # 每个子任务完成即回调（服务层借此落 checkpoint + 任务仓库）
         self._on_result = on_result
 
     @property

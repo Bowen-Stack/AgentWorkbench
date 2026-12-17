@@ -1,4 +1,4 @@
-"""CLI thin client 测试（TEST-02）：respx 模拟本地 API，覆盖 run/research 流与 --env-file."""
+"""CLI thin client 测试：respx 模拟本地 API，覆盖 run/research 流与 --env-file."""
 
 from __future__ import annotations
 

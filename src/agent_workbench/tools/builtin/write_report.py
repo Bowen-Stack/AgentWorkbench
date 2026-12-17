@@ -1,4 +1,4 @@
-"""报告产物写入（risk=high → 强制审批，§9 L3）."""
+"""报告产物写入（risk=high → 强制审批，L3）."""
 
 from __future__ import annotations
 
@@ -42,6 +42,6 @@ class WriteReportTool(Tool):
         while (report_dir / f"{stem}-v{version:03d}{suffix}").exists():
             version += 1
         target = report_dir / f"{stem}-v{version:03d}{suffix}"
-        # SEC-13：落盘前掩码秘密材料，避免模型复述的密钥明文写入产物
+        # 落盘前掩码秘密材料，避免模型复述的密钥明文写入产物
         target.write_text(mask_secrets(content), encoding="utf-8")
         return f"written: {task_id}/report/{target.name}"

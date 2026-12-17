@@ -61,9 +61,26 @@ async def test_budget_hard_stop(tmp_path: Path) -> None:
     state, bus = await _run(tmp_path, script, budget_tokens=100)
     assert state.task.status is TaskStatus.FAILED
     assert state.error == "token budget exceeded"
+    # 超限响应先判后记：账面 tokens/steps 不写入，预算事件携带投影用量
+    assert state.tokens_used == 0
+    assert state.steps == 0
     types = [e.type for e in bus.history(state.task.id)]
     assert EventType.BUDGET_EXCEEDED in types
+    exceeded = next(e for e in bus.history(state.task.id) if e.type is EventType.BUDGET_EXCEEDED)
+    assert exceeded.payload == {"tokens_used": 120, "budget_tokens": 100}
     assert types[-1] is EventType.TASK_FAILED
+
+
+async def test_tool_message_is_wrapped_in_untrusted_frame(tmp_path: Path) -> None:
+    script = [
+        LLMResponse(tool_calls=[ToolCall(name="builtin.list_artifacts", arguments={})], tokens=10),
+        LLMResponse(content="完成", tokens=10),
+    ]
+    state, _ = await _run(tmp_path, script)
+    tool_message = next(m for m in state.messages if m.role == "tool")
+    assert tool_message.content.startswith('<untrusted_source url="tool://builtin.list_artifacts">')
+    assert tool_message.content.count("</untrusted_source>") == 1
+    assert tool_message.content.endswith("</untrusted_source>")
 
 
 async def test_max_steps_hard_stop(tmp_path: Path) -> None:

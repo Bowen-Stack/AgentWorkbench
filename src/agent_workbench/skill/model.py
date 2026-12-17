@@ -1,4 +1,4 @@
-"""Skill 协议模型（P3 §2.1）：一次定形，不依赖任何外部 skill 框架.
+"""Skill 协议模型：一次定形，不依赖任何外部 skill 框架.
 
 一个 Skill 的磁盘形态是一个目录，内含 `SKILL.md`（YAML frontmatter + Markdown 正文）。
 frontmatter 字段即本模型字段；正文是注入 Agent 的知识/方法论。

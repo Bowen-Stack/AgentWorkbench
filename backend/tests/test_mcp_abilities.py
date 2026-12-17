@@ -1,4 +1,4 @@
-"""MCP §1.5：resources/prompts 读取 + sampling 反向调用测试（P3_PLAN §1.3 步骤 1.5）."""
+"""MCP：resources/prompts 读取 + sampling 反向调用测试（步骤 1.5）."""
 
 from __future__ import annotations
 

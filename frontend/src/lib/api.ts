@@ -1,6 +1,6 @@
 import type { ApprovalDecision, Stats, Task, TaskCreate } from './types'
 
-/** FastAPI `detail` may be a string, a 422 validation array, or an object (FE-06). */
+/** FastAPI `detail` may be a string, a 422 validation array, or an object . */
 export function parseErrorDetail(detail: unknown, fallback: string): string {
   if (typeof detail === 'string' && detail.length > 0) return detail
   if (Array.isArray(detail) && detail.length > 0) {

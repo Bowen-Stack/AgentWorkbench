@@ -277,7 +277,7 @@ async def test_livez_and_readyz(tmp_path: Path) -> None:
             assert body["checks"]["db_writable"] is True
             assert body["checks"]["bus_writer"]["alive"] is True
 
-            # REL-06 故障注入：writer 死亡 → /readyz 503，/livez 仍存活
+            # 故障注入：writer 死亡 → /readyz 503，/livez 仍存活
             writer = app.state.bus._writer_task
             assert writer is not None
             writer.cancel()
@@ -318,7 +318,7 @@ async def test_result_and_trace_endpoints(tmp_path: Path) -> None:
             assert len(body["results"]) == 2
             assert body["review"] is not None
             assert isinstance(body["artifacts"], list)
-            # P0-1：质量轴随 result 端点暴露（默认评审通过的 mock 脚本）
+            # 质量轴随 result 端点暴露（默认评审通过的 mock 脚本）
             assert body["quality_status"] == "passed"
 
             await app.state.bus.flush()
@@ -331,3 +331,29 @@ async def test_result_and_trace_endpoints(tmp_path: Path) -> None:
 
             missing = await client.get("/api/v1/tasks/missing/result")
             assert missing.status_code == 404
+
+
+async def test_task_mutation_rate_limit_returns_429(tmp_path: Path) -> None:
+    """任务创建/启动/恢复接口按客户端限流：超限 429 + Retry-After，且仍带安全头."""
+    app = create_app(
+        Settings(
+            artifacts_dir=tmp_path,
+            checkpoint_db=tmp_path / "ck.db",
+            llm_api_key=None,
+            rate_limit_per_minute=2,
+        )
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await client.post("/api/v1/tasks", json={"title": "t1", "goal": "g"})
+            second = await client.post("/api/v1/tasks", json={"title": "t2", "goal": "g"})
+            third = await client.post("/api/v1/tasks", json={"title": "t3", "goal": "g"})
+            assert first.status_code == 201
+            assert second.status_code == 201
+            assert third.status_code == 429
+            assert int(third.headers["retry-after"]) >= 1
+            assert "content-security-policy" in third.headers
+            assert third.headers["x-request-id"]
+            # 读接口不占任务变更限额
+            assert (await client.get("/api/v1/tasks")).status_code == 200

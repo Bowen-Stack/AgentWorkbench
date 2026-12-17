@@ -1,4 +1,4 @@
-"""MCP §1.2：transport 抽象测试（P3_PLAN §1.3 步骤 1.2）.
+"""MCP：transport 抽象测试（步骤 1.2）.
 
 用假 reader/writer（stdio）与假 post（http）验证分帧逻辑，不起真实子进程、不发真实网络。
 """

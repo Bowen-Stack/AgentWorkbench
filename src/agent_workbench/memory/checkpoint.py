@@ -1,4 +1,4 @@
-"""SQLite checkpoint（§5.5 / §10）：WAL + busy_timeout，编排循环独占写.
+"""SQLite checkpoint：WAL + busy_timeout，编排循环独占写.
 
 State 只含协议数据，运行时句柄不落盘；恢复 = 加载最近快照，
 已完成 subtask 不重跑，未完成的从头重建（浏览器重新抓取）。
@@ -33,14 +33,14 @@ class CheckpointStore:
             await db.execute("PRAGMA busy_timeout=5000")
             await db.execute(_SCHEMA)
             await db.execute("BEGIN IMMEDIATE")
-            # FUNC-04：独立单调序号，不再用共享的 state.steps 作主键（覆盖风险）
+            # 独立单调序号，不再用共享的 state.steps 作主键（覆盖风险）
             cursor = await db.execute(
                 "SELECT COALESCE(MAX(seq), 0) FROM checkpoints WHERE task_id = ?",
                 (state.task.id,),
             )
             row = await cursor.fetchone()
             seq = (row[0] if row else 0) + 1
-            # SEC-13：checkpoint 含全量 messages（工具结果）与 final_output，落盘前必须
+            # checkpoint 含全量 messages（工具结果）与 final_output，落盘前必须
             # 脱敏，避免密钥经恢复快照明文写进 SQLite（与事件落盘同口径）。
             redacted = redact_storage_payload(state.model_dump(mode="json"))
             await db.execute(
@@ -64,7 +64,7 @@ class CheckpointStore:
         return State.model_validate_json(row[0]) if row else None
 
     async def delete(self, task_id: str) -> None:
-        """REL-03 / HYG-05：删除任务的全部 checkpoint 行."""
+        """/ 删除任务的全部 checkpoint 行."""
         if not self._db_path.is_file():
             return
         async with aiosqlite.connect(self._db_path) as db:

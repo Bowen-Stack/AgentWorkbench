@@ -1,12 +1,12 @@
-"""MessageBus（§5.2.3）：进程内广播 + 单消费者落盘.
+"""MessageBus：进程内广播 + 单消费者落盘.
 
 事件 append-only：seq 按 task 单调递增；落盘由唯一 writer 协程串行执行，
 订阅者（SSE / CLI）只读广播队列。轨迹文件 artifacts/{task_id}/trace.jsonl。
-FUNC-04：writer 同时把事件追加到注入的 EventSink（EventStore），trace 保持不变。
-REL-03：内存历史每任务只保留最近 history_limit 条（EventStore 是全量来源，
+writer 同时把事件追加到注入的 EventSink（EventStore），trace 保持不变。
+内存历史每任务只保留最近 history_limit 条（EventStore 是全量来源，
 SSE 回放更旧的 seq 由服务层读 EventStore）；统计走 publish 时更新的增量计数器。
-REL-06：writer 捕获落盘异常、记录并继续，健康状态经 health() 供 /readyz 暴露。
-REL-07：订阅队列有界，溢出时丢弃最旧事件（客户端可用 Last-Event-ID 回放补齐）。
+writer 捕获落盘异常、记录并继续，健康状态经 health 供 /readyz 暴露。
+订阅队列有界，溢出时丢弃最旧事件（客户端可用 Last-Event-ID 回放补齐）。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from agent_workbench.security.redact import redact_storage_payload
 
 logger = structlog.get_logger()
 
-# REL-03：增量计数器键（per-task 与全局同构）
+# 增量计数器键（per-task 与全局同构）
 COUNTER_KEYS = (
     "events",
     "tool_calls",
@@ -76,7 +76,7 @@ class MessageBus:
         self._event_sink = event_sink
         self._history_limit = history_limit
         self._subscriber_queue_size = subscriber_queue_size
-        # OBS-04：发布前富化事件载荷（api 层注入，把 LLM 延迟/tokens 挂到 agent.step）
+        # 发布前富化事件载荷（api 层注入，把 LLM 延迟/tokens 挂到 agent.step）
         self._enricher = enricher
         self._seq: dict[str, int] = {}
         self._history: dict[str, deque[AgentEvent]] = {}
@@ -104,7 +104,7 @@ class MessageBus:
             if not task.cancelled():
                 try:
                     await task
-                except Exception:  # REL-06：writer 残余异常只记录，不阻塞关停
+                except Exception:  # writer 残余异常只记录，不阻塞关停
                     logger.exception("bus writer terminated with error")
             self._writer_task = None
 
@@ -127,14 +127,14 @@ class MessageBus:
             self._terminal.add(task_id)
         self._history.setdefault(task_id, deque(maxlen=self._history_limit)).append(event)
         self._count_event(task_id, event)
-        # CODE-06：逐事件日志降为 DEBUG，避免事件循环里高频 INFO 输出
+        # 逐事件日志降为 DEBUG，避免事件循环里高频 INFO 输出
         logger.debug("event", task_id=task_id, type=type.value, seq=seq, agent=agent)
         await self._write_queue.put(event)
         for queue in self._subscribers.get(task_id, []):
             try:
                 queue.put_nowait(event)
             except asyncio.QueueFull:
-                # REL-07：慢客户端丢弃最旧事件保最新；缺口可经 Last-Event-ID 回放补齐
+                # 慢客户端丢弃最旧事件保最新；缺口可经 Last-Event-ID 回放补齐
                 queue.get_nowait()
                 queue.put_nowait(event)
         return event
@@ -156,10 +156,10 @@ class MessageBus:
         return list(self._history.get(task_id, ()))
 
     def load_history(self, task_id: str, events: list[AgentEvent]) -> None:
-        """FUNC-04：启动时从 EventStore 恢复历史；seq 续接，终态标记不恢复.
+        """启动时从 EventStore 恢复历史；seq 续接，终态标记不恢复.
 
         不恢复终态标记是有意为之：interrupted 任务 resume 后还要继续发布事件。
-        REL-03：计数器按全量事件重建，内存历史只保留最近 history_limit 条。
+        计数器按全量事件重建，内存历史只保留最近 history_limit 条。
         """
         if task_id in self._counters:
             self.forget(task_id)
@@ -170,11 +170,11 @@ class MessageBus:
         self._terminal.discard(task_id)
 
     def reopen(self, task_id: str) -> None:
-        """resume 时清除终态标记，允许同一任务继续发布事件（FUNC-04）."""
+        """resume 时清除终态标记，允许同一任务继续发布事件."""
         self._terminal.discard(task_id)
 
     def forget(self, task_id: str) -> None:
-        """REL-03：删除任务的全部内存状态，并从全局计数器中扣除该任务份额."""
+        """删除任务的全部内存状态，并从全局计数器中扣除该任务份额."""
         counters = self._counters.pop(task_id, None)
         if counters is not None:
             for key, value in counters.items():
@@ -191,7 +191,7 @@ class MessageBus:
         self._recent = [item for item in self._recent if item[2]["task_id"] != task_id]
         heapq.heapify(self._recent)
 
-    # ---- 增量统计（REL-03：/stats 与 /metrics 不再全量扫描历史） ----
+    # ---- 增量统计（/stats 与 /metrics 不再全量扫描历史） ----
 
     def counters(self, task_id: str) -> dict[str, int]:
         return dict(self._counters.get(task_id, _zero_counters()))
@@ -264,7 +264,7 @@ class MessageBus:
         if len(self._recent) > _RECENT_LIMIT:
             heapq.heappop(self._recent)
 
-    # ---- 落盘 writer（REL-06：异常不致死） ----
+    # ---- 落盘 writer（异常不致死） ----
 
     @property
     def writer_alive(self) -> bool:
@@ -278,7 +278,7 @@ class MessageBus:
         }
 
     async def flush(self) -> None:
-        """REL-03：等待排队事件全部落盘；删除任务前调用，避免迟到写入复活行."""
+        """等待排队事件全部落盘；删除任务前调用，避免迟到写入复活行."""
         await self._write_queue.join()
 
     async def _writer(self) -> None:
@@ -287,17 +287,17 @@ class MessageBus:
             try:
                 if event is None:
                     return
-                # SEC-13：落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
+                # 落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
                 stored = event.model_copy(update={"payload": redact_storage_payload(event.payload)})
                 # trace 与 EventStore 各自兜底：一路失败不拖累另一路，writer 永不静默退出
                 try:
                     await asyncio.to_thread(self._append_trace, stored)
-                except Exception as exc:  # noqa: BLE001 -- REL-06：落盘失败必须记录并继续
+                except Exception as exc:  # noqa: BLE001 -- 落盘失败必须记录并继续
                     self._record_write_failure(event, exc)
                 if self._event_sink is not None:
                     try:
                         await self._event_sink.append(stored)
-                    except Exception as exc:  # noqa: BLE001 -- REL-06：落库失败必须记录并继续
+                    except Exception as exc:  # noqa: BLE001 -- 落库失败必须记录并继续
                         self._record_write_failure(event, exc)
             finally:
                 self._write_queue.task_done()
@@ -317,6 +317,6 @@ class MessageBus:
     def _append_trace(self, event: AgentEvent) -> None:
         task_dir = self._artifacts_dir / event.task_id
         task_dir.mkdir(parents=True, exist_ok=True)
-        # CODE-06：model_dump_json 已是 UTF-8 JSON，省去 loads/dumps 往返
+        # model_dump_json 已是 UTF-8 JSON，省去 loads/dumps 往返
         with (task_dir / "trace.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(event.model_dump_json() + "\n")

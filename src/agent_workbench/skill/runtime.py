@@ -1,4 +1,4 @@
-"""SkillRuntime（P3 §2.2）：把 Skill 注入编排循环.
+"""SkillRuntime：把 Skill 注入编排循环.
 
 两个注入点，均为正交增强、不改 AgentRunner 核心步进逻辑：
 

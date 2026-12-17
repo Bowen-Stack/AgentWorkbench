@@ -86,7 +86,7 @@ describe('streamStore connection lifecycle', () => {
   })
 })
 
-describe('streamStore.error (FE-08)', () => {
+describe('streamStore.error', () => {
   it('stores and clears connection errors', () => {
     state().setError('SSE 503')
     expect(state().error).toBe('SSE 503')

@@ -1,4 +1,4 @@
-"""S4 §6.3：LangGraph 对照编排与自研 Supervisor 的离线等价性测试.
+"""：LangGraph 对照编排与自研 Supervisor 的离线等价性测试.
 
 守住的是两件事：
 1. 同一 mock 脚本、同一 Settings/worker/评审/工具下，两套编排器产生的最终 State、

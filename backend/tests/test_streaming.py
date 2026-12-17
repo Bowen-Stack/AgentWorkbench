@@ -1,4 +1,4 @@
-"""P3 §4 token 级流式输出回归测试.
+"""token 级流式输出回归测试.
 
 覆盖三层：
 1. MockProvider 流式 → AgentRunner 发 `agent.stream` 事件，结果与 `generate` 等价。

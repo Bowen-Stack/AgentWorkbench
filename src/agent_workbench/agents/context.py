@@ -1,4 +1,4 @@
-"""ContextProjector（§8.1）：State 持全量，角色视图在入口裁剪.
+"""ContextProjector：State 持全量，角色视图在入口裁剪.
 
 - supervisor 只消费 Result.summary（报告组装时才取全文）
 - worker 只见自己的 subtask + 一句话任务背景
@@ -70,7 +70,7 @@ class ContextProjector:
             Message(role="user", content=f"你的子任务 [{subtask.id}]：{subtask.description}"),
         ]
         if subtask.assignee == "coder":
-            # FUNC-01：产物路径用原文拼接（list repr 会转义 Windows 反斜杠）
+            # 产物路径用原文拼接（list repr 会转义 Windows 反斜杠）
             inputs = [
                 f"{result.subtask_id}: artifacts={'；'.join(result.artifacts) or '(无)'}"
                 f" 摘要={result.summary}"

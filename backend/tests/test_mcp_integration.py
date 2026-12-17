@@ -1,4 +1,4 @@
-"""MCP §1.6：接入 ToolRegistry + 六层安全测试（P3_PLAN §1.3 步骤 1.6）.
+"""MCP：接入 ToolRegistry + 六层安全测试（步骤 1.6）.
 
 验证配置解析、load_mcp_tools 端到端接入、以及 MCP 工具在治理链上的行为。
 用 monkeypatch 替换 _connect_server，避免真实连接。

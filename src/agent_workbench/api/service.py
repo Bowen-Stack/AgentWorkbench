@@ -1,10 +1,10 @@
-"""TaskService（ARCH-02）：任务生命周期的唯一业务入口，路由只做 HTTP 适配.
+"""TaskService：任务生命周期的唯一业务入口，路由只做 HTTP 适配.
 
-FUNC-04：创建 / 启动 / 子任务完成 / 终态都写任务仓库；runner 被取消视为
+创建 / 启动 / 子任务完成 / 终态都写任务仓库；runner 被取消视为
 interrupted（可 resume）；resume 从仓库加载 plan/results，跳过已完成子任务。
-REL-03：统计走总线增量计数器；任务支持删除与分页；SSE 回放超出内存窗口读 EventStore。
-HYG-05：gc() 按保留天数清理终态任务（DB 行 + 产物目录），供 CLI gc 命令调用。
-OBS-04：TimedProvider 透明计量每次 LLM 调用延迟/tokens，/stats 暴露明细与成本估算。
+统计走总线增量计数器；任务支持删除与分页；SSE 回放超出内存窗口读 EventStore。
+gc 按保留天数清理终态任务（DB 行 + 产物目录），供 CLI gc 命令调用。
+TimedProvider 透明计量每次 LLM 调用延迟/tokens，/stats 暴露明细与成本估算。
 """
 
 from __future__ import annotations
@@ -55,9 +55,9 @@ _TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
 
 
 class TimedProvider(LLMProvider):
-    """OBS-04：透明计量每次 LLM 调用的延迟与 tokens，不改变协议行为.
+    """透明计量每次 LLM 调用的延迟与 tokens，不改变协议行为.
 
-    生命周期仍归容器（ARCH-08）：aclose 沿用基类 no-op，不关闭被包装的客户端。
+    生命周期仍归容器：aclose 沿用基类 no-op，不关闭被包装的客户端。
     generate_structured 的协议返回不含 token 数，按 0 记录（延迟仍计量）。
     """
 
@@ -102,8 +102,10 @@ class TaskService:
         # L25：用户主动取消的任务 id；主动取消应落 CANCELLED（终态），
         # 而进程关闭/崩溃导致的 runner 取消才落 INTERRUPTED（可 resume）。
         self._user_cancelled: set[str] = set()
-        # AW-01：per-task 锁串行化 checkpoint + repository 写，防止并发 seq 碰撞
+        # per-task 锁串行化 checkpoint + repository 写，防止并发 seq 碰撞
         self._task_locks: dict[str, asyncio.Lock] = {}
+        # 全局任务并发槽：超出的 runner 在此排队，避免慢模型下无限派生协程拖垮进程
+        self._run_slots = asyncio.Semaphore(container.settings.max_concurrent_tasks)
         # H3：周期 gc 任务句柄（startup 启动，shutdown 取消）
         self._gc_task: asyncio.Task[None] | None = None
 
@@ -111,7 +113,7 @@ class TaskService:
     def bus(self) -> MessageBus:
         return self._c.bus
 
-    # ---- 启动恢复（FUNC-04） ----
+    # ---- 启动恢复 ----
 
     async def load_persisted(self) -> None:
         """加载任务与事件历史；未到终态的任务标记为 interrupted."""
@@ -143,7 +145,7 @@ class TaskService:
         offset: int = 0,
         status: TaskStatus | None = None,
     ) -> list[Task]:
-        """REL-03：分页 + 状态过滤；按创建时间升序，保证翻页稳定."""
+        """分页 + 状态过滤；按创建时间升序，保证翻页稳定."""
         states = sorted(self.states.values(), key=lambda s: s.task.created_at)
         tasks = [s.task for s in states if status is None or s.task.status is status]
         return tasks[offset : offset + limit]
@@ -155,12 +157,12 @@ class TaskService:
         return state.final_output
 
     def result(self, task_id: str) -> dict[str, Any]:
-        """FUNC-08：报告 + 评审记录 + 子任务结果（含引用）+ 产物清单一次取回."""
+        """报告 + 评审记录 + 子任务结果（含引用）+ 产物清单一次取回."""
         state = self.get(task_id)
         return {
             "task_id": task_id,
             "status": state.task.status.value,
-            # P0-1 双轴：质量结论独立暴露，前端/评测不再从 status 反推
+            # 双轴：质量结论独立暴露，前端/评测不再从 status 反推
             "quality_status": state.task.quality_status.value,
             "markdown": state.final_output,
             "review": state.review.model_dump() if state.review is not None else None,
@@ -169,7 +171,7 @@ class TaskService:
         }
 
     def trace(self, task_id: str) -> Path:
-        """FUNC-08：审计轨迹下载入口（脱敏后的落盘版本）."""
+        """审计轨迹下载入口（脱敏后的落盘版本）."""
         self.get(task_id)
         path = self._c.settings.artifacts_dir / task_id / "trace.jsonl"
         if not path.is_file():
@@ -177,7 +179,7 @@ class TaskService:
         return path
 
     async def replay(self, task_id: str, after_seq: int) -> list[AgentEvent]:
-        """REL-03：SSE 回放——内存窗口足够走内存，否则读 EventStore（全量来源）.
+        """SSE 回放——内存窗口足够走内存，否则读 EventStore（全量来源）.
 
         落库经 writer 协程异步执行，可能滞后于内存；合并两路并按 seq 去重，
         保证「已发布但尚未落库」的事件不丢。
@@ -193,9 +195,9 @@ class TaskService:
         return events
 
     async def delete(self, task_id: str) -> None:
-        """REL-03：删除终态任务——DB 行（任务/事件/checkpoint）+ 总线内存状态.
+        """删除终态任务——DB 行（任务/事件/checkpoint）+ 总线内存状态.
 
-        产物目录（trace.jsonl 等审计轨迹）**保留在磁盘**；超期清理由 gc() 负责。
+        产物目录（trace.jsonl 等审计轨迹）**保留在磁盘**；超期清理由 gc 负责。
         """
         state = self.get(task_id)
         if state.task.status not in TERMINAL_TASK_STATUSES:
@@ -222,7 +224,7 @@ class TaskService:
         self._user_cancelled.discard(task_id)
 
     async def gc(self, retention_days: int | None = None) -> dict[str, Any]:
-        """HYG-05：清理超过保留期的终态任务（DB 行 + 产物目录）.
+        """清理超过保留期的终态任务（DB 行 + 产物目录）.
 
         缺省保留期取 AW_RETENTION_DAYS（默认 30 天）；CLI `agent-workbench gc`
         直接调用本方法。只删除 32 位 hex 命名的任务目录，不触碰 eval/ 等
@@ -243,7 +245,7 @@ class TaskService:
         return {"removed": removed, "retention_days": days}
 
     async def readyz(self) -> dict[str, Any]:
-        """OBS-03：依赖就绪 = DB 可写 + 总线 writer 存活；失败经 /readyz 503 暴露."""
+        """依赖就绪 = DB 可写 + 总线 writer 存活；失败经 /readyz 503 暴露."""
         db_writable = await self._c.repository.writable()
         writer = self.bus.health()
         ready = db_writable and bool(writer["alive"])
@@ -279,7 +281,7 @@ class TaskService:
             return state.task
 
     async def resume(self, task_id: str) -> Task:
-        """FUNC-04：从仓库加载 plan/results，只续跑未完成的子任务."""
+        """从仓库加载 plan/results，只续跑未完成的子任务."""
         # M10：并发调用串行化——若已在续跑中则直接冲突，避免第二个 runner 覆盖
         if task_id in self._resuming:
             raise TaskConflict("task resume already in progress")
@@ -319,7 +321,7 @@ class TaskService:
             self._resuming.discard(task_id)
 
     async def _resolve_resume_state(self, persisted: State) -> State:
-        """FUNC-04：选出恢复用的权威快照。
+        """选出恢复用的权威快照。
 
         checkpoint 保存完整 State（plan / results / review / messages / agent_stats /
         quality_status），任务仓库只是生命周期索引且更新时机与 checkpoint 不完全一致
@@ -420,7 +422,12 @@ class TaskService:
     def _launch(self, state: State) -> None:
         task_id = state.task.id
         stack = self._build_stack(state.task.mode, task_id)
-        runner = asyncio.create_task(stack.run(state))
+
+        async def _run_in_slot() -> State:
+            async with self._run_slots:
+                return await stack.run(state)
+
+        runner = asyncio.create_task(_run_in_slot())
 
         def _on_done(t: asyncio.Task[State], tid: str = task_id) -> None:
             self._on_runner_done(tid, t)
@@ -429,7 +436,7 @@ class TaskService:
         self.runners[task_id] = runner
 
     async def _on_subtask_result(self, state: State, result: Result) -> None:
-        """Scheduler 回调：每个子任务完成即落 checkpoint + 任务仓库（FUNC-04）."""
+        """Scheduler 回调：每个子任务完成即落 checkpoint + 任务仓库."""
         lock = self._task_locks.setdefault(state.task.id, asyncio.Lock())
         async with lock:
             await self._c.checkpoint.save(state)
@@ -439,17 +446,20 @@ class TaskService:
         if runner.cancelled():
             # L25：用户主动取消 → 保持 CANCELLED（RunContext.cancel 已落态）；
             # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume。
+            state = self.states.get(task_id)
             if task_id not in self._user_cancelled:
-                state = self.states.get(task_id)
                 if state is not None:
                     state.set_status(TaskStatus.INTERRUPTED)
+            elif state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
+                # 在并发槽排队阶段就被取消：RunContext.cancel 尚未执行，这里补齐终态
+                state.set_status(TaskStatus.CANCELLED)
         else:
             exc = runner.exception()
             if exc is not None:
                 logger.error(
                     "task runner escaped without terminal state", task_id=task_id, error=str(exc)
                 )
-                # REL-01 兜底：runner 逃逸异常也必须落到终态，不能留下永久 RUNNING
+                # 兜底：runner 逃逸异常也必须落到终态，不能留下永久 RUNNING
                 state = self.states.get(task_id)
                 if state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
                     state.error = f"runner crashed: {type(exc).__name__}: {exc}"
@@ -476,13 +486,13 @@ class TaskService:
             await self._c.checkpoint.save(state)
             await self._c.repository.save(state)
 
-    # ---- 统计（REL-03：事件侧全部来自总线增量计数器，不再扫描历史） ----
+    # ---- 统计（事件侧全部来自总线增量计数器，不再扫描历史） ----
 
     def stats(self) -> dict[str, Any]:
         """steps/tokens 仍取 State 预算记账（权威来源，O(任务数)）.
 
         总线计数器里的 steps/tokens 是事件侧观测值（agent.step 条数 /
-        每调用 tokens 合计），经 bus.totals() 暴露；两者语义不同，勿混用。
+        每调用 tokens 合计），经 bus.totals 暴露；两者语义不同，勿混用。
         """
         settings = self._c.settings
         states = list(self.states.values())
@@ -508,7 +518,7 @@ class TaskService:
             "budget_tokens": settings.budget_tokens,
             "max_steps": settings.max_steps,
             "concurrency": settings.concurrency,
-            # OBS-04：LLM 每调用延迟/token 明细 + 成本估算
+            # LLM 每调用延迟/token 明细 + 成本估算
             "llm": self._c.llm_metrics.summary(),
             "cost_per_1k_tokens": settings.cost_per_1k_tokens,
             "cost_estimate": round(tokens / 1000 * settings.cost_per_1k_tokens, 6),

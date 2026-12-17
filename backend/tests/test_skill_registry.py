@@ -1,4 +1,4 @@
-"""SkillRegistry 单测（P3 §2.3）."""
+"""SkillRegistry 单测."""
 
 from __future__ import annotations
 

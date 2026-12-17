@@ -1,6 +1,6 @@
 import type { AgentEvent } from './types'
 
-/** FE-05: one pass over the events instead of a find/some per row (O(n²) → O(n)). */
+/** one pass over the events instead of a find/some per row (O(n²) → O(n)). */
 export interface EventIndex {
   /** tool_call_id → first tool.result / tool.failed event */
   outcomes: Map<string, AgentEvent>

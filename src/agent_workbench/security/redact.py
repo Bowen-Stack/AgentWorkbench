@@ -1,4 +1,4 @@
-"""落盘/展示前脱敏（SEC-13）：键名命中 + 秘密值掩码 + 长文本截断.
+"""落盘/展示前脱敏：键名命中 + 秘密值掩码 + 长文本截断.
 
 分层要求：security 不能反向依赖 core，因此这里是通用 dict/list/str 处理器；
 core/approval 的审批载荷脱敏复用 redact_payload（行为与原本地 _redact 一致），

@@ -1,4 +1,4 @@
-"""ToolRegistry（§5.2.4）：角色-工具白名单 + 统一治理（超时/取消/风险等级）.
+"""ToolRegistry：角色-工具白名单 + 统一治理（超时/取消/风险等级）.
 
 白名单先于执行：越权调用直接拒绝，不触碰 handler。
 """
@@ -19,7 +19,7 @@ from agent_workbench.observability.tracing import span
 
 @dataclass(frozen=True)
 class ToolContext:
-    """执行上下文（ARCH-07）：任务身份由注册表注入，模型不提供 task_id."""
+    """执行上下文：任务身份由注册表注入，模型不提供 task_id."""
 
     task_id: str
     role: str

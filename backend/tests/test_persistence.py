@@ -1,7 +1,7 @@
-"""P1 轨道 B 回归（ARCH-02 / FUNC-04）：服务层 + 持久化 + interrupted + resume.
+"""轨道 B 回归：服务层 + 持久化 + interrupted + resume.
 
 覆盖：schema 迁移版本管理、启动标记 interrupted、resume 跳过已完成子任务
-（崩溃模拟 = 取消 runner）、重启后 SSE 回放、服务层 API  parity。
+（崩溃模拟 = 取消 runner）、重启后 SSE 回放、服务层 API parity。
 """
 
 from __future__ import annotations
@@ -153,7 +153,7 @@ async def test_schema_migration_versioning(tmp_path: Path, monkeypatch: pytest.M
 async def test_quality_status_migration_backfills_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """P0-1：历史数据口径显式回填——带 REVIEW NOT PASSED 的旧 COMPLETED → failed，
+    """历史数据口径显式回填——带 REVIEW NOT PASSED 的旧 COMPLETED → failed，
     其余旧 COMPLETED → not_evaluated（不可比较），不能冒充 passed。"""
     db_path = tmp_path / "legacy.db"
     v1_only = MIGRATIONS[:-1]  # 去掉 v2（质量轴）迁移，模拟旧库
@@ -307,7 +307,7 @@ async def test_checkpoint_seq_is_monotonic_not_steps(tmp_path: Path) -> None:
 
 
 async def test_checkpoint_redacts_secrets_before_persisting(tmp_path: Path) -> None:
-    """SEC-13：checkpoint 含 messages/final_output，落盘前必须脱敏，密钥不明文进 SQLite."""
+    """checkpoint 含 messages/final_output，落盘前必须脱敏，密钥不明文进 SQLite."""
     checkpoint = CheckpointStore(tmp_path / "ck.db")
     state = State(task=Task(title="t", goal="g"))
     state.messages = [
@@ -331,7 +331,7 @@ async def test_checkpoint_redacts_secrets_before_persisting(tmp_path: Path) -> N
 
 
 async def test_repository_redacts_final_output_before_persisting(tmp_path: Path) -> None:
-    """SEC-13：任务仓库落盘同样脱敏 final_output/plan/results 里的密钥."""
+    """任务仓库落盘同样脱敏 final_output/plan/results 里的密钥."""
     repo = TaskRepository(tmp_path / "repo.db")
     state = State(task=Task(title="t", goal="g"))
     state.final_output = "报告含 token = " + "ghp_" + "a" * 36
@@ -386,7 +386,7 @@ async def test_startup_marks_interrupted_and_replays_events(tmp_path: Path) -> N
         assert "event: task.cancelled" in body
 
 
-# ---- 崩溃 → 重启 → resume（FUNC-04 验收） ----
+# ---- 崩溃 → 重启 → resume（验收） ----
 
 
 async def _crash_after_first_subtask(settings: Settings, provider: _GatedCoderProvider) -> str:
@@ -580,7 +580,7 @@ async def test_concurrent_resume_single_runner(tmp_path: Path) -> None:
 
 
 async def test_resume_hydrates_full_checkpoint_over_stale_repository_row(tmp_path: Path) -> None:
-    """FUNC-04 双源一致性：仓库行缺少 plan/results/review 等时，恢复必须取 checkpoint 全量快照."""
+    """双源一致性：仓库行缺少 plan/results/review 等时，恢复必须取 checkpoint 全量快照."""
     settings = _settings(tmp_path)
     repo = TaskRepository(settings.state_db)
     checkpoint = CheckpointStore(settings.checkpoint_db)
@@ -634,7 +634,7 @@ async def test_resume_hydrates_full_checkpoint_over_stale_repository_row(tmp_pat
 
 
 async def test_runner_escaped_exception_falls_to_failed_terminal_state(tmp_path: Path) -> None:
-    """REL-01 兜底：runner 逃逸异常不能留下永久 RUNNING，必须落 FAILED 并持久化."""
+    """兜底：runner 逃逸异常不能留下永久 RUNNING，必须落 FAILED 并持久化."""
 
     class _CrashingStack:
         async def run(self, state: State) -> State:

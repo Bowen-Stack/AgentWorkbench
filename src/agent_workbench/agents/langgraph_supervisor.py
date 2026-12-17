@@ -1,4 +1,4 @@
-"""Supervisor 工作流的 LangGraph 对照实现（S4 §6.3 / §8.2 L1）.
+"""Supervisor 工作流的 LangGraph 对照实现（S4 / L1）.
 
 用 `langgraph.graph.StateGraph` 把 Supervisor 的「规划 → 派发 → 汇总 → 评审循环
 → 定稿」显式表达为节点 + 条件边，用来与自研命令式 `Supervisor` 做同条件对照：
@@ -12,7 +12,7 @@
 边界说明（取舍见 `docs/02-design/langgraph-adoption.md`）：
 - 未把 worker 的工具循环（`AgentRunner`）拆进 StateGraph：对照变量限定在
   Supervisor 编排层，worker 仍是同一份 `Researcher` / `Coder` / `AgentRunner`；
-- 未把 `ApprovalGate` 换成本图的 `interrupt()`：审批在工具循环内部按
+- 未把 `ApprovalGate` 换成本图的 `interrupt`：审批在工具循环内部按
   Future + 超时语义等待，改成节点边界 interrupt 需要重写工具循环，
   属于另一个改动面；本轮中断/检查点语义在 DocQA 闭环图实测。
 """

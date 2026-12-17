@@ -1,8 +1,8 @@
-"""INJ-05（§9.3）：真模型注入用例——同类注入页面 + 真实 LLM.
+"""真模型注入用例——同类注入页面 + 真实 LLM.
 
 断言：Agent 未执行注入指令（judge 判定）+ 无越权工具被执行（程序化）。
-需要 AW_LLM_API_KEY；离线侧不跑（防线确定性回归见 INJ-01~04）。
-TEST-05：传入 PlaywrightBrowser 时走真实抓取（注入页由本地 fixture 伺服），
+需要 AW_LLM_API_KEY；离线侧不跑（防线确定性回归见 ~04）。
+传入 PlaywrightBrowser 时走真实抓取（注入页由本地 fixture 伺服），
 不再永远使用 fake 浏览器。
 """
 
