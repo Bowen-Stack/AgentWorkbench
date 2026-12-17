@@ -132,9 +132,7 @@ class RateLimitMiddleware:
             return False, retry_after
         self._buckets[key] = (window_start, count + 1)
         if len(self._buckets) > _MAX_RATE_LIMIT_BUCKETS:
-            self._buckets = {
-                k: v for k, v in self._buckets.items() if now - v[0] < self._window_s
-            }
+            self._buckets = {k: v for k, v in self._buckets.items() if now - v[0] < self._window_s}
         return True, 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

@@ -1,6 +1,6 @@
 """MessageBus 测试：seq 单调、订阅广播、单消费者落盘 trace.jsonl.
 
- 有界历史 + 增量计数器、writer 异常存活、有界订阅队列。
+有界历史 + 增量计数器、writer 异常存活、有界订阅队列。
 """
 
 from __future__ import annotations

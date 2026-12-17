@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# SEC-15 / TEST-06：最小权限 + 并发取消 + 超时上限
+# 最小权限 + 并发取消 + 超时上限
 permissions:
   contents: read
 
@@ -23,8 +23,8 @@ jobs:
         run: docker build -t agent-workbench .
       - name: Run and verify API + frontend from one container
         run: |
-          # Image binds 0.0.0.0, so an API key is mandatory (C-G-001).
-          docker run -d --name aw -e AW_API_KEY=ci-test-key -p 127.0.0.1:8000:8000 agent-workbench
+          # 镜像内绑定 0.0.0.0，必须提供 API key；冒烟环境显式启用 mock 模型。
+          docker run -d --name aw -e AW_API_KEY=ci-test-key -e AW_ALLOW_MOCK=true -p 127.0.0.1:8000:8000 agent-workbench
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:8000/healthz > /dev/null; then break; fi
             sleep 1

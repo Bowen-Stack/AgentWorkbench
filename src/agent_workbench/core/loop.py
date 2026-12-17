@@ -135,9 +135,7 @@ class AgentRunner:
                         call.error = "approval rejected"
                         call.error_code = ToolErrorCode.APPROVAL_REJECTED
                         await self._publish_tool_outcome(state, call, agent)
-                        await self._append_tool_message(
-                            messages, call.name, call.error, call.id
-                        )
+                        await self._append_tool_message(messages, call.name, call.error, call.id)
                         continue
 
                 result = await self._registry.call(
