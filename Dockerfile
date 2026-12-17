@@ -10,11 +10,18 @@ RUN npm run build
 
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 WORKDIR /app
+# 基础镜像按 digest 固定后，Debian 稳定版的安全更新仍会持续发布；构建时升级一层，
+# 避免镜像扫描命中「已有修复版本但基础层尚未重建」的 CRITICAL/HIGH。
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+        -o Dpkg::Options::="--force-confdef" \
+        -o Dpkg::Options::="--force-confold" \
+    && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 # uv 版本固定（C-E-008）：--frozen 只锁解析输入，不锁导出工具本身；升级时与
 # uv.lock 重导出、镜像构建一起验证。
-RUN pip install --no-cache-dir uv==0.8.11 && uv export --frozen --no-hashes --all-extras -o requirements.lock && pip install --no-cache-dir -r requirements.lock && pip install --no-cache-dir . --no-deps
+RUN pip install --no-cache-dir uv==0.13.10 && uv export --frozen --no-hashes --all-extras -o requirements.lock && pip install --no-cache-dir -r requirements.lock && pip install --no-cache-dir . --no-deps
 COPY --from=frontend /fe/dist ./frontend/dist
 # L22：以非 root 用户运行（容器内建用户 + 数据目录写入权限）。
 # 必须显式创建 /app/artifacts 并 chown：docker-compose 把命名卷挂到该路径，
