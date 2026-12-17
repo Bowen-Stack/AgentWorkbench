@@ -37,7 +37,7 @@ function renderTaskList() {
   )
 }
 
-describe('TaskList empty state (FUNC-09)', () => {
+describe('TaskList empty state', () => {
   it('never renders hardcoded telemetry when the backend has no data', async () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([])
     vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
@@ -46,7 +46,7 @@ describe('TaskList empty state (FUNC-09)', () => {
 
     const text = container.textContent ?? ''
     expect(text).not.toContain('96.4')
-    expect(text).not.toContain('injection.blocked INJ-03')
+    expect(text).not.toContain('injection.blocked')
     expect(text).not.toContain('sandbox.exec.ok')
     expect(text).not.toContain('plan.composed')
     expect(text).not.toContain('verdict.accept')
