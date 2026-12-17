@@ -1,8 +1,8 @@
-"""FastAPI 入口（§7）：唯一常驻业务进程，编排核心只活在这里.
+"""FastAPI 入口：唯一常驻业务进程，编排核心只活在这里.
 
-ARCH-02：依赖装配在 AppContainer，业务逻辑在 TaskService，路由适配在
+依赖装配在 AppContainer，业务逻辑在 TaskService，路由适配在
 routes.py；本模块只负责应用组装（中间件 / lifespan / 静态托管）。
-FUNC-04：任务持久化 + interrupted + resume 由服务层提供。
+任务持久化 + interrupted + resume 由服务层提供。
 """
 
 from __future__ import annotations
@@ -33,13 +33,17 @@ from agent_workbench.api.routes import (
 from agent_workbench.config import Settings, get_settings
 from agent_workbench.observability.logging import configure_logging
 from agent_workbench.observability.tracing import configure_tracing
-from agent_workbench.security.http import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from agent_workbench.security.http import (
+    BodySizeLimitMiddleware,
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+)
 
 logger = structlog.get_logger()
 
 
 def _log_runtime_mode(settings: Settings) -> None:
-    # REL-10：数据目录已在 Settings 中解析为绝对路径（相对仓库根目录），启动时打印
+    # 数据目录已在 Settings 中解析为绝对路径（相对仓库根目录），启动时打印
     logger.info(
         "data directories",
         artifacts_dir=str(settings.artifacts_dir),
@@ -105,7 +109,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         TrustedHostMiddleware,
         allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", "test", "testserver"],
     )
-    # SEC-14 / C-G-003：全局反点击劫持 + 报告响应禁外链图片
+    # 限流放在安全响应头与请求 ID 中间件内侧：429 响应同样带 CSP / X-Request-ID。
+    # 仅拦任务创建/启动/恢复的 POST，按客户端地址每分钟计数（超限 429 + Retry-After）。
+    app.add_middleware(
+        RateLimitMiddleware,
+        max_requests=settings.rate_limit_per_minute,
+        window_s=60.0,
+    )
+    # C-G-003：全局反点击劫持 + 报告响应禁外链图片
     app.add_middleware(SecurityHeadersMiddleware)
 
     @app.middleware("http")
@@ -149,7 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-# REL-09：导入本模块不再有任何副作用（不读配置、不建实例、不配日志）。
+# 导入本模块不再有任何副作用（不读配置、不建实例、不配日志）。
 # 推荐入口：`uvicorn --factory agent_workbench.api.main:create_app`。
 # 兼容旧式 `uvicorn agent_workbench.api.main:app`：属性首次被访问时才惰性构建（PEP 562）。
 @lru_cache(maxsize=1)

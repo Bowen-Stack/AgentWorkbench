@@ -1,4 +1,4 @@
-"""真实模型适配层测试（TEST-02）：respx 模拟 OpenAI 兼容端点，离线覆盖双通道."""
+"""真实模型适配层测试：respx 模拟 OpenAI 兼容端点，离线覆盖双通道."""
 
 from __future__ import annotations
 

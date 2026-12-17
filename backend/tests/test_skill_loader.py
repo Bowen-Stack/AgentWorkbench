@@ -1,4 +1,4 @@
-"""Skill 模型 + 加载器单测（P3 §2.1）."""
+"""Skill 模型 + 加载器单测."""
 
 from __future__ import annotations
 

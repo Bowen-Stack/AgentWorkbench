@@ -1,4 +1,4 @@
-"""Playwright 只读浏览器工具集（§5.2.4 / §9 L2）.
+"""Playwright 只读浏览器工具集（/ L2）.
 
 白名单操作：fetch_page / search / extract，全部只读；不提供交互式浏览。
 URL 策略（security/url_policy）：只允许 http/https，DNS 解析后拒绝内网与保留地址；
@@ -88,7 +88,7 @@ class PlaywrightBrowser:
             await page.close()
 
     async def fetch_text(self, url: str, timeout_ms: int = 20_000) -> str:
-        """SEC-12 快速路径：渲染后的可见文本（script/style 天然不在其中）.
+        """快速路径：渲染后的可见文本（script/style 天然不在其中）.
 
         出口仍会经过解析器净化（sanitize_html），纵深防御不因此省略。
         """

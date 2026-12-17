@@ -49,6 +49,7 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_LLM_API_KEY | None | SecretStr | 配置后走真实模型 |
 | AW_LLM_MODEL | gpt-4o-mini | | 模型名 |
 | AW_LLM_PROVIDER | openai | openai\|anthropic\|ollama | provider 路由（anthropic 默认官方端点） |
+| AW_ALLOW_MOCK | None | true\|false | 无 key 时的 MockProvider 回退开关；未设=仅回环绑定允许，对外绑定无 key 必须显式 true 否则拒绝启动 |
 | AW_LLM_MODE | live | live\|record\|replay | 轨迹录制/离线回放 |
 | AW_LLM_REPLAY_FILE | artifacts/llm_replay.jsonl | 路径 | record/replay 轨迹文件 |
 | AW_LLM_STREAM_USAGE | auto | auto\|on\|off | 流式 usage 请求策略 |
@@ -57,6 +58,8 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_RESEARCH_MAX_STEPS | 40 | ≥1 | 研究模式共享步数上限 |
 | AW_BUDGET_TOKENS | 200000 | >0 | token 预算 |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
+| AW_MAX_CONCURRENT_TASKS | 4 | ≥1 | 全局同时运行的任务上限，超出在信号量上排队 |
+| AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复的单 IP 每分钟上限，超出 429 + Retry-After |
 | AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
 | AW_APPROVAL_TIMEOUT_ACTION | fail | fail\|reject | reject=超时跳过该次调用继续任务 |
 | AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
@@ -78,6 +81,8 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_HISTORY_LIMIT | 500 | ≥1 | 总线每任务内存历史窗口 |
 | AW_SSE_QUEUE_SIZE | 256 | ≥1 | SSE 订阅队列上限，溢出丢最旧 |
 | AW_RETENTION_DAYS | 30 | ≥1 | 终态任务与产物保留天数（gc 清理） |
+| AW_MEMORY_MAX_ITEMS | 500 | ≥1 | 长期记忆单命名空间条数上限，超出淘汰最旧 |
+| AW_MEMORY_TTL_DAYS | 90 | ≥1 | 长期记忆条目存活天数，过期不参与检索 |
 | AW_COST_PER_1K_TOKENS | 0.0 | ≥0 | 成本估算单价（0=不估算） |
 | AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY |
 | AW_API_PORT | 8000 | 1–65535 | |
@@ -94,6 +99,8 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 - 开发机双进程：uvicorn + vite dev（代理 /api）。
 - 单镜像（HYG-03）：`docker build -t agent-workbench .`。镜像内 `AW_API_HOST=0.0.0.0`
   与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY`**（见 C-G-001）；不设置会拒绝启动。
+  同时对外绑定默认拒绝「无 LLM key 启动」：必须提供 `AW_LLM_API_KEY` + `AW_LLM_BASE_URL`，
+  或在明确接受离线脚本响应时显式设置 `AW_ALLOW_MOCK=true`。
 - Compose（推荐）：`docker compose -f ops/docker-compose.yml up -d`。编排包含
   `sandbox-daemon`（rootless dind，仅内部 `aw-sandbox` 网络可达，不发布端口），
   app 保持非 root 且不挂载宿主机 Docker socket；沙箱代码/产物经 put_archive/get_archive

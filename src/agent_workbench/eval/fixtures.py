@@ -1,4 +1,4 @@
-"""评测用本地 fixture 伺服（TEST-05）：真实 Playwright 抓取路径的离线端点.
+"""评测用本地 fixture 伺服：真实 Playwright 抓取路径的离线端点.
 
 nightly 在 AW_BROWSER_MODE=playwright 时用真浏览器抓本地伺服的 golden 页面，
 使「真实抓取 + 净化 + framing」链路进入门禁覆盖，而不是永远走 fake 浏览器。

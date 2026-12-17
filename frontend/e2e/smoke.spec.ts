@@ -20,7 +20,7 @@ test('launch a mission, watch it complete, read the report', async ({ page }) =>
   await expect(article.locator('h1').first()).toBeVisible()
   await expect(article).toContainText('报告')
 
-  // FE-09: rail anchors on subpages route back to the home sections.
+  // rail anchors on subpages route back to the home sections.
   await page.getByRole('link', { name: '任务', exact: true }).click()
   await expect(page).toHaveURL(/\/#tasks$/)
   await expect(page.locator('#tasks')).toBeInViewport()

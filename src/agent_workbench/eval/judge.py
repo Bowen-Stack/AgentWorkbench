@@ -1,4 +1,4 @@
-"""judge 与引用回访核验（§12.2）.
+"""judge 与引用回访核验.
 
 LLMJudge：nightly 真模型门禁用。OfflineJudge：程序化代理，仅离线链路回归，
 不是 LLM judge（self-judging 偏差与代理局限在 README 诚实口径中声明）。

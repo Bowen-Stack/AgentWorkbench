@@ -1,7 +1,7 @@
-"""HTTP 路由适配（ARCH-02）：薄处理器，业务逻辑全部在 TaskService.
+"""HTTP 路由适配：薄处理器，业务逻辑全部在 TaskService.
 
 按资源拆分注册函数：任务生命周期 / SSE 事件流 / 统计与健康检查。
-REL-03：任务分页/过滤 + DELETE（仅终态）；OBS-03：/livez 与 /readyz 分离。
+任务分页/过滤 + DELETE（仅终态）；/livez 与 /readyz 分离。
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def _state_or_404(service: TaskService, task_id: str) -> State:
 
 
 def _sse_event(event: AgentEvent) -> dict[str, str]:
-    # SEC-13：SSE 实时通道同样脱敏，避免密钥经 TOOL_CALLED.arguments / AGENT_STREAM.delta
+    # SSE 实时通道同样脱敏，避免密钥经 TOOL_CALLED.arguments / AGENT_STREAM.delta
     # 绕过落盘脱敏链明文推送到浏览器（落盘口径见 bus._writer 的 redact_storage_payload）。
     safe = event.model_copy(update={"payload": redact_event_payload(event.payload)})
     return {"event": safe.type.value, "id": str(safe.seq), "data": safe.model_dump_json()}
@@ -66,7 +66,7 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
 
     @app.delete("/api/v1/tasks/{task_id}")
     async def delete_task(task_id: str) -> dict[str, str]:
-        """REL-03：仅终态任务可删；DB 行 + 内存状态清除，磁盘产物保留（gc 负责超期清理）."""
+        """仅终态任务可删；DB 行 + 内存状态清除，磁盘产物保留（gc 负责超期清理）."""
         try:
             await service.delete(task_id)
         except TaskNotFound as exc:
@@ -86,7 +86,7 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
 
     @app.post("/api/v1/tasks/{task_id}/resume", response_model=Task)
     async def resume_task(task_id: str) -> Task:
-        """FUNC-04：续跑 interrupted 任务，已完成子任务不重跑."""
+        """续跑 interrupted 任务，已完成子任务不重跑."""
         try:
             return await service.resume(task_id)
         except TaskNotFound as exc:
@@ -120,7 +120,7 @@ class GcRequest(BaseModel):
 def register_admin_routes(app: FastAPI, service: TaskService) -> None:
     @app.post("/api/v1/admin/gc")
     async def gc(body: GcRequest | None = None) -> dict[str, Any]:
-        """HYG-05：按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）."""
+        """按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）."""
         return await service.gc(retention_days=body.retention_days if body else None)
 
 
@@ -174,11 +174,11 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
 
         async def generator() -> AsyncIterator[dict[str, str]]:
             sent = start_seq
-            # REL-07：订阅放进生成器内部，整个生命周期都在 try/finally 保护下，
+            # 订阅放进生成器内部，整个生命周期都在 try/finally 保护下，
             # 任何时点被取消都保证 unsubscribe。
             queue = bus.subscribe(task_id)
             try:
-                # REL-03：回放超出内存保留窗口时由服务层读 EventStore
+                # 回放超出内存保留窗口时由服务层读 EventStore
                 replayed = await service.replay(task_id, start_seq)
                 retained = bus.history(task_id)
                 last_seq = retained[-1].seq if retained else None
@@ -228,12 +228,12 @@ def register_misc_routes(app: FastAPI, service: TaskService) -> None:
 
     @app.get("/livez")
     async def livez() -> dict[str, str]:
-        """OBS-03：进程存活探针——能响应即存活，不检查任何依赖."""
+        """进程存活探针——能响应即存活，不检查任何依赖."""
         return {"status": "ok"}
 
     @app.get("/readyz")
     async def readyz() -> JSONResponse:
-        """OBS-03：依赖就绪探针——DB 可写 + 总线 writer 存活；失败返回 503."""
+        """依赖就绪探针——DB 可写 + 总线 writer 存活；失败返回 503."""
         report = await service.readyz()
         return JSONResponse(report, status_code=200 if report["status"] == "ready" else 503)
 

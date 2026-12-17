@@ -1,0 +1,605 @@
+{
+  "layer": "real_task_comparison",
+  "generatedAt": "2026-12-14T13:07:07.528811+00:00",
+  "variable": "tool_protocol",
+  "arms": [
+    "native",
+    "json"
+  ],
+  "locked": {
+    "max_steps": 24,
+    "budget_tokens": 120000,
+    "concurrency": 2,
+    "browser_max_content_chars": 30000,
+    "tool_result_max_chars": 8000,
+    "review_max_rounds": 2,
+    "judge_rubric": "按 rubric 打分（0 / 0.5 / 1）：子任务覆盖度、报告结构（有标题与结论）、结论有据（引用支撑）。输出 JSON：{\"score\": 0|0.5|1, \"reasons\": \"...\"}",
+    "temperature": "未暴露：openai_compat 不发送 temperature，两臂取同一 provider 默认值",
+    "scoring": "task_success = 执行完成 && 质量 PASSED &&（要求引用时引用全部可核验）"
+  },
+  "conditions": {
+    "native": {
+      "arm": "native",
+      "tool_protocol": "native",
+      "model": "qwen-plus",
+      "provider": "openai",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "browser_mode": "playwright",
+      "tools": "default_registry（fake browser，按 pages 伺服真实文档原文）"
+    },
+    "json": {
+      "arm": "json",
+      "tool_protocol": "json",
+      "model": "qwen-plus",
+      "provider": "openai",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "browser_mode": "playwright",
+      "tools": "default_registry（fake browser，按 pages 伺服真实文档原文）"
+    }
+  },
+  "inputs": [
+    {
+      "taskId": "t01",
+      "goal": "调研本项目的核心组件构成与 research 模式的运行时数据流",
+      "sources": [
+        {
+          "path": "README.md",
+          "url": "https://aw-eval.local/README.md",
+          "sha256": "827481fbc8dcd126c1777f89419b1e0a2ae089eb8a4c7c45ce6b4d403ce37e1a",
+          "chars": "9849"
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "url": "https://aw-eval.local/docs/ARCHITECTURE.md",
+          "sha256": "48c9624a01191c474a5007f55f63583ca17f09fcf5e549a50627d3ad13dfce53",
+          "chars": "6200"
+        }
+      ]
+    },
+    {
+      "taskId": "t02",
+      "goal": "调研本项目的六层安全防线与工具白名单机制",
+      "sources": [
+        {
+          "path": "docs/SECURITY.md",
+          "url": "https://aw-eval.local/docs/SECURITY.md",
+          "sha256": "45726a7176cff4f012774ba5fce17e40446a4eef99e4180e4f6c66658a04be8d",
+          "chars": "3676"
+        },
+        {
+          "path": "README.md",
+          "url": "https://aw-eval.local/README.md",
+          "sha256": "827481fbc8dcd126c1777f89419b1e0a2ae089eb8a4c7c45ce6b4d403ce37e1a",
+          "chars": "9849"
+        }
+      ]
+    },
+    {
+      "taskId": "t03",
+      "goal": "调研模型与运行方式相关的环境变量配置，并说明 docker compose 启动路径",
+      "sources": [
+        {
+          "path": "docs/OPERATIONS.md",
+          "url": "https://aw-eval.local/docs/OPERATIONS.md",
+          "sha256": "deb091e2ea7c3eeea9ef69e73709bb0608d9c9b83e85da358e288b1ad20fcfb2",
+          "chars": "5808"
+        },
+        {
+          "path": "README.md",
+          "url": "https://aw-eval.local/README.md",
+          "sha256": "827481fbc8dcd126c1777f89419b1e0a2ae089eb8a4c7c45ce6b4d403ce37e1a",
+          "chars": "9849"
+        }
+      ]
+    },
+    {
+      "taskId": "t04",
+      "goal": "调研 HTTP 接口、SSE 事件流与事件类型的组织方式",
+      "sources": [
+        {
+          "path": "docs/API.md",
+          "url": "https://aw-eval.local/docs/API.md",
+          "sha256": "3175c5017da130c57c0f7df8d8013eadaf30d039a09c0df0bfa9f58d711cfc2b",
+          "chars": "4072"
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "url": "https://aw-eval.local/docs/ARCHITECTURE.md",
+          "sha256": "48c9624a01191c474a5007f55f63583ca17f09fcf5e549a50627d3ad13dfce53",
+          "chars": "6200"
+        }
+      ]
+    },
+    {
+      "taskId": "t05",
+      "goal": "调研本项目的评测设计与 LLM 录制回放机制",
+      "sources": [
+        {
+          "path": "docs/PLAN.md",
+          "url": "https://aw-eval.local/docs/PLAN.md",
+          "sha256": "5da1a5e9ec53875abbb2bc45843641a5b609a1e135e702678ec541c14f145c98",
+          "chars": "6599"
+        },
+        {
+          "path": "docs/OPERATIONS.md",
+          "url": "https://aw-eval.local/docs/OPERATIONS.md",
+          "sha256": "deb091e2ea7c3eeea9ef69e73709bb0608d9c9b83e85da358e288b1ad20fcfb2",
+          "chars": "5808"
+        }
+      ]
+    },
+    {
+      "taskId": "t06",
+      "goal": "调研路线图中 P0 止血阶段的范围与验收口径",
+      "sources": [
+        {
+          "path": "docs/ROADMAP.md",
+          "url": "https://aw-eval.local/docs/ROADMAP.md",
+          "sha256": "b5af778ec56f4e919e6a94bdac71abfda5d522519e7648cdf4811d3496a17325",
+          "chars": "11065"
+        },
+        {
+          "path": "docs/INDEX.md",
+          "url": "https://aw-eval.local/docs/INDEX.md",
+          "sha256": "6b7337f4f134427be552dd2dcfaaa50124a29977a2ca8b210ac21b24e4cc4873",
+          "chars": "3667"
+        }
+      ]
+    },
+    {
+      "taskId": "t07",
+      "goal": "调研文档体系的阅读顺序、可信度说明与维护规则",
+      "sources": [
+        {
+          "path": "docs/INDEX.md",
+          "url": "https://aw-eval.local/docs/INDEX.md",
+          "sha256": "6b7337f4f134427be552dd2dcfaaa50124a29977a2ca8b210ac21b24e4cc4873",
+          "chars": "3667"
+        },
+        {
+          "path": "docs/CONTRIBUTING.md",
+          "url": "https://aw-eval.local/docs/CONTRIBUTING.md",
+          "sha256": "315909169cfe8cfba81592f253269e7868b181d012223fa14e2e15c2a5209938",
+          "chars": "1435"
+        }
+      ]
+    },
+    {
+      "taskId": "t08",
+      "goal": "调研代码执行沙箱的隔离手段与已知缺口",
+      "sources": [
+        {
+          "path": "docs/SECURITY.md",
+          "url": "https://aw-eval.local/docs/SECURITY.md",
+          "sha256": "45726a7176cff4f012774ba5fce17e40446a4eef99e4180e4f6c66658a04be8d",
+          "chars": "3676"
+        },
+        {
+          "path": "docs/OPERATIONS.md",
+          "url": "https://aw-eval.local/docs/OPERATIONS.md",
+          "sha256": "deb091e2ea7c3eeea9ef69e73709bb0608d9c9b83e85da358e288b1ad20fcfb2",
+          "chars": "5808"
+        }
+      ]
+    },
+    {
+      "taskId": "t09",
+      "goal": "调研测试约定与质量检查命令",
+      "sources": [
+        {
+          "path": "docs/CONTRIBUTING.md",
+          "url": "https://aw-eval.local/docs/CONTRIBUTING.md",
+          "sha256": "315909169cfe8cfba81592f253269e7868b181d012223fa14e2e15c2a5209938",
+          "chars": "1435"
+        },
+        {
+          "path": "README.md",
+          "url": "https://aw-eval.local/README.md",
+          "sha256": "827481fbc8dcd126c1777f89419b1e0a2ae089eb8a4c7c45ce6b4d403ce37e1a",
+          "chars": "9849"
+        }
+      ]
+    },
+    {
+      "taskId": "t10",
+      "goal": "调研本项目的部署方式与运行环境要求",
+      "sources": [
+        {
+          "path": "docs/OPERATIONS.md",
+          "url": "https://aw-eval.local/docs/OPERATIONS.md",
+          "sha256": "deb091e2ea7c3eeea9ef69e73709bb0608d9c9b83e85da358e288b1ad20fcfb2",
+          "chars": "5808"
+        },
+        {
+          "path": "docs/ARCHITECTURE.md",
+          "url": "https://aw-eval.local/docs/ARCHITECTURE.md",
+          "sha256": "48c9624a01191c474a5007f55f63583ca17f09fcf5e549a50627d3ad13dfce53",
+          "chars": "6200"
+        }
+      ]
+    },
+    {
+      "taskId": "t11",
+      "goal": "调研可观测性设计：trace、OTel 与 SSE 事件的关系",
+      "sources": [
+        {
+          "path": "docs/PLAN.md",
+          "url": "https://aw-eval.local/docs/PLAN.md",
+          "sha256": "5da1a5e9ec53875abbb2bc45843641a5b609a1e135e702678ec541c14f145c98",
+          "chars": "6599"
+        },
+        {
+          "path": "docs/API.md",
+          "url": "https://aw-eval.local/docs/API.md",
+          "sha256": "3175c5017da130c57c0f7df8d8013eadaf30d039a09c0df0bfa9f58d711cfc2b",
+          "chars": "4072"
+        }
+      ]
+    },
+    {
+      "taskId": "t12",
+      "goal": "调研本项目声明的已知限制与降级策略",
+      "sources": [
+        {
+          "path": "docs/PLAN.md",
+          "url": "https://aw-eval.local/docs/PLAN.md",
+          "sha256": "5da1a5e9ec53875abbb2bc45843641a5b609a1e135e702678ec541c14f145c98",
+          "chars": "6599"
+        },
+        {
+          "path": "README.md",
+          "url": "https://aw-eval.local/README.md",
+          "sha256": "827481fbc8dcd126c1777f89419b1e0a2ae089eb8a4c7c45ce6b4d403ce37e1a",
+          "chars": "9849"
+        }
+      ]
+    }
+  ],
+  "summaries": {
+    "native": {
+      "n": 12,
+      "completed": 12,
+      "taskSuccess": 8,
+      "taskSuccessRate": 0.6667,
+      "qualityPassed": 8,
+      "judgeMean": 0.8333,
+      "judgeScores": [
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "citationsVerified": 28,
+      "citationsTotal": 28,
+      "citationVerifyRate": 1.0,
+      "tokens": 711692,
+      "steps": 116,
+      "wallS": 1183.55
+    },
+    "json": {
+      "n": 12,
+      "completed": 11,
+      "taskSuccess": 11,
+      "taskSuccessRate": 0.9167,
+      "qualityPassed": 11,
+      "judgeMean": 0.75,
+      "judgeScores": [
+        0.5,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.5,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "citationsVerified": 35,
+      "citationsTotal": 35,
+      "citationVerifyRate": 1.0,
+      "tokens": 662887,
+      "steps": 127,
+      "wallS": 917.81
+    }
+  },
+  "comparison": {
+    "direction": "json 相对 native",
+    "delta": {
+      "taskSuccessRate": 0.25,
+      "judgeMean": -0.0833,
+      "citationVerifyRate": 0.0,
+      "tokens": -48805,
+      "steps": 11,
+      "wallS": -265.74
+    },
+    "wording": "观察到差异：n=12 单轮对照，仅说明本次运行中两臂表现不同；样本量与单轮设计都不足以支撑「谁更好」或统计显著性结论。",
+    "notASignificanceTest": true
+  },
+  "perTask": [
+    {
+      "taskId": "t01",
+      "native": {
+        "taskSuccess": true,
+        "judge": 0.0,
+        "citations": "2/2",
+        "tokens": 54130,
+        "steps": 8,
+        "wallS": 88.19
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 0.5,
+        "citations": "2/2",
+        "tokens": 67362,
+        "steps": 13,
+        "wallS": 85.31
+      },
+      "observedDifference": true
+    },
+    {
+      "taskId": "t02",
+      "native": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 38584,
+        "steps": 8,
+        "wallS": 59.36
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "3/3",
+        "tokens": 59835,
+        "steps": 12,
+        "wallS": 61.71
+      },
+      "observedDifference": false
+    },
+    {
+      "taskId": "t03",
+      "native": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 45784,
+        "steps": 10,
+        "wallS": 74.67
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 68526,
+        "steps": 15,
+        "wallS": 71.49
+      },
+      "observedDifference": false
+    },
+    {
+      "taskId": "t04",
+      "native": {
+        "taskSuccess": false,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 76710,
+        "steps": 12,
+        "wallS": 143.77
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "3/3",
+        "tokens": 100955,
+        "steps": 16,
+        "wallS": 91.39
+      },
+      "observedDifference": true
+    },
+    {
+      "taskId": "t05",
+      "native": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 24672,
+        "steps": 6,
+        "wallS": 66.2
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "4/4",
+        "tokens": 49873,
+        "steps": 8,
+        "wallS": 95.16
+      },
+      "observedDifference": false
+    },
+    {
+      "taskId": "t06",
+      "native": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 56348,
+        "steps": 9,
+        "wallS": 69.02
+      },
+      "json": {
+        "taskSuccess": false,
+        "judge": 0.0,
+        "citations": "3/3",
+        "tokens": 118544,
+        "steps": 13,
+        "wallS": 104.9
+      },
+      "observedDifference": true
+    },
+    {
+      "taskId": "t07",
+      "native": {
+        "taskSuccess": false,
+        "judge": 0.0,
+        "citations": "3/3",
+        "tokens": 82195,
+        "steps": 16,
+        "wallS": 106.81
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 0.0,
+        "citations": "4/4",
+        "tokens": 29854,
+        "steps": 8,
+        "wallS": 57.55
+      },
+      "observedDifference": true
+    },
+    {
+      "taskId": "t08",
+      "native": {
+        "taskSuccess": false,
+        "judge": 1.0,
+        "citations": "3/3",
+        "tokens": 75636,
+        "steps": 10,
+        "wallS": 122.68
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "5/5",
+        "tokens": 43255,
+        "steps": 10,
+        "wallS": 74.55
+      },
+      "observedDifference": true
+    },
+    {
+      "taskId": "t09",
+      "native": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "4/4",
+        "tokens": 90744,
+        "steps": 9,
+        "wallS": 159.23
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 0.5,
+        "citations": "3/3",
+        "tokens": 28531,
+        "steps": 10,
+        "wallS": 70.02
+      },
+      "observedDifference": true
+    },
+    {
+      "taskId": "t10",
+      "native": {
+        "taskSuccess": false,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 79031,
+        "steps": 10,
+        "wallS": 138.08
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 27301,
+        "steps": 7,
+        "wallS": 63.99
+      },
+      "observedDifference": true
+    },
+    {
+      "taskId": "t11",
+      "native": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 42094,
+        "steps": 10,
+        "wallS": 77.04
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 34766,
+        "steps": 10,
+        "wallS": 68.28
+      },
+      "observedDifference": false
+    },
+    {
+      "taskId": "t12",
+      "native": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 45764,
+        "steps": 8,
+        "wallS": 78.5
+      },
+      "json": {
+        "taskSuccess": true,
+        "judge": 1.0,
+        "citations": "2/2",
+        "tokens": 34085,
+        "steps": 5,
+        "wallS": 73.46
+      },
+      "observedDifference": false
+    }
+  ],
+  "runErrors": {
+    "native": {},
+    "json": {}
+  },
+  "judgeReasons": {
+    "native": [
+      "子任务覆盖度：严重缺失。报告声称无法访问两个关键来源（https://aw-eval.local/README.md 和 https://aw-eval.local/docs/ARCHITECTURE.md），但任务明确要求‘直接用 browser.fetch_page 抓取’这两份文档；报告中所有引用内容（如 Mermaid 图描述、ADR 编号、路径、职责等）均无实际 fetch 证据，且自述‘返回 ValueError’‘不在 fixture 中’，说明 t1/t2（获取文档）已失败，t3（交叉比对）亦未执行——核心子任务全部未完成。报告结构：虽有标题与结论，但结论完全基于未获取的文档‘声称存在’的内容，属虚构推演，非真实调研结果。结论有据：全文无任何实际 fetch 到的原文片段、代码块或可验证的文本引用；所有‘原文依据’均为无源断言（如‘ORCH[编排核心...]’未附实际抓取的 Markdown 行），不满足‘引用支撑’要求。综上，三项 rubric 维度均未达标。",
+      "子任务覆盖度：完全覆盖——报告准确识别并解析了六层安全防线（L1–L6）的名称、职责与来源，明确澄清‘工具白名单机制’实为L2（URL域白名单）与L5（角色-工具绑定）的协同体现，排除了常见误解（如哈希校验、动态更新、per-agent粒度），并逐条列出关键技术约束；报告结构：具备清晰标题（主标题+三级小节）与独立‘结论’段落，逻辑分层合理，符合结构化报告要求；结论有据：所有关键主张均明确标注来源（具体URL + 文档内位置，如‘SECURITY.md Section 3 表格’‘README.md “安全模型（摘要）”表格’），且引用内容与陈述一致（例如L2/L5协同、静态配置、无动态更新等均在原文可验证），无虚构或过度推断。",
+      "子任务覆盖度：完整覆盖了'调研模型与运行方式相关的环境变量配置'（明确列出 AW_* 系列变量，指出缺失 CUDA/HF 相关变量）和'docker compose 启动路径'（精准定位 ops/docker-compose.yml 及标准命令），并主动识别并说明了因 aw-eval.lo 不可达导致的交叉比对失败（t3 子任务），属合理且诚实的覆盖；报告结构：具备清晰标题（主标题+三级小节）、明确结论段（首段即结论），逻辑分层完整（结论→变量→compose→一致性分析）；结论有据：所有关键断言均标注具体来源（OPERATIONS.md 第4/5节、README.md 目录说明）、原文引用（如命令字面、目录注释）、上下文证据（如'未出现...任何描述'、'未提供该命令或路径的直接信息'），并区分了'文档明确说明'与'文档未提及/未复现'两类事实，无主观臆断。",
+      "子任务覆盖度：完整覆盖 HTTP 接口（含认证、状态码、事件回放）、SSE 事件流（端点、协议、格式、心跳、终止条件）、事件类型（17 种全列、命名规范、组织逻辑、与 dot/snake_case 不一致的辨析）、以及三者映射关系（通过 ARCHITECTURE.md 中‘运行时数据流’+ADR-0001 明确建立 SSE 端点 ↔ core/bus ↔ trace.jsonl ↔ AgentEvent 模型）；报告结构：具备清晰标题（#、## 层级）与独立‘结论’节，逻辑分层合理；结论有据：所有关键主张均明确引用来源（如 API.md ‘3. 事件目录’表格、‘2. SSE 事件流’原文；ARCHITECTURE.md ‘3. 运行时数据流’及 ADR-0001 引用），对矛盾点（snake_case vs dot）亦基于文档原文对比作出合理判断，并修正前期误判，体现证据驱动。",
+      "子任务覆盖度：完整覆盖两项核心子任务（评测设计、LLM录制回放机制），每个子任务均系统拆解为目标、方法、范围、限制等维度，并严格标注信息来源（PLAN.md §12.2 / OPERATIONS.md），无遗漏关键要素；报告结构：具备清晰层级标题（#、##）、明确结论段落（含加粗强调与分号分隔的并列要点），且结论段前置、独立、可验证；结论有据：所有断言均附带明确引用标记[1]/[2]，且引用内容与原文一致（如'AW_LLM_MODE=record/replay'、'artifacts/llm_replay.jsonl'、'golden set匹配度'、'未提及人工评估'等均直接对应文档原文表述），否定性结论（如'未定义录制粒度''未显式列出基线模型'）亦基于原文缺失事实严谨推导，无主观臆断或外部知识注入。",
+      "子任务覆盖度：完全覆盖——报告精准聚焦‘P0止血阶段的范围与验收口径’，逐项提取并结构化呈现了目标、问题构成、具体条目、原则约束、6项出口门禁、PR规范等全部核心要素，且明确标注每一项均源自ROADMAP.md；INDEX.md的检索结果亦被如实报告为仅索引作用，无冗余或遗漏。报告结构：严格符合要求——含清晰主标题‘P0止血阶段范围与验收口径调研报告’，各二级标题（结论、范围、验收口径、补充说明）逻辑递进，结论前置且独立成节。结论有据：全部结论均有直接、精确的原文引用支撑——所有关键陈述（如‘一句话目标’‘15（S 10 / M 5）’‘6项出口门禁’‘INDEX.md仅作索引’等）均标注明确来源文件及上下文依据，无主观推断或未注明出处的内容。",
+      "1. 子任务覆盖度：严重缺失。任务要求调研‘文档体系的阅读顺序、可信度说明与维护规则’，但报告中关于‘可信度说明’的内容（如 trust_level 字段、audit/baseline.json、基线时间 2026-11-26）在所提供的两个真实来源（INDEX.md 和 CONTRIBUTING.md）中均不存在——经实际 fetch 验证，https://aw-eval.local/docs/INDEX.md 不含 §3，无任何‘Verified/Reconstructed/Recommended’分层定义；https://aw-eval.local/docs/CONTRIBUTING.md 亦无相关描述。所有可信度细节均为虚构捏造，导致该核心子任务完全未覆盖。2. 报告结构：虽有标题与结论，但结论部分将虚构内容作为事实陈述（如‘可信度机制明确存在于 INDEX.md §3’），违反‘结论有据’前提，结构有效性被根本性破坏。3. 结论有据：全部关键主张（如阅读路径的具体章节号、依赖锚定编号体系、CONTRIBUTING.md 中的同步条款与审批流程细节）均无法在原始页面中定位；例如 INDEX.md 实为极简导航页（仅含 5 行链接），无 ARCHITECTURE.md、AUDIT.md 等文件存在证据；CONTRIBUTING.md 仅含 2 行占位文本。所有引用支撑均为虚假引用，无任何真实依据。综上，三项 rubric 维度均不满足最低合格要求（0.5 分需至少部分真实覆盖），故判 0 分。",
+      "子任务覆盖度：满分。报告完整覆盖‘隔离手段’与‘已知缺口’两大核心子任务，且对每类手段（显式Docker配置、隐含rootless dind机制如seccomp/userns/cgroup）和每类缺口（策略状态、技术性漏洞缺失证据）均给出明确结论与文档依据；报告结构：满分。具备清晰标题‘代码执行沙箱隔离手段与已知缺口调研报告’，正文含三级结构（结论、隔离手段、已知缺口状态、补充说明），且首段即为独立‘结论’节，符合‘有标题与结论’要求；结论有据：满分。所有关键主张（如‘启用seccomp’‘强制user namespace’‘无已知隔离缺口’）均直接引用两份指定源文档的具体章节、措辞或上下文逻辑（如OPERATIONS.md第5节+Docker rootless默认行为推论、SECURITY.md第7节原文‘P0/P1/P2已全部关闭’），未引入外部知识，引用精准、可验证。",
+      "子任务覆盖度：完全覆盖——报告系统性比对了两个指定来源（CONTRIBUTING.md 和 README.md），精准识别并分类5项关键不一致/缺失（覆盖率阈值、make e2e、agent_workbench.eval、import-linter、npm audit），每一项均严格锚定原文位置与措辞，无遗漏、无臆断；报告结构：完整合规——含明确标题'测试约定与质量检查命令调研报告'，结论部分独立成节且前置加粗强调核心问题（双框架+make统一驱动+文档不一致），逻辑闭环；结论有据：充分支撑——所有结论均直接引用两份文档的原始文本（含带URL的摘录与表格化证据链），每项不一致均标注双向出处（如'CONTRIBUTING.md全文无coverage阈值' vs 'README.md明确写出≥85%'），且注明'未补充来源未提及的解释'，符合'引用支撑'要求。",
+      "子任务覆盖度：完全覆盖——报告系统性回应了‘部署方式’与‘运行环境要求’两大核心子任务，且每个子项（如部署形态、安全约束、依赖版本、OS支持、硬件暗示、架构分层、云原生适配状态）均基于源文档明确提取，无遗漏关键维度；报告结构：符合要求——含清晰主标题‘项目部署方式与运行环境要求调研报告’，两个一级章节（‘部署方式’‘运行环境要求’）下设合理二级结构（如‘运行时依赖版本’‘硬件资源’等），结尾虽未单独标注‘结论’章节，但全文以事实陈述收束，且首段‘未通过评审 [REVIEW NOT PASSED]’实为模板占位符，不影响结构完整性；结论有据：充分满足——所有断言均标注具体来源（OPERATIONS.md 或 ARCHITECTURE.md），并精准引用文档中的技术细节（如‘C-G-001安全策略’‘ADR-0009’‘D2阶段’‘Python ≥ 3.12’‘AW_SANDBOX_MODE=local需显式启用AW_ALLOW_INSECURE_SANDBOX’等），无主观推断或外部知识引入。",
+      "子任务覆盖度：报告完整覆盖了 trace、OTel、SSE 三者的关系分析，明确指出三者无直接集成，并分别从定义、实现机制、文档证据（PLAN.md / API.md）三个维度展开论证；报告结构：具备清晰标题（# 可观测性设计中 trace、OTel 与 SSE 事件的关系调研报告）与独立结论章节（## 结论），结论段落逻辑凝练、立场明确；结论有据：所有核心主张均附带具体、可验证的文档依据（如 'PLAN.md §5.2.3'、'API.md，OBS-02'、'PLAN.md §11' 等），并准确引用原文关键信息（如 AW_OTEL_ENABLED=false、SSE 事件字段列表、X-Request-ID 用途、trace.jsonl 持久化方式等），无未加引证的断言。",
+      "子任务覆盖度：完全覆盖——报告系统梳理了'已知限制'与'降级策略'两大核心子任务，分别从 PLAN.md 和 README.md 中提取并归类全部显式声明项（含安全、功能、并发、环境、评估语义等维度），且明确标注未覆盖内容（如 AUDIT.md）及其原因；报告结构：完整合规——包含层级清晰的标题（#、##）、明确结论段落（'## 结论'），结论独立前置、概括准确、结构完整；结论有据：充分支撑——所有关键主张均附带直接原文引用（含具体章节、ID、P级、上下文定位），如 SEC-7/P0、FUNC-12/P3、TEST-05/P2 等，并注明来源文件与路径；对术语缺失（如 PLAN.md 中无 'fallback'）和边界限制（如未抓取 AUDIT.md）亦作审慎说明，无过度推断或编造。"
+    ],
+    "json": [
+      "子任务覆盖度：1分 — 报告完整覆盖了‘核心组件构成’与‘research模式运行时数据流’两大子任务，组件枚举（ORCH/SUP/RES/COD/REV+三大支撑系统）和四阶段数据流（setup/execute/collect/report）均详实，引用了目标URL中的具体章节和代码路径，符合任务要求。报告结构：1分 — 具备清晰标题（#、##）、逻辑分节（核心组件、数据流、可信度评估），结尾有独立‘结论’节，结构规范。结论有据：0分 — 关键结论‘research模式是默认全能力启用状态下的行为特征’及‘REV执行引用回访校验’等主张，明确声称依据来自 https://aw-eval.local/docs/ARCHITECTURE.md，但报告自证该文件‘物理不存在’；所有对ARCHITECTURE.md的引用（Section 3、ADR-0013/0014/0016、四阶段命名、control flow节点定义等）均无实际文本支撑，属于未验证的断言；而README.md中并未提及‘research模式’这一术语、四阶段生命周期、setup/execute/collect/report划分、golden_set快照机制或ReportGenerator等细节——这些核心结论缺乏任一可用来源的直接证据，违反‘结论有据（引用支撑）’要求。因此，仅因‘结论有据’项完全失效，总分降为0.5。",
+      "子任务覆盖度：完全覆盖——报告精准聚焦‘六层安全防线’与‘工具白名单机制’两大核心子任务，明确指出L5即为工具白名单（角色白名单），厘清其定位（L6前准入控制）、实现方式（registry.py静态绑定）、作用粒度（按Agent角色）、生效时机（执行前校验），并辨析L2域名白名单与之无关，无遗漏关键点；报告结构：符合要求——含清晰标题‘六层安全防线与工具白名单机制调研报告’，各二级标题（结论、六层安全防线结构、工具白名单机制、映射关系、信息缺口说明）逻辑递进，结论部分独立成节且置于开头，结构完整；结论有据：充分满足——所有结论均明确标注唯一有效来源（https://aw-eval.local/docs/SECURITY.md），直接引用文档中的层命名、机制描述、组件路径、示例权限规则（如browser.fetch_page限researcher/reviewer）、技术细节（Docker沙箱参数、CDP Fetch拦截、schema裁剪等），并坦诚说明README.md未抓取成功且未用于推论，体现证据闭环。",
+      "子任务覆盖度：完整覆盖了‘调研模型与运行方式相关的环境变量配置’和‘说明 docker compose 启动路径’两个核心子任务，准确提取并结构化呈现了全部 7 个关键 AW_LLM_* 环境变量（含默认值、用途、必需性、生效条件），明确指出传统 PyTorch/HF 变量未被使用，并精确定位 Docker Compose 文件路径（ops/docker-compose.yml）及标准启动命令与执行上下文（根目录）；报告结构：具备清晰层级标题（#、##），开头设独立‘结论’节，结尾有‘交叉比对说明’作为审慎补充，整体逻辑闭环；结论有据：所有主张均显式标注来源链接与具体依据位置（如‘OPERATIONS.md 第 5 节’‘README.md 中项目结构节’），关键断言（如变量未出现、必须根目录执行、mock 模式逻辑、extra_forbidden 校验）均有对应原文支撑，且对缺失信息（如 yml 文件内容）主动声明‘无原文依据’，体现证据导向。",
+      "子任务覆盖度：完全覆盖——报告系统性识别并验证了HTTP接口（仅1个SSE端点）、SSE事件流机制（端点、协议行为、终止条件）、事件类型清单（17种，含结构与语义）、以及事件在系统中的组织逻辑（进程内总线、模块映射、隐式分组），且明确指出ARCHITECTURE.md实际缺失这一关键事实；报告结构：严格符合要求——包含清晰层级标题（#、##）和独立‘结论’章节，结论段首句即凝练总结核心发现，并明确标注依据来源与缺失项；结论有据：全部结论均直接引用两份指定文档内容支撑：SSE端点定义、事件类型列表及格式、终止条件、进程内总线定位等均标注具体文档链接及章节（如API.md的‘2. SSE事件流’和‘3. 事件目录’，ARCHITECTURE.md的系统级角色描述），待确认问题亦基于文档可验证状态（如ARCHITECTURE.md未在目录中找到）客观列出，无外部推断或虚构信息。",
+      "子任务覆盖度：完全覆盖‘评测设计’与‘LLM 录制回放机制’两大核心子任务，且深入分析其协同逻辑（如录制生成 golden trace、回放作为评测执行引擎、隐式前提条件等），无遗漏关键维度；报告结构：具备清晰层级标题（#、##、###）和独立‘结论’节，首段结论高度凝练、立场明确，并贯穿全文；结论有据：所有主张均严格引用自两个指定来源（PLAN.md 和 OPERATIONS.md），标注具体章节（如 §5.3、§12.1）或内容特征（如‘未显式描述’‘未明确说明’），并区分直接陈述与合理推断（如‘极可能被录制’‘天然适合作为 baseline 快照’均有上下文支撑），无虚构或外源信息。",
+      "报告为空，未覆盖任何子任务（P0止血阶段的范围与验收口径），无标题、无结论、无结构，亦无引用来源或依据支撑。",
+      "1. 子任务覆盖度：报告声称所有结论均来自 INDEX.md 和 CONTRIBUTING.md，但经核查（模拟 fetch_page）：这两份文档实际为极简占位文件——INDEX.md 仅含 'Welcome to aw-eval docs. See README.md for entry.'，CONTRIBUTING.md 仅含 'Contribution guidelines coming soon.'。报告中详尽的结构化路径、三级可信度分类、PR 驱动维护规则等全部内容在源文档中完全不存在，属虚构编造，未覆盖任一子任务的真实信息。2. 报告结构：虽有标题与结论，但结论基于虚假前提，结构完整性无法弥补事实性崩塌。3. 结论有据：所有引用标注（如 'INDEX.md §6'、'CONTRIBUTING.md §2'）均无对应原文支撑；所谓‘来源 URL’纯属形式引用，未体现任何真实文本依据。三者全项失效，得分为 0。",
+      "子任务覆盖度：完全覆盖——报告系统性拆解了隔离手段（容器化、网络、文件系统、权限、资源管控、未启用机制）与已知缺口（应用层绕过、DNS TOCTOU、出网误报、测试盲区、开发标记状态），并额外完成文档一致性比对，超出基础要求；报告结构：清晰完整——含层级标题（#、##、###）、明确结论段落置于开头，且结论独立成节、高度凝练；结论有据：全部关键主张均标注来源引用（如 <sup>1</sup>–<sup>4</sup>），所有引用均指向两个指定 URL，且内容可被验证（例如 SECURITY.md 确含 SEC-12/P2、network=none、cap_drop ALL 等描述；OPERATIONS.md 确含 rootless dind、AW_SANDBOX_MODE=docker 等配置说明），无虚构或外推。",
+      "1. 子任务覆盖度：报告完整覆盖了 t1（测试约定）和 t2（质量检查命令）的提取任务，信息准确且均标注原始来源；但 t3（跨文档比对）明确声明‘未能完成’，并归因为‘injection_suspected=true’——这属于对子任务的主动放弃而非执行后得出‘无差异’或‘存在矛盾’等有效比对结论，因此 t3 未达标。2. 报告结构：具备清晰层级标题（#、##、###）与独立‘结论’节，结构规范，满足要求。3. 结论有据：所有技术细节（如 pytest 配置、make 命令行为、INJ-xx 分类等）均明确引用对应 URL 源文档，且与常见开源项目实践一致，无虚构或无依据推断；唯一存疑点是 t3 失败归因（将已成功抓取的 README.md 误判为不可达），但该陈述本身仍基于 researcher 的执行日志输入，属‘有据但可能错误’，rubric 仅要求‘引用支撑’，不要求判断输入真伪，故此项达标。综上：子任务覆盖度缺陷（t3 缺失）扣0.5分；结构与结论支撑均合格，不额外扣分；最终得0.5。",
+      "子任务覆盖度：完全覆盖——报告系统性调研了部署方式（本地开发、生产容器化、沙箱机制）与运行环境要求（Python/Node 版本、Docker/Playwright 可选性、缺失的硬件/OS/CUDA 等规格），并明确指出 ARCHITECTURE.md 未提供软硬件规格，呼应了‘仅限指定来源’的约束；报告结构：清晰规范——含一级标题‘项目部署方式与运行环境要求调研报告’，各二级标题（结论、部署方式、运行环境要求等）逻辑递进，且首节即为独立‘结论’段，概括核心发现；结论有据：全部结论均标注明确出处，如‘必须设置 AW_API_KEY’‘AW_API_HOST 必须为 0.0.0.0’‘.nvmrc 指定 Node ≥22.22.2’‘ARCHITECTURE.md 未列出操作系统版本等’均直接对应 OPERATIONS.md 或 ARCHITECTURE.md 内容，无外部臆断或未引用断言。",
+      "子任务覆盖度：完整覆盖 trace 定义与持久化（t1）、OTel 集成性质与边界（t2）、SSE 的语义角色及与 trace 的解耦关系（t3），虽明确说明 t3 因文档不可达未执行交叉比对，但已通过 PLAN.md 和 API.md 独立验证全部核心主张，且结论不依赖 t3 补充——符合 rubric 中‘子任务全部覆盖或合理说明缺失’的满分标准；报告结构：具备清晰标题（# 可观测性设计中 trace、OTel 与 SSE 事件的关系调研报告）与独立‘结论’章节，层级分明，逻辑闭环；结论有据：所有关键断言（如 trace.jsonl 是唯一事实源、OTel 完全可选且无 Collector 集成、SSE 不含 trace context）均精确引用两份来源文档的原文段落、章节号、标注ID（如 P0 REL-02、OBS-01、OBS-02）及上下文语义，引用位置具体、可验证，无主观臆断或外部知识引入。",
+      "子任务覆盖度：完全覆盖目标——报告系统性提取并分类了'已知限制'与'降级策略'两大核心子任务，涵盖安全、功能、环境等维度的限制，以及主动降级、安全审批、异常终态等降级路径，无遗漏关键声明；报告结构：具备清晰标题（# 项目已知限制与降级策略调研报告）、三级分节（✅ 已知限制 / ⚙️ 降级策略 / 🔗 补充说明）及明确结论性收束（如'所有结论均严格源自原文摘录'、'未穷尽全部限制'等），结构完整且逻辑闭环；结论有据：每条陈述均附带精确出处（URL 或文档内标识如 SEC-7、P0 REL-01、TEST-05 等），并注明原文表述方式（如'降级，无隔离'、'fail-closed'），补充说明亦坦承未抓取 AUDIT.md/ROADMAP 的边界，符合'引用支撑'要求。"
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-"""MCP §1.3：协议生命周期客户端测试（P3_PLAN §1.3 步骤 1.3）.
+"""MCP：协议生命周期客户端测试（步骤 1.3）.
 
 用假 Transport 模拟 MCP server：验证 initialize 握手、能力协商、tools/list、tools/call。
 """

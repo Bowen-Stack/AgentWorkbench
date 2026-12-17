@@ -1,4 +1,4 @@
-"""P1-A 数据流集成测试：FUNC-01 交接 / FUNC-02 波序 / FUNC-05 评审生效 / ARCH-04 记账.
+"""数据流集成测试：交接 / 波序 / 评审生效 / 记账.
 
 全链路 mock 确定性：断言 Coder 首条请求拿到 Researcher 产物与摘要、
 评审否决标注与载荷旗标、引用程序化回访、按 agent 的 steps/tokens。
@@ -23,6 +23,7 @@ from agent_workbench.core.models import (
     EventType,
     LLMResponse,
     Plan,
+    QualityStatus,
     Result,
     SubTask,
     Task,
@@ -58,7 +59,7 @@ def _coder_requests(provider: MockProvider) -> list[list]:
 
 
 async def test_coder_first_request_contains_researcher_data(tmp_path: Path) -> None:
-    """FUNC-01/02 验收：s2 depends_on s1 → Coder 首条请求含产物路径与数据摘要."""
+    """验收：s2 depends_on s1 → Coder 首条请求含产物路径与数据摘要."""
     script = research_script()
     script["supervisor"][0] = LLMResponse(content=_depends_plan_json(), tokens=150)
     provider = MockProvider(by_role=script)
@@ -118,7 +119,9 @@ async def test_review_not_passed_marks_report_and_payload(tmp_path: Path) -> Non
     finally:
         await bus.stop()
 
-    assert state.task.status is TaskStatus.COMPLETED
+    assert state.task.status is TaskStatus.COMPLETED  # 执行轴：流程确实跑完
+    # 质量轴独立——评审未通过必须落 FAILED，绝不再只加 header 当作完成
+    assert state.task.quality_status is QualityStatus.FAILED
     assert state.review is not None
     assert state.review.rounds == 2
     assert state.review.approved is False
@@ -130,6 +133,8 @@ async def test_review_not_passed_marks_report_and_payload(tmp_path: Path) -> Non
     completed = bus.history(state.task.id)[-1]
     assert completed.type is EventType.TASK_COMPLETED
     assert completed.payload["review_approved"] is False
+    assert completed.payload["execution_status"] == "completed"
+    assert completed.payload["quality_status"] == "failed"
 
 
 async def test_citations_verified_with_fixture_page(tmp_path: Path) -> None:
@@ -240,7 +245,7 @@ async def test_citation_verification_handles_escaped_excerpt(tmp_path: Path) -> 
 
 
 async def test_per_agent_stats(tmp_path: Path) -> None:
-    """ARCH-04：research_script 的确定性用量——supervisor 2 步 / researcher 2 步 /
+    """research_script 的确定性用量——supervisor 2 步 / researcher 2 步 /
     coder 1 步 / reviewer 2 步；全局计数 = 各 agent 之和."""
     provider = MockProvider(by_role=research_script())
     supervisor, bus, _ = await _stack(tmp_path, provider)

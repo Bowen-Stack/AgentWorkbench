@@ -1,14 +1,14 @@
-"""P2 规模化 / 卫生验收：REL-03/06/07/08/09/10、HYG-05、OBS-03/04、CODE-07.
+"""规模化 / 卫生验收：/07/08/09/10、、、.
 
-- 增量统计与旧全量扫描语义等价（REL-03）
-- 有界内存历史下 SSE 从 EventStore 回放（REL-03）
-- writer 故障经 /readyz 暴露（REL-06 / OBS-03）
-- gc 保留期清理（HYG-05）
-- LLM 延迟 / token 明细 / 成本估算（OBS-04）
-- 导入 api.main 无副作用（REL-09）
-- 数据目录相对仓库根解析（REL-10）
-- local 沙箱超时杀进程树并回收管道（REL-08）
-- tests.helpers 从任意 cwd 可导入（CODE-07）
+- 增量统计与旧全量扫描语义等价
+- 有界内存历史下 SSE 从 EventStore 回放
+- writer 故障经 /readyz 暴露
+- gc 保留期清理
+- LLM 延迟 / token 明细 / 成本估算
+- 导入 api.main 无副作用
+- 数据目录相对仓库根解析
+- local 沙箱超时杀进程树并回收管道
+- tests.helpers 从任意 cwd 可导入
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from agent_workbench.api.main import create_app
 from agent_workbench.api.service import TaskService, TimedProvider
 from agent_workbench.config import Settings
 from agent_workbench.core.models import EventType, LLMResponse, ReviewVerdict, TaskStatus, utcnow
-from agent_workbench.llm.mock import MockProvider
+from agent_workbench.llm.mock import MockProvider, demo_script
 from agent_workbench.observability.metrics import LLMMetrics
 from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
 
@@ -79,7 +79,7 @@ async def _run_to_completion(service: TaskService, task_id: str) -> None:
         await asyncio.gather(*tuple(service._finalizers), return_exceptions=True)
 
 
-# ---- REL-03：增量统计与旧全量扫描语义等价 ----
+# ---- 增量统计与旧全量扫描语义等价 ----
 
 
 async def test_stats_incremental_matches_full_scan(tmp_path: Path) -> None:
@@ -144,7 +144,7 @@ async def test_stats_incremental_matches_full_scan(tmp_path: Path) -> None:
         await container.shutdown()
 
 
-# ---- REL-03：有界内存历史 + SSE 从 EventStore 回放 ----
+# ---- 有界内存历史 + SSE 从 EventStore 回放 ----
 
 
 async def test_sse_replay_from_store_beyond_memory(tmp_path: Path) -> None:
@@ -185,7 +185,7 @@ async def test_sse_replay_from_store_beyond_memory(tmp_path: Path) -> None:
         assert ids[0] == 2
 
 
-# ---- REL-06 / OBS-03：writer 故障经 /readyz 暴露 ----
+# ---- / writer 故障经 /readyz 暴露 ----
 
 
 async def test_readyz_reports_writer_failures(
@@ -227,7 +227,7 @@ async def test_readyz_db_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         assert resp.json()["checks"]["db_writable"] is False
 
 
-# ---- HYG-05：gc 保留期清理 ----
+# ---- gc 保留期清理 ----
 
 
 async def test_gc_retention(tmp_path: Path) -> None:
@@ -259,7 +259,7 @@ async def test_gc_retention(tmp_path: Path) -> None:
         await container.shutdown()
 
 
-# ---- OBS-04：LLM 延迟 / token 明细 / 成本估算 ----
+# ---- LLM 延迟 / token 明细 / 成本估算 ----
 
 
 async def test_llm_latency_and_cost_in_stats(tmp_path: Path) -> None:
@@ -303,7 +303,47 @@ async def test_timed_provider_records_structured_calls() -> None:
     assert metrics.summary()["calls"] == 0
 
 
-# ---- REL-09：导入 api.main 无副作用 ----
+# ---- 导入 api.main 无副作用 ----
+
+
+async def test_global_task_concurrency_is_bounded(tmp_path: Path) -> None:
+    """AW_MAX_CONCURRENT_TASKS：同时运行的 runner 不超过槽位数，超出排队后仍完成."""
+    app = create_app(_settings(tmp_path, max_concurrent_tasks=1))
+    active = 0
+    peak = 0
+
+    class TrackingProvider(MockProvider):
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.02)
+                return await super().generate(messages, tools=tools)
+            finally:
+                active -= 1
+
+    app.state.container.provider_factory = lambda settings, mode: TrackingProvider(
+        script=demo_script()
+    )
+    async with app.router.lifespan_context(app), _client(app) as client:
+        task_ids: list[str] = []
+        for index in range(2):
+            created = await client.post("/api/v1/tasks", json={"title": f"t{index}", "goal": "g"})
+            tid = created.json()["id"]
+            task_ids.append(tid)
+            started = await client.post(f"/api/v1/tasks/{tid}/start")
+            assert started.status_code == 200
+
+        async def _completed(tid: str) -> bool:
+            return app.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        for tid in task_ids:
+            await _wait_for(lambda tid=tid: _completed(tid))
+            await app.state.service.runners[tid]
+        assert peak == 1
+        assert all(app.state.states[tid].task.status is TaskStatus.COMPLETED for tid in task_ids)
+        assert app.state.service._run_slots._value == 1
 
 
 def test_import_main_has_no_side_effects(tmp_path: Path) -> None:
@@ -331,7 +371,7 @@ def test_import_main_has_no_side_effects(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-# ---- REL-10：数据目录相对仓库根解析 ----
+# ---- 数据目录相对仓库根解析 ----
 
 
 def test_relative_data_dirs_resolve_to_repo_root(tmp_path: Path) -> None:
@@ -345,7 +385,7 @@ def test_relative_data_dirs_resolve_to_repo_root(tmp_path: Path) -> None:
     assert custom.state_db == tmp_path / "workbench.db"
 
 
-# ---- REL-08：local 沙箱超时杀进程树并回收管道 ----
+# ---- local 沙箱超时杀进程树并回收管道 ----
 
 
 async def test_local_sandbox_timeout_kills_process_tree(tmp_path: Path) -> None:
@@ -377,7 +417,7 @@ async def test_local_sandbox_timeout_kills_process_tree(tmp_path: Path) -> None:
     assert "ok" in result
 
 
-# ---- CODE-07：tests.helpers 从任意 cwd 可导入 ----
+# ---- tests.helpers 从任意 cwd 可导入 ----
 
 
 def test_helpers_importable_from_foreign_cwd(tmp_path: Path) -> None:

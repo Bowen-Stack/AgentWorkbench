@@ -1,4 +1,4 @@
-"""State + 状态机（§5.2.2）：状态迁移全部显式校验，非法迁移抛错."""
+"""State + 状态机：状态迁移全部显式校验，非法迁移抛错."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ class StateMachine:
 
 
 class State(BaseModel):
-    """共享执行上下文：只含协议数据，运行时句柄不进 State（§5.5）."""
+    """共享执行上下文：只含协议数据，运行时句柄不进 State."""
 
     task: Task
     phase: AgentPhase = AgentPhase.PENDING

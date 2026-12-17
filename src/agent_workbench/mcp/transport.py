@@ -1,4 +1,4 @@
-"""MCP §1.2：传输抽象（P3_PLAN §1.3 步骤 1.2）.
+"""MCP：传输抽象（步骤 1.2）.
 
 MCP 官方定义两种 transport：
 
@@ -23,7 +23,9 @@ MCP 官方定义两种 transport：
 from __future__ import annotations
 
 import asyncio
+import os
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -64,7 +66,7 @@ class StdioTransport(Transport):
     `readline`/`write` 可调用对象，避免真的起子进程。
     """
 
-    # REL-05：单次读行超时（秒）。server 挂起/僵死时不永久阻塞调用方，
+    # 单次读行超时（秒）。server 挂起/僵死时不永久阻塞调用方，
     # 由上层 ToolRegistry 的 wait_for 兜底取消，这里再给一层读侧保护。
     _READ_TIMEOUT_S = 30.0
     # M5：close() 时等待子进程优雅退出的宽限期（秒）
@@ -82,7 +84,7 @@ class StdioTransport(Transport):
         self._proc = proc
         self._drain = drain
         self._closed = False
-        # AW-11：单 reader + 请求路由——所有响应由同一个后台 reader 读取，
+        # 单 reader + 请求路由——所有响应由同一个后台 reader 读取，
         # 按 request.id 分发到对应的 Future，消除并发请求互吞响应的问题。
         self._pending: dict[str | int, asyncio.Future[Response]] = {}
         self._reader_task: asyncio.Task[None] | None = None
@@ -178,23 +180,66 @@ class StdioTransport(Transport):
         await self._proc.wait()
 
 
+# MCP stdio server 是第三方子进程：默认不继承父进程环境，只透传运行所必需的系统变量。
+# 之前默认继承全部 env，等于把 AW_LLM_API_KEY / DASHSCOPE_API_KEY 等密钥交给每个
+# 通过 npx/uvx 启动的 server，属于信任边界越界。
+_ENV_ALLOWLIST = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TMPDIR",
+)
+
+
+def minimal_subprocess_env(source: Mapping[str, str] | None = None) -> dict[str, str]:
+    """返回只含系统运行必需变量的最小环境（白名单）."""
+    env = os.environ if source is None else source
+    # Windows 的 os.environ 是大小写不敏感的，但普通 dict 不是；统一大写匹配
+    upper = {k.upper(): v for k, v in env.items()}
+    return {name: upper[name] for name in _ENV_ALLOWLIST if name in upper}
+
+
 async def stdio_transport(command: list[str]) -> StdioTransport:
-    """启动子进程 MCP server，返回基于其 stdin/stdout 的 transport."""
+    """启动子进程 MCP server，返回基于其 stdin/stdout 的 transport.
+
+    子进程只拿到最小白名单环境变量，不继承 LLM API key 等敏感配置。
+    """
     proc = await asyncio.create_subprocess_exec(
         *command,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         # M5：stderr 不再 PIPE（否则 server 大量输出会写满管道挂死），直接丢弃
         stderr=asyncio.subprocess.DEVNULL,
+        env=minimal_subprocess_env(),
     )
     if proc.stdout is None or proc.stdin is None:
         await proc.wait()
         raise TransportError("failed to open stdio pipes for MCP server")
+    stdout = proc.stdout
+    stdin = proc.stdin
+
+    async def _write(data: bytes) -> None:
+        # StreamWriter.write 是同步方法；StdioTransport 期望可 await 的 write
+        stdin.write(data)
+
     return StdioTransport(
-        readline=proc.stdout.readline,
-        write=proc.stdin.write,
+        readline=stdout.readline,
+        write=_write,
         proc=proc,
-        drain=proc.stdin.drain,
+        drain=stdin.drain,
     )
 
 

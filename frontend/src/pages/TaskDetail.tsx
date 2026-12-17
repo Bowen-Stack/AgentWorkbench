@@ -148,6 +148,28 @@ export function TaskDetail() {
           <StatusIcon status={status} />
           {status}
         </span>
+        {/* P0-1 双轴：流程完成 ≠ 质量合格。评审未通过时显式标注，避免误读为成功。 */}
+        {task?.quality_status && task.quality_status !== 'not_evaluated' && (
+          <span
+            role="status"
+            data-quality={task.quality_status}
+            className={`rounded-md border px-2.5 py-1 text-[11px] ${
+              task.quality_status === 'passed'
+                ? 'border-hud text-ink-soft'
+                : 'border-warning/50 bg-warning/10 text-warning-text'
+            }`}
+          >
+            质量 ·{' '}
+            {
+              {
+                passed: '评审通过',
+                failed: '评审未通过',
+                needs_human_review: '待人工复核',
+                not_evaluated: '未评估',
+              }[task.quality_status]
+            }
+          </span>
+        )}
         {status === 'pending' && (
           <button disabled={start.isPending} onClick={() => start.mutate()} className="btn">
             开始 ▸

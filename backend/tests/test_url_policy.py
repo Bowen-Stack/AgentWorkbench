@@ -1,4 +1,4 @@
-"""URL 策略分支回归（SEC-01/02 补充）：无主机、DNS 失败、IPv4-mapped、子域后缀."""
+"""URL 策略分支回归（补充）：无主机、DNS 失败、IPv4-mapped、子域后缀."""
 
 from __future__ import annotations
 

@@ -17,7 +17,7 @@
 | 文档 | 回答的问题 | 来源 |
 |---|---|---|
 | [README](../README.md) | 这是什么、怎么跑起来、现在能做到什么 | 本次重写 |
-| [PLAN.md](PLAN.md) | 设计说明书；代码注释里 `§x.y` 的出处 | **重建**（原文已丢失，按代码反推） |
+| [PLAN.md](PLAN.md) | 设计说明书 | **重建**（原文已丢失，按代码反推） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 系统由什么组成、如何运转、打算往哪里演进；决策记录 | 本次新建 |
 | [SECURITY.md](SECURITY.md) | 防什么、怎么防、现在还有哪些洞、怎样安全地配置 | 本次新建 |
 | [API.md](API.md) | HTTP 与 SSE 接口、事件目录、工具目录 | 本次新建（逐项对照代码） |
@@ -25,6 +25,9 @@
 | [AUDIT.md](AUDIT.md) | 85 项问题：证据、影响、修复方案、验收标准 | 本次新建（全部经过实测或探针验证） |
 | [ROADMAP.md](ROADMAP.md) | 先修什么、修到什么程度才算完成 | 本次新建 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 怎样参与、一个 PR 需要满足什么 | 本次新建 |
+| [EVAL.md](EVAL.md) | 三档评测（冒烟 / 真模型冒烟 / 真实任务对照）各能得出什么结论、哪些说法禁止 | 本次新建（口径） |
+| [02-design/langgraph-adoption.md](02-design/langgraph-adoption.md) | LangGraph 对照实现在状态管理、interrupt、可观测上的取舍与保留/回退规则 | S4 新增（实现边界） |
+| [02-design/adr-eval-status.md](02-design/adr-eval-status.md) | ADR：评测状态口径从单轴改为双轴（execution / quality）的原因、放弃项与边界 | S5 补齐（P0-1 口径） |
 | [audit/probes.py](audit/probes.py) | 体检用的 24 项探针，可重放 | 本次新建 |
 | [audit/osv_check.py](audit/osv_check.py) | 查询已安装 Python 包的已知漏洞 | 本次新建 |
 
@@ -50,7 +53,6 @@
 | `INJ-01` – `INJ-05` | 注入回归用例 | [SECURITY.md](SECURITY.md) 第 4 节 |
 | `ADR-000x` | 架构决策记录 | [ARCHITECTURE.md](ARCHITECTURE.md) 第 7 节 |
 | `M0` – `M3` | 已完成的里程碑 | [PLAN.md](PLAN.md) 第 13 节 |
-| `§x.y` | 设计说明书的章节号（代码注释引用） | [PLAN.md](PLAN.md)，对照表见其附录 C |
 
 ## 5. 还缺什么
 

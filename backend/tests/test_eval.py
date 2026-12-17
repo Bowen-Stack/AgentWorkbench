@@ -1,4 +1,4 @@
-"""评测 harness 确定性回归：离线 golden set 门禁 + 引用回访核验 + TEST-05 卫生."""
+"""评测 harness 确定性回归：离线 golden set 门禁 + 引用回访核验 + 卫生."""
 
 from __future__ import annotations
 
@@ -8,24 +8,53 @@ from pathlib import Path
 
 import httpx
 
-from agent_workbench.core.models import Citation, Result
+from agent_workbench.core.models import Citation, QualityStatus, Result
 from agent_workbench.eval.fixtures import serve_pages
 from agent_workbench.eval.golden import GOLDEN_SET, make_script
 from agent_workbench.eval.judge import OfflineJudge, verify_citations
-from agent_workbench.eval.runner import cleanup_eval_artifacts, gate, localize_task, run_offline
+from agent_workbench.eval.runner import (
+    CaseReport,
+    cleanup_eval_artifacts,
+    gate,
+    localize_task,
+    run_offline,
+)
 
 
 async def test_offline_golden_gate(tmp_path: Path) -> None:
     reports = await run_offline(tmp_path)
     assert len(reports) == len(GOLDEN_SET) >= 5
     assert all(r.completed for r in reports)
+    # 评审通过才计入 task_success；golden 脚本评审 approved=true
+    assert all(r.quality_status is QualityStatus.PASSED for r in reports)
+    assert all(r.task_success for r in reports)
     assert all(r.judge.score == 1.0 for r in reports)
     assert all(r.citations_total > 0 and r.citations_verified == r.citations_total for r in reports)
     assert gate(reports)
 
 
+def test_gate_rejects_quality_failed_even_when_execution_completed() -> None:
+    """核心回归：评审失败的任务即便 execution=COMPLETED 也不得计入成功/过门禁。"""
+    base = CaseReport(
+        task_id="g-fail",
+        completed=True,
+        judge=OfflineJudge().score(GOLDEN_SET[0], GOLDEN_SET[0].goal),
+        citations_verified=1,
+        citations_total=1,
+        quality_status=QualityStatus.FAILED,
+        task_success=False,
+    )
+    assert base.completed is True  # 执行轴：跑完了
+    assert base.task_success is False  # 质量轴：不算成功
+    assert not gate([base])
+
+    # 只验证双轴口径本身，不叠加 judge 均分门槛（min_mean=0）
+    passed = base.model_copy(update={"quality_status": QualityStatus.PASSED, "task_success": True})
+    assert gate([passed], min_mean=0.0)
+
+
 def test_golden_set_is_diverse() -> None:
-    """TEST-05：任务形态不再单一——多页依赖链与列表结构化页面必须在场."""
+    """任务形态不再单一——多页依赖链与列表结构化页面必须在场."""
     assert len({t.goal for t in GOLDEN_SET}) == len(GOLDEN_SET)
     assert any(len(t.required_citations) > 1 for t in GOLDEN_SET)
     assert any("<li>" in html for t in GOLDEN_SET for html in t.pages.values())

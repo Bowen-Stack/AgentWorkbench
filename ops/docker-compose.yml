@@ -30,12 +30,15 @@ services:
       AW_API_HOST: 0.0.0.0
       AW_API_KEY: ${AW_API_KEY:?set AW_API_KEY before running docker compose}
       # LLM（可选）：start-dev.ps1 已把 DASHSCOPE/DEEPSEEK 密钥派生为 AW_LLM_*，
-      # compose up 时插值注入容器；为空则容器内走 mock provider 离线兜底。
+      # compose up 时插值注入容器。容器绑定 0.0.0.0，代码默认拒绝「无 key 启动」；
+      # 离线演示需显式 AW_ALLOW_MOCK=true（start-dev.ps1 -Containers 在无 key 时自动补齐），
+      # 生产部署请提供 AW_LLM_API_KEY 并保持 AW_ALLOW_MOCK=false。
       AW_LLM_BASE_URL: ${AW_LLM_BASE_URL:-}
       AW_LLM_API_KEY: ${AW_LLM_API_KEY:-}
       AW_LLM_MODEL: ${AW_LLM_MODEL:-}
       AW_LLM_PROVIDER: ${AW_LLM_PROVIDER:-}
       AW_TOOL_PROTOCOL: ${AW_TOOL_PROTOCOL:-native}
+      AW_ALLOW_MOCK: ${AW_ALLOW_MOCK:-false}
     depends_on:
       sandbox-daemon:
         condition: service_healthy

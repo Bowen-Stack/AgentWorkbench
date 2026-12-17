@@ -30,7 +30,7 @@ export interface paths {
         };
         /**
          * Livez
-         * @description OBS-03：进程存活探针——能响应即存活，不检查任何依赖.
+         * @description 进程存活探针——能响应即存活，不检查任何依赖.
          */
         get: operations["livez_livez_get"];
         put?: never;
@@ -50,7 +50,7 @@ export interface paths {
         };
         /**
          * Readyz
-         * @description OBS-03：依赖就绪探针——DB 可写 + 总线 writer 存活；失败返回 503.
+         * @description 依赖就绪探针——DB 可写 + 总线 writer 存活；失败返回 503.
          */
         get: operations["readyz_readyz_get"];
         put?: never;
@@ -109,7 +109,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Task
-         * @description REL-03：仅终态任务可删；DB 行 + 内存状态清除，磁盘产物保留（gc 负责超期清理）.
+         * @description 仅终态任务可删；DB 行 + 内存状态清除，磁盘产物保留（gc 负责超期清理）.
          */
         delete: operations["delete_task_api_v1_tasks__task_id__delete"];
         options?: never;
@@ -145,7 +145,7 @@ export interface paths {
         put?: never;
         /**
          * Resume Task
-         * @description FUNC-04：续跑 interrupted 任务，已完成子任务不重跑.
+         * @description 续跑 interrupted 任务，已完成子任务不重跑.
          */
         post: operations["resume_task_api_v1_tasks__task_id__resume_post"];
         delete?: never;
@@ -256,6 +256,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/gc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gc
+         * @description 按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）.
+         */
+        post: operations["gc_api_v1_admin_gc_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -270,11 +290,30 @@ export interface components {
              */
             decision: "approve" | "reject";
         };
+        /** GcRequest */
+        GcRequest: {
+            /** Retention Days */
+            retention_days?: number | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * QualityStatus
+         * @description 质量轴：与执行轴正交，独立表达评审结论。
+         *
+         * 绝不再把质量结论塞回 TaskStatus——否则「流程跑完」与「质量合格」
+         * 混为一谈，污染评测成功率。取值双轴设计一致：
+         *
+         * - NOT_EVALUATED：尚未评审（run 模式无 Reviewer / 历史不可比较数据）
+         * - PASSED：评审通过
+         * - FAILED：达到最大评审轮次仍未通过
+         * - NEEDS_HUMAN_REVIEW：需人工介入（状态机择一，避免组合爆炸）
+         * @enum {string}
+         */
+        QualityStatus: "not_evaluated" | "passed" | "failed" | "needs_human_review";
         /** Task */
         Task: {
             /** Id */
@@ -291,6 +330,8 @@ export interface components {
             mode: "run" | "research";
             /** @default pending */
             status: components["schemas"]["TaskStatus"];
+            /** @default not_evaluated */
+            quality_status: components["schemas"]["QualityStatus"];
             /**
              * Created At
              * Format: date-time
@@ -317,6 +358,7 @@ export interface components {
         };
         /**
          * TaskStatus
+         * @description 执行轴：只描述流程是否跑完，不承载质量结论（双轴拆分）.
          * @enum {string}
          */
         TaskStatus: "pending" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
@@ -807,6 +849,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gc_api_v1_admin_gc_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GcRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

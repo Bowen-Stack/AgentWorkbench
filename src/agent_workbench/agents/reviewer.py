@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Protocol
+
 from pydantic import ValidationError
 
 from agent_workbench.agents.context import ContextProjector
@@ -13,6 +15,12 @@ from agent_workbench.core.models import EventType, Message, ReviewVerdict
 from agent_workbench.core.registry import ToolRegistry
 from agent_workbench.core.state import State
 from agent_workbench.llm.provider import LLMProvider, extract_json_object
+
+
+class ReviewerProtocol(Protocol):
+    """质量轴评审器协议：生产用 Reviewer（LLM），评测用 DeterministicReviewer（机械判据）。"""
+
+    async def review(self, state: State, draft: str) -> ReviewVerdict: ...
 
 
 class Reviewer:

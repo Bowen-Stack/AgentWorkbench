@@ -1,7 +1,7 @@
-"""MCP §1.4：MCP 工具 → Tool 适配器测试（P3_PLAN §1.3 步骤 1.4）.
+"""MCP：MCP 工具 → Tool 适配器测试（步骤 1.4）.
 
 验证 JSON Schema → pydantic 转换、参数校验、以及适配后的工具在 ToolRegistry
-里与 builtin 工具同构（走同一套 schema()/call() 治理链）。
+里与 builtin 工具同构（走同一套 schema/call 治理链）。
 """
 
 from __future__ import annotations

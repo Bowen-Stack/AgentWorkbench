@@ -1,7 +1,7 @@
-"""P1 轨道 B 回归（ARCH-02 / FUNC-04）：服务层 + 持久化 + interrupted + resume.
+"""轨道 B 回归：服务层 + 持久化 + interrupted + resume.
 
 覆盖：schema 迁移版本管理、启动标记 interrupted、resume 跳过已完成子任务
-（崩溃模拟 = 取消 runner）、重启后 SSE 回放、服务层 API  parity。
+（崩溃模拟 = 取消 runner）、重启后 SSE 回放、服务层 API parity。
 """
 
 from __future__ import annotations
@@ -22,11 +22,13 @@ from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
 from agent_workbench.core.models import (
     AgentEvent,
+    AgentPhase,
     AgentStats,
     EventType,
     LLMResponse,
     Message,
     Plan,
+    QualityStatus,
     Result,
     ReviewRecord,
     SubTask,
@@ -36,7 +38,12 @@ from agent_workbench.core.models import (
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider, research_script
 from agent_workbench.memory.checkpoint import CheckpointStore
-from agent_workbench.memory.persistence import MIGRATIONS, EventStore, TaskRepository
+from agent_workbench.memory.persistence import (
+    MIGRATIONS,
+    EventStore,
+    TaskRepository,
+    apply_migrations,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -143,6 +150,73 @@ async def test_schema_migration_versioning(tmp_path: Path, monkeypatch: pytest.M
         await repo.load(state.task.id)
 
 
+async def test_quality_status_migration_backfills_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """历史数据口径显式回填——带 REVIEW NOT PASSED 的旧 COMPLETED → failed，
+    其余旧 COMPLETED → not_evaluated（不可比较），不能冒充 passed。"""
+    db_path = tmp_path / "legacy.db"
+    v1_only = MIGRATIONS[:-1]  # 去掉 v2（质量轴）迁移，模拟旧库
+
+    async def write_legacy() -> None:
+        async with aiosqlite.connect(db_path) as db:
+            assert await apply_migrations(db) == len(v1_only)  # 建 v1 schema + schema_version 表
+            now = "2026-01-01T00:00:00+00:00"
+            await db.execute(
+                "INSERT INTO tasks (id, title, goal, mode, status, created_at, updated_at, "
+                "final_output, error, plan_json, results_json, review_json, agent_stats_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "failed-task",
+                    "t1",
+                    "g",
+                    "research",
+                    "completed",
+                    now,
+                    now,
+                    "未通过评审 [REVIEW NOT PASSED]\n...",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "{}",
+                ),
+            )
+            await db.execute(
+                "INSERT INTO tasks (id, title, goal, mode, status, created_at, updated_at, "
+                "final_output, error, plan_json, results_json, review_json, agent_stats_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "passed-task",
+                    "t2",
+                    "g",
+                    "research",
+                    "completed",
+                    now,
+                    now,
+                    "# 报告",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "{}",
+                ),
+            )
+            await db.commit()
+
+    monkeypatch.setattr("agent_workbench.memory.persistence.MIGRATIONS", v1_only)
+    await write_legacy()
+    monkeypatch.undo()
+
+    # 升级到含 v2 的代码：迁移应原地加列并回填
+    repo = TaskRepository(db_path)
+    failed = await repo.load("failed-task")
+    passed = await repo.load("passed-task")
+    assert failed is not None and passed is not None
+    assert failed.task.quality_status is QualityStatus.FAILED
+    assert passed.task.quality_status is QualityStatus.NOT_EVALUATED  # 不可比较，不冒充 passed
+
+
 async def test_repository_roundtrip_and_interrupted_marking(tmp_path: Path) -> None:
     repo = TaskRepository(tmp_path / "state.db")
     running = State(task=Task(title="r", goal="g", mode="research"))
@@ -233,7 +307,7 @@ async def test_checkpoint_seq_is_monotonic_not_steps(tmp_path: Path) -> None:
 
 
 async def test_checkpoint_redacts_secrets_before_persisting(tmp_path: Path) -> None:
-    """SEC-13：checkpoint 含 messages/final_output，落盘前必须脱敏，密钥不明文进 SQLite."""
+    """checkpoint 含 messages/final_output，落盘前必须脱敏，密钥不明文进 SQLite."""
     checkpoint = CheckpointStore(tmp_path / "ck.db")
     state = State(task=Task(title="t", goal="g"))
     state.messages = [
@@ -257,7 +331,7 @@ async def test_checkpoint_redacts_secrets_before_persisting(tmp_path: Path) -> N
 
 
 async def test_repository_redacts_final_output_before_persisting(tmp_path: Path) -> None:
-    """SEC-13：任务仓库落盘同样脱敏 final_output/plan/results 里的密钥."""
+    """任务仓库落盘同样脱敏 final_output/plan/results 里的密钥."""
     repo = TaskRepository(tmp_path / "repo.db")
     state = State(task=Task(title="t", goal="g"))
     state.final_output = "报告含 token = " + "ghp_" + "a" * 36
@@ -312,7 +386,7 @@ async def test_startup_marks_interrupted_and_replays_events(tmp_path: Path) -> N
         assert "event: task.cancelled" in body
 
 
-# ---- 崩溃 → 重启 → resume（FUNC-04 验收） ----
+# ---- 崩溃 → 重启 → resume（验收） ----
 
 
 async def _crash_after_first_subtask(settings: Settings, provider: _GatedCoderProvider) -> str:
@@ -503,6 +577,90 @@ async def test_concurrent_resume_single_runner(tmp_path: Path) -> None:
         assert codes == [200, 409]
         # 只有一个 runner（未被第二个覆盖成孤儿）
         assert len(app.state.service.runners) == 1
+
+
+async def test_resume_hydrates_full_checkpoint_over_stale_repository_row(tmp_path: Path) -> None:
+    """双源一致性：仓库行缺少 plan/results/review 等时，恢复必须取 checkpoint 全量快照."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    checkpoint = CheckpointStore(settings.checkpoint_db)
+
+    full = State(task=Task(title="t", goal="g", mode="research"))
+    full.plan = _sample_plan()
+    full.results = [Result(subtask_id="s1", agent="researcher", summary="s", content="c1")]
+    full.review = ReviewRecord(rounds=1, approved=True, comments="ok")
+    full.agent_stats = {"supervisor": AgentStats(steps=3, tokens=222)}
+    full.messages = [Message(role="user", content="hello")]
+    full.artifacts = ["x.txt"]
+    full.steps = 3
+    full.tokens_used = 222
+    full.phase = AgentPhase.RUNNING
+    full.task.quality_status = QualityStatus.PASSED
+    full.set_status(TaskStatus.RUNNING)
+    await checkpoint.save(full)
+
+    # 仓库行是陈旧的：只有任务元信息，没有 plan/results/review/agent_stats
+    stale = State(
+        task=Task(id=full.task.id, title="t", goal="g", mode="research", status=TaskStatus.RUNNING)
+    )
+    await repo.save(stale)
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        state = app.state.states[full.task.id]
+        assert state.task.status is TaskStatus.INTERRUPTED
+        assert state.phase is AgentPhase.PENDING
+        assert state.plan == full.plan
+        assert [r.subtask_id for r in state.results] == ["s1"]
+        assert state.review == full.review
+        assert state.agent_stats["supervisor"].tokens == 222
+        assert state.messages == full.messages
+        assert state.artifacts == ["x.txt"]
+        assert state.steps == 3
+        assert state.tokens_used == 222
+        assert state.task.quality_status is QualityStatus.PASSED
+
+        # resume 后仍保留完整状态，且任务能正常跑完
+        resumed = await client.post(f"/api/v1/tasks/{full.task.id}/resume")
+        assert resumed.status_code == 200
+
+        async def _completed() -> bool:
+            return app.state.states[full.task.id].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        final = app.state.states[full.task.id]
+        assert final.plan == full.plan
+        assert [r.subtask_id for r in final.results] == ["s1", "s2"]
+
+
+async def test_runner_escaped_exception_falls_to_failed_terminal_state(tmp_path: Path) -> None:
+    """兜底：runner 逃逸异常不能留下永久 RUNNING，必须落 FAILED 并持久化."""
+
+    class _CrashingStack:
+        async def run(self, state: State) -> State:
+            raise RuntimeError("boom escaped guard")
+
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        app.state.service._build_stack = lambda mode, tid: _CrashingStack()  # type: ignore[method-assign]
+        created = await client.post(
+            "/api/v1/tasks", json={"title": "t", "goal": "g", "mode": "research"}
+        )
+        tid = created.json()["id"]
+        assert (await client.post(f"/api/v1/tasks/{tid}/start")).status_code == 200
+
+        async def _failed() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.FAILED
+
+        await _wait_for(_failed)
+        state = app.state.states[tid]
+        assert state.error is not None and "runner crashed" in state.error
+
+        async def _persisted_failed() -> bool:
+            row = await app.state.container.repository.load(tid)
+            return row is not None and row.task.status is TaskStatus.FAILED
+
+        await _wait_for(_persisted_failed)
 
 
 # ---- 事件持久化 / 重启回放 / 服务层 parity ----

@@ -6,7 +6,7 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        /* FE-03: split heavy vendors so no single chunk exceeds the 500 kB budget. */
+        /* split heavy vendors so no single chunk exceeds the 500 kB budget. */
         codeSplitting: {
           groups: [
             {

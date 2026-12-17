@@ -1,6 +1,6 @@
 """轨迹保留策略：统一走 `Settings.retention_days`（C-H-004 修复）.
 
-生产清理路径唯一：`TaskService.gc()`（周期任务 + CLI `agent-workbench gc`）。
+生产清理路径唯一：`TaskService.gc`（周期任务 + CLI `agent-workbench gc`）。
 本模块不再读取独立的 `AW_TRACE_RETENTION_DAYS`——它从未接入生产清理，只会造成
 “配置了但无效”的误配置面。旧部署若设置了该变量，pydantic-settings 的
 extra=forbid 会在启动时报 unknown env var，提醒清理。

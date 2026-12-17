@@ -1,4 +1,4 @@
-"""P1 安全收口回归：SEC-05 任务内可见 / SEC-06 报告版本化 / SEC-08 容器加固 / SEC-09 绑定护栏."""
+"""安全收口回归：任务内可见 / 报告版本化 / 容器加固 / 绑定护栏."""
 
 from __future__ import annotations
 
@@ -16,7 +16,11 @@ from agent_workbench.config import Settings
 from agent_workbench.core.models import ToolCall
 from agent_workbench.core.registry import ToolContext, ToolRegistry
 from agent_workbench.security.redact import redact_storage_payload
-from agent_workbench.tools.builtin.artifacts import ListArtifactsTool, ReadArtifactTool
+from agent_workbench.tools.builtin.artifacts import (
+    ListArtifactsTool,
+    ReadArtifactTool,
+    resolve_safe,
+)
 from agent_workbench.tools.builtin.write_report import WriteReportTool
 from agent_workbench.tools.sandbox.runner import SandboxRunPythonTool
 
@@ -30,6 +34,23 @@ def _artifact_registry(tmp_path: Path) -> ToolRegistry:
     registry.register(ListArtifactsTool(tmp_path))
     registry.register(WriteReportTool(tmp_path))
     return registry
+
+
+def test_resolve_safe_tolerates_windows_extended_length_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows resolve() 对已存在路径可能带 \\\\?\\ 前缀，不应被误判为越界."""
+    real_resolve = Path.resolve
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        resolved = real_resolve(self, strict)
+        if self.name == "sandbox":
+            return Path("\\\\?\\" + str(resolved))
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    target = resolve_safe(tmp_path, "task/sandbox")
+    assert target == tmp_path.resolve() / "task" / "sandbox"
 
 
 async def test_read_artifact_scoped_to_task(tmp_path: Path) -> None:
@@ -181,7 +202,7 @@ async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.Mon
     assert captured["cap_drop"] == ["ALL"]
     assert captured["pids_limit"] == 128
     assert captured["security_opt"] == ["no-new-privileges"]
-    # SEC-08：IPC 命名空间隔离 + 文件句柄/进程数上限
+    # IPC 命名空间隔离 + 文件句柄/进程数上限
     assert captured["ipc_mode"] == "private"
     assert captured["ulimits"][0]["name"] == "nofile"
     # C-E-002：仅使用随机命名卷，不得把宿主机 bind 路径交给 daemon
@@ -195,8 +216,12 @@ async def test_docker_container_hardened(tmp_path: Path, monkeypatch: pytest.Mon
 def test_non_loopback_bind_requires_api_key() -> None:
     with pytest.raises(ValidationError, match="AW_API_KEY"):
         Settings(api_host="0.0.0.0", llm_api_key=None)
-    settings = Settings(api_host="0.0.0.0", api_key="k", llm_api_key=None)
+    # 对外绑定 + 显式接受离线 mock 时才允许无 LLM key
+    settings = Settings(api_host="0.0.0.0", api_key="k", llm_api_key=None, allow_mock=True)
     assert settings.api_key is not None
+    # 对外绑定、有入站 key 但无 LLM key 且未显式允许 mock：启动拒绝
+    with pytest.raises(ValidationError, match="AW_ALLOW_MOCK"):
+        Settings(api_host="0.0.0.0", api_key="k", llm_api_key=None)
 
 
 async def test_api_key_middleware(tmp_path: Path) -> None:

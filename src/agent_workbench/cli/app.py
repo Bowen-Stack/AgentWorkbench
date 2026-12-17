@@ -1,4 +1,4 @@
-"""Typer CLI（§1.3 thin client）：httpx 调本地 API + SSE 渲染 Rich 面板.
+"""Typer CLI（thin client）：httpx 调本地 API + SSE 渲染 Rich 面板.
 
 启动时探活 /healthz，检测不到本地 API 则自动拉起 uvicorn 子进程并复用。
 """

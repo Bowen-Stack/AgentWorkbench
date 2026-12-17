@@ -1,4 +1,4 @@
-"""Tool 基类（§5.2.4）：schema + risk + allowed_roles + timeout."""
+"""Tool 基类：schema + risk + allowed_roles + timeout."""
 
 from __future__ import annotations
 

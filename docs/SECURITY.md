@@ -1,11 +1,11 @@
 # 安全
 
 > 前提：**网页内容不可信**。分层设防，每层有确定性回归用例。
-> 本文按 P0 修复后的现状描述；未关闭的缺口明确列出，不冒充已防御。
+> 本文按当前代码现状描述；未关闭的缺口明确列出，不冒充已防御。
 
 ## 1. 使用之前必读
 
-- 默认配置面向**回环地址单机使用**。把 API 绑定到非回环地址而不设认证是危险的（SEC-09，P1 收口）。
+- 默认配置面向**回环地址单机使用**。把 API 绑定到非回环地址时必须配置 `AW_API_KEY`，否则启动即拒绝（SEC-09）；单密钥认证不提供多用户/租户隔离。
 - 配置真实 LLM key 后，模型生成的代码可能源自被投毒网页：沙箱必须用 docker 模式；
   `local` 模式在配置真实 key 时**启动即拒绝**，除非显式 `AW_ALLOW_INSECURE_SANDBOX=true`（P0 SEC-07）。
 - 人工审批是高风险动作的唯一闸门：审批条现在展示脱敏后的完整参数与风险等级，
@@ -29,7 +29,7 @@
 |---|---|---|---|---|
 | L1 净化 + 数据框架 | 去 script/style/控制字符；`<untrusted_source>` 包裹 + 伪造闭合标签转义；提示词不可信规则；**agent 间数据传递同样加框架**（SEC-10） | `security/sanitize.py`、`agents/context.py` | INJ-04 + INJ-06 | 有效；正则净化可绕过（SEC-12，P2） |
 | L2 浏览器只读 + URL 策略 | 只读工具白名单；http/https only；DNS 解析后拒回环/私有/链路本地/保留/组播；域白名单子域后缀匹配；**CDP Fetch 逐请求拦截含重定向链** | `security/url_policy.py`、`tools/browser/playwright.py` | SEC-01/02 三用例 | P0 已收口；DNS rebinding TOCTOU 为已知残留 |
-| L3 人工审批 | fail-closed（默认超时=任务 failed；`AW_APPROVAL_TIMEOUT_ACTION=reject` 可跳过该次调用）；单 pending 新替旧；载荷带脱敏参数 + 真实 risk_level；`approval.decided` 记录决定与操作者；前端二次确认 | `core/approval.py` | INJ-02 + SEC-04 + FUNC-10 用例 | P0/P1 已收口 |
+| L3 人工审批 | fail-closed（默认超时=任务 failed；`AW_APPROVAL_TIMEOUT_ACTION=reject` 可跳过该次调用）；单 pending 新替旧；载荷**键名 + 字符串值级秘密掩码** + 真实 risk_level；`approval.decided` 记录决定与操作者；前端二次确认 | `core/approval.py`、`security/redact.py` | INJ-02 + SEC-04 + FUNC-10 用例 | 基本收口；pending 仅进程内存，重启后未决审批丢失（任务中断、恢复时重新请求，fail-closed）；operator 固定记为 `user` |
 | L4 出网检测 | 参数启发式（长 hex / 大 base64 等） | `security/egress.py` | INJ-03 | 有效但误报计入注入拦截（SEC-11，P2） |
 | L5 角色白名单 | 注册表先于执行拒绝越权；schema 也按角色裁剪 | `core/registry.py` | INJ-01 | 有效 |
 | L6 代码沙箱 | docker：network=none、只读根、tmpfs、内存/CPU/pids 上限、非 root、cap_drop ALL、no-new-privileges、超时 kill、用完即删；task_id 由 ToolContext 注入（模型不可提供）+ resolve_safe | `tools/sandbox/runner.py` | 禁网用例（CI 实际执行，镜像 digest 固定）+ SEC-03/08 用例 | P0/P1 已收口 |
@@ -73,8 +73,17 @@ AW_API_HOST=127.0.0.1
 # 绝不设置 AW_ALLOW_INSECURE_SANDBOX=true，除非你清楚后果
 ```
 
-## 7. 未关闭缺口
+## 7. 未关闭缺口与边界
 
-P0/P1/P2 安全项已全部关闭（SEC-01 ~ SEC-15，详见 AUDIT.md 第 6 节）。剩余工作为持续加固与 P3 产品化决策：
-正则净化替换为真解析器后的边界复测、出网检测误报率优化、轨迹保留策略运营化、多用户场景下的威胁模型重评等。
-详见 ROADMAP.md 第 6 节。
+以下缺口仍然存在，按 ROADMAP 继续处理，不宣称“安全项全部关闭”：
+
+- **L1 净化仍是正则实现**（SEC-12）：可被构造输入绕过，计划替换为真正的 HTML 解析器；
+- **L4 出网检测是启发式**（SEC-11）：存在误报与漏报，命中只作为一道启发式闸门；
+- **审批状态与身份**：pending 只在进程内存中；`operator` 目前固定写 `"user"`，没有多用户身份体系；
+- **单机单用户**：API 认证仅是可选单 API key，无租户隔离；
+- **MCP 信任边界**：stdio MCP server 是受信任的扩展代码，六层防线约束的是模型发起的工具调用；
+  子进程只继承最小白名单环境变量（`mcp/transport.py::minimal_subprocess_env`），不会拿到父进程的
+  LLM API key，但 server 自身进程行为不在沙箱内；
+- 轨迹保留、依赖与镜像持续更新等运营项。
+
+详见 [AUDIT.md](AUDIT.md) 与 [ROADMAP.md](ROADMAP.md)。

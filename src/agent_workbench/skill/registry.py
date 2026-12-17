@@ -1,4 +1,4 @@
-"""SkillRegistry（P3 §2.3）：统一管理 Skill 的加载、去重、关联工具.
+"""SkillRegistry：统一管理 Skill 的加载、去重、关联工具.
 
 - 加载：从配置目录扫描，单个失败 fail-closed（不静默降级）。
 - 去重：同名 Skill 后者覆盖前者（后加载优先），并记录来源便于审计。

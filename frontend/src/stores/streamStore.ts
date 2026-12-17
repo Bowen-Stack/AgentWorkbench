@@ -9,11 +9,11 @@ interface StreamState {
   events: AgentEvent[]
   lastSeq: number
   terminal: boolean
-  /** FE-08: last connection error, surfaced in the UI while reconnecting. */
+  /** last connection error, surfaced in the UI while reconnecting. */
   error: string | null
   /** M9: set when a sequence gap is detected (server dropped events for a slow client). */
   gap: boolean
-  /** AW-05: incremented on resume to force useSSE effect re-run and reconnect. */
+  /** incremented on resume to force useSSE effect re-run and reconnect. */
   reconnectCounter: number
   setConnection: (state: ConnectionState) => void
   setError: (error: string | null) => void

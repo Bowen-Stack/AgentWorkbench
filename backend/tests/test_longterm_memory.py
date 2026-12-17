@@ -1,9 +1,12 @@
-"""长期记忆 + 轻量检索测试（P3 §6）：分层存取 / n-gram 相似度 / 检索排序."""
+"""长期记忆 + 轻量检索测试：分层存取 / n-gram 相似度 / 检索排序."""
 
 from __future__ import annotations
 
+import sqlite3
+from datetime import timedelta
 from pathlib import Path
 
+from agent_workbench.core.models import utcnow
 from agent_workbench.memory.longterm import LongTermMemory, MemoryItem
 from agent_workbench.memory.retrieval import jaccard, recall, retrieve, score
 
@@ -68,3 +71,62 @@ async def test_recall_reads_from_store(tmp_path: Path) -> None:
     result = await recall(memory, "多 Agent 框架", limit=1)
     assert len(result) == 1
     assert "多 Agent" in result[0].content
+
+
+async def test_memory_capacity_limit_evicts_oldest(tmp_path: Path) -> None:
+    memory = LongTermMemory(tmp_path / "mem.db", max_items=2)
+    base = utcnow()
+    for index in range(3):
+        await memory.add(
+            MemoryItem(content=f"item-{index}", created_at=base + timedelta(seconds=index))
+        )
+    assert [item.content for item in await memory.all()] == ["item-2", "item-1"]
+
+
+async def test_memory_ttl_filters_expired_entries(tmp_path: Path) -> None:
+    memory = LongTermMemory(tmp_path / "mem.db", ttl_days=1)
+    now = utcnow()
+    await memory.add(MemoryItem(content="过期条目", created_at=now - timedelta(days=2)))
+    await memory.add(MemoryItem(content="有效条目", created_at=now))
+    items = await memory.all()
+    assert [item.content for item in items] == ["有效条目"]
+    assert items[0].expires_at is not None
+
+
+async def test_memory_namespaces_are_isolated(tmp_path: Path) -> None:
+    db = tmp_path / "mem.db"
+    alice = LongTermMemory(db, user_id="alice")
+    bob = LongTermMemory(db, user_id="bob")
+    await alice.add(MemoryItem(content="alice 的结论"))
+    await bob.add(MemoryItem(content="bob 的结论"))
+    assert [item.content for item in await alice.all()] == ["alice 的结论"]
+    assert [item.content for item in await bob.all()] == ["bob 的结论"]
+    bob_item = (await bob.all())[0]
+    await alice.remove(bob_item.id)  # 跨命名空间删除不生效
+    assert len(await bob.all()) == 1
+    # recall 只能检索到本命名空间的条目，绝不返回其他命名空间的数据
+    recalled = await recall(alice, "bob 的结论")
+    assert all(item.content != "bob 的结论" for item in recalled)
+    assert all(item.user_id == "alice" for item in recalled)
+
+
+async def test_legacy_schema_is_migrated_in_place(tmp_path: Path) -> None:
+    db = tmp_path / "mem.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE memory_items (id TEXT PRIMARY KEY, content TEXT NOT NULL, task_id TEXT, "
+        "agent TEXT, tags_json TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO memory_items VALUES ('old-1', '旧数据', NULL, NULL, '[]', ?)",
+        (utcnow().isoformat(),),
+    )
+    conn.commit()
+    conn.close()
+    memory = LongTermMemory(db)
+    items = await memory.all()
+    assert [item.id for item in items] == ["old-1"]
+    assert items[0].user_id is None
+    assert items[0].expires_at is None
+    await memory.add(MemoryItem(content="新数据"))
+    assert len(await memory.all()) == 2

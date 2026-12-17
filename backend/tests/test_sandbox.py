@@ -1,7 +1,7 @@
 """沙箱测试：local 降级模式确定性验证；docker 模式需 daemon（不可用则 skip）.
 
 docker 模式的禁网/只读/资源上限断言在 daemon 可用时执行；
-本机无 daemon 时按计划书 §15 走 local 降级（能力降级已在工具输出中声明）。
+本机无 daemon 时按计划书走 local 降级（能力降级已在工具输出中声明）。
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""P2 出口门禁·压力复检（REL-03）：连续跑 N 个任务后内存回落稳定、统计接口 P95 达标.
+"""出口门禁·压力复检：连续跑 N 个任务后内存回落稳定、统计接口 P95 达标.
 
 用法（仓库根目录）：
     .venv/Scripts/python.exe ops/stress_check.py [--tasks 30] [--max-growth-kb 2048] [--p95-ms 50]

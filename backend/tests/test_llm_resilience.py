@@ -1,4 +1,4 @@
-"""真实模型韧性与审批策略回归（FUNC-07 / FUNC-10）."""
+"""真实模型韧性与审批策略回归."""
 
 from __future__ import annotations
 

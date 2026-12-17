@@ -1,4 +1,4 @@
-"""内置只读工具：artifact 读取 / 目录列举（§5.2.4 绑定表）."""
+"""内置只读工具：artifact 读取 / 目录列举（绑定表）."""
 
 from __future__ import annotations
 
@@ -27,9 +27,26 @@ def _is_internal(path: Path) -> bool:
     return path.name in _INTERNAL_NAMES or path.suffix in _INTERNAL_SUFFIXES
 
 
+def _resolve_canonical(path: Path) -> Path:
+    """规范化 resolve 结果，剥离 Windows 扩展长度前缀（``\\\\?\\``）.
+
+    Windows 上 ``Path.resolve()`` 对「刚好存在」的路径可能返回带 ``\\\\?\\``
+    前缀的形式（对不存在路径则不带），同一根目录下的父子路径会因此前缀不一致
+    而误判为越界；统一剥离后再做包含关系比较。
+    """
+    resolved = path.resolve()
+    text = str(resolved)
+    if text.startswith("\\\\?\\"):
+        stripped = text[4:]
+        if stripped[:4].upper() == "UNC\\":
+            stripped = "\\\\" + stripped[4:]
+        resolved = Path(stripped)
+    return resolved
+
+
 def resolve_safe(root: Path, relative: str) -> Path:
-    root = root.resolve()
-    target = (root / relative).resolve()
+    root = _resolve_canonical(root)
+    target = _resolve_canonical(root / relative)
     if not target.is_relative_to(root):
         raise ValueError(f"path escapes artifacts root: {relative}")
     return target

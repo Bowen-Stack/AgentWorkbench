@@ -437,7 +437,7 @@ async def test_completed_results_survive_sibling_failure(tmp_path: Path) -> None
     state = State(task=Task(title="t", goal="g"))
     with pytest.raises(RuntimeError, match="boom"):
         await scheduler.execute(state, subtasks)
-    # FUNC-02：已完成的兄弟结果逐条写回，不因失败丢弃
+    # 已完成的兄弟结果逐条写回，不因失败丢弃
     assert [r.subtask_id for r in state.results] == ["s1"]
 
 
@@ -454,7 +454,7 @@ async def test_scheduler_accepts_dependency_completed_in_prior_run(tmp_path: Pat
 
 
 async def test_longterm_memory_injected_into_planning_view(tmp_path: Path) -> None:
-    """P3 §6：相关历史记忆在规划前注入 supervisor 视图（且不干扰 role 路由）."""
+    """相关历史记忆在规划前注入 supervisor 视图（且不干扰 role 路由）."""
     memory = LongTermMemory(tmp_path / "mem.db")
     await memory.add(
         MemoryItem(content="历史经验：多 Agent 框架选型应优先验证工具治理", agent="supervisor")
@@ -479,7 +479,7 @@ async def test_longterm_memory_injected_into_planning_view(tmp_path: Path) -> No
 
 
 async def test_longterm_memory_persisted_on_completion(tmp_path: Path) -> None:
-    """P3 §6：任务定稿后，结论摘要沉淀为长期记忆."""
+    """任务定稿后，结论摘要沉淀为长期记忆."""
     memory = LongTermMemory(tmp_path / "mem.db")
     provider = MockProvider(by_role=research_script())
     supervisor, bus, _ = await _stack(tmp_path, provider, longterm_memory=memory)

@@ -1,4 +1,4 @@
-"""Prompt 评测快照对比单测（P3 §3.2）."""
+"""Prompt 评测快照对比单测."""
 
 from __future__ import annotations
 

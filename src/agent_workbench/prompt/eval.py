@@ -1,4 +1,4 @@
-"""Prompt 评测（P3 §3.2）：版本快照对比.
+"""Prompt 评测：版本快照对比.
 
 诚实口径（沿用项目既有 golden set 口径）：
 - **离线对比**：MockProvider 脚本化输出与 prompt 版本无关，离线对比验证的是

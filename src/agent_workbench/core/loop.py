@@ -1,4 +1,4 @@
-"""编排循环（§5.2）：AgentRunner 工具循环 + Orchestrator 单 Agent 入口.
+"""编排循环：AgentRunner 工具循环 + Orchestrator 单 Agent 入口.
 
 AgentRunner 是多 Agent 共享的步进引擎：LLM → 工具调用（白名单 + 高风险审批）→ 写回。
 终止条件：最终回答 / 预算耗尽 / 最大步数 / 审批超时 / 取消。
@@ -26,6 +26,7 @@ from agent_workbench.core.run_context import (
 )
 from agent_workbench.core.state import State
 from agent_workbench.security.egress import check_arguments
+from agent_workbench.security.sanitize import frame_tool_result
 
 if TYPE_CHECKING:
     from agent_workbench.core.approval import ApprovalGate
@@ -38,7 +39,7 @@ GENERIC_SYSTEM_PROMPT = (
 
 
 class AgentRunner:
-    def __init__(  # noqa: PLR0913, PLR0917 -- ARCH-03 RunContext 收口后消除
+    def __init__(  # noqa: PLR0913, PLR0917 -- RunContext 收口后消除
         self,
         provider: LLMProvider,
         registry: ToolRegistry,
@@ -108,7 +109,7 @@ class AgentRunner:
                         payload={"name": call.name, "role": self._role, "reason": call.error},
                     )
                     await self._publish_tool_outcome(state, call, agent)
-                    await self._append_tool_message(messages, call.error, call.id)
+                    await self._append_tool_message(messages, call.name, call.error, call.id)
                     continue
 
                 tool = self._registry.get(call.name)
@@ -116,7 +117,7 @@ class AgentRunner:
                 # L19：已置位的调用（如回放注入的错误）不进入审批，直接短路
                 if call.error is not None:
                     await self._publish_tool_outcome(state, call, agent)
-                    await self._append_tool_message(messages, call.error, call.id)
+                    await self._append_tool_message(messages, call.name, call.error, call.id)
                     continue
                 if tool is not None and tool.risk == "high" and self._role in tool.allowed_roles:
                     status = await self._gate.request(state, call, agent)
@@ -125,14 +126,16 @@ class AgentRunner:
                             call.error = "approval timeout: call skipped"
                             call.error_code = ToolErrorCode.TIMEOUT
                             await self._publish_tool_outcome(state, call, agent)
-                            await self._append_tool_message(messages, call.error, call.id)
+                            await self._append_tool_message(
+                                messages, call.name, call.error, call.id
+                            )
                             continue
                         raise ApprovalTimeoutError(f"approval timeout for '{call.name}'")
                     if status == "rejected":
                         call.error = "approval rejected"
                         call.error_code = ToolErrorCode.APPROVAL_REJECTED
                         await self._publish_tool_outcome(state, call, agent)
-                        await self._append_tool_message(messages, call.error, call.id)
+                        await self._append_tool_message(messages, call.name, call.error, call.id)
                         continue
 
                 result = await self._registry.call(
@@ -148,12 +151,13 @@ class AgentRunner:
                 await self._publish_tool_outcome(state, result, agent)
                 await self._append_tool_message(
                     messages,
+                    result.name,
                     result.result if result.result is not None else (result.error or ""),
                     result.id,
                 )
 
     async def _generate(self, state: State, messages: list[Message], agent: str) -> LLMResponse:
-        """token 级流式生成（P3 §4），把增量推给前端，累计成完整 LLMResponse.
+        """token 级流式生成，把增量推给前端，累计成完整 LLMResponse.
 
         每收到一段增量（delta），发一条 `agent.stream` 事件携带该段文本；前端据此
         实时渲染生成过程。流结束后返回完整 response，后续工具调用/记账逻辑不变。
@@ -188,12 +192,19 @@ class AgentRunner:
         return content[:head] + f"\n…[truncated, total {len(content)} chars]\n" + content[-tail:]
 
     async def _append_tool_message(
-        self, messages: list[Message], content: str, tool_call_id: str
+        self, messages: list[Message], tool_name: str, content: str, tool_call_id: str
     ) -> None:
-        """追加一条 tool 消息，内容经 M11 字符预算截断."""
+        """追加一条 tool 消息：先做字符预算截断，再包进不可信数据框架.
+
+        工具输出（网页 / 文件 / MCP / 沙箱）都是外部数据，统一经 frame_tool_result
+        转义 `< > &` 并标注来源，模型侧无法伪造闭合标签逃逸框架。
+        """
+        truncated = self._truncate_tool_result(content)
         messages.append(
             Message(
-                role="tool", content=self._truncate_tool_result(content), tool_call_id=tool_call_id
+                role="tool",
+                content=frame_tool_result(tool_name, truncated),
+                tool_call_id=tool_call_id,
             )
         )
 
@@ -219,7 +230,7 @@ class AgentRunner:
 class Orchestrator:
     """单 Agent 入口（run 命令）；多 Agent 工作流见 agents/supervisor.py."""
 
-    def __init__(  # noqa: PLR0913, PLR0917 -- ARCH-03 RunContext 收口后消除
+    def __init__(  # noqa: PLR0913, PLR0917 -- RunContext 收口后消除
         self,
         provider: LLMProvider,
         registry: ToolRegistry,

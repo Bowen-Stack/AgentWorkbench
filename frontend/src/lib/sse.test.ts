@@ -9,7 +9,7 @@ function collect(chunks: string[], finish = true): SSEMessage[] {
   return messages
 }
 
-describe('SSEParser (FE-08, WHATWG event stream rules)', () => {
+describe('SSEParser (WHATWG event stream rules)', () => {
   it('parses a simple data frame', () => {
     expect(collect(['data: hello\n\n'])).toEqual([
       { event: 'message', data: 'hello', id: '', retry: undefined },

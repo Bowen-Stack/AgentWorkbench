@@ -1,4 +1,4 @@
-"""Skill 加载器（P3 §2.1）：从目录解析 SKILL.md，fail-closed.
+"""Skill 加载器：从目录解析 SKILL.md，fail-closed.
 
 frontmatter 解析自研（不引 PyYAML）：
 - 只支持扁平的 `key: value` 标量与 `list`（缩进 `- item`），够 Skill 元数据用。

@@ -1,13 +1,15 @@
 /**
- * ARCH-09: API shapes are derived from the FastAPI OpenAPI schema via
+ * API shapes are derived from the FastAPI OpenAPI schema via
  * `npm run types:generate` (openapi-typescript → ./api-types.ts).
  * Only types the schema does not describe (SSE payloads, the untyped /stats
  * dict, frontend projections) are declared here by hand.
  */
 import type { components } from './api-types'
 
-/** Backend enum — now includes `interrupted` (P1 resume support). */
+/** Backend enum — now includes `interrupted` (resume support). */
 export type TaskStatus = components['schemas']['TaskStatus']
+/** 质量轴：与执行轴正交，评审未通过不得当作任务成功。 */
+export type QualityStatus = components['schemas']['QualityStatus']
 export type TaskMode = components['schemas']['Task']['mode']
 
 /**
@@ -36,7 +38,7 @@ export interface ToolCall {
   tokens?: number | null
 }
 
-/** SSE `data:` payload (backend AgentEvent.model_dump_json()). */
+/** SSE `data:` payload (backend AgentEvent.model_dump_json). */
 export interface AgentEvent {
   id: string
   task_id: string
@@ -47,7 +49,7 @@ export interface AgentEvent {
   ts: string
 }
 
-/** /api/v1/stats returns an untyped dict; keep in sync with backend State.stats(). */
+/** /api/v1/stats returns an untyped dict; keep in sync with backend State.stats. */
 export interface RecentEvent {
   task_id: string
   type: string

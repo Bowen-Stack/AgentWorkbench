@@ -1,4 +1,4 @@
-"""分模块覆盖率门禁（TEST-01 / P1 出口）：整体 ≥85，core 与 security ≥95，适配层 ≥80.
+"""分模块覆盖率门禁（/ 出口）：整体 ≥85，core 与 security ≥95，适配层 ≥80.
 
 读取 pytest --cov-report=json 产出的 coverage.json；CI 与本地复检共用。
 """

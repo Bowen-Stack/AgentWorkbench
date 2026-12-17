@@ -196,7 +196,7 @@ describe('useSSE', () => {
   })
 })
 
-describe('useSSE spec compliance (FE-08)', () => {
+describe('useSSE spec compliance', () => {
   it('joins multi-line data: fields with newlines before parsing', async () => {
     const json = JSON.stringify(event(1, 'task.completed'))
     const split = json.indexOf(',', Math.floor(json.length / 2)) + 1

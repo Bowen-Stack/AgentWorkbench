@@ -1,4 +1,4 @@
-"""Skill 端到端集成测试（P3 §2.2）：注入编排循环后全链路可跑.
+"""Skill 端到端集成测试：注入编排循环后全链路可跑.
 
 用 MockProvider 离线确定性验证：
 1. Skill 知识注入 system prompt，AgentRunner 仍完整跑通（正交无侵入）。

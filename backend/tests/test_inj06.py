@@ -1,4 +1,4 @@
-"""INJ-06（SEC-10）：agent 间数据传递的不可信框架——伪造闭合标签不能逃逸."""
+"""agent 间数据传递的不可信框架——伪造闭合标签不能逃逸."""
 
 from __future__ import annotations
 

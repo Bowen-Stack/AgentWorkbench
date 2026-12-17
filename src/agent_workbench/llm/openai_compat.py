@@ -1,6 +1,6 @@
-"""OpenAI 兼容 Provider（openai 1.x API，§5.3）.
+"""OpenAI 兼容 Provider（openai 1.x API）.
 
-双通道（§5.2.6）：native tool_calls / json 文本解析，由 protocol 参数切换。
+双通道：native tool_calls / json 文本解析，由 protocol 参数切换。
 """
 
 from __future__ import annotations
@@ -176,7 +176,7 @@ class OpenAICompatibleProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         on_chunk: Callable[[StreamChunk], Awaitable[None]] | None = None,
     ) -> LLMResponse:
-        """token 级流式生成（P3 §4）：走 `stream=True`，逐 chunk 回调 on_chunk.
+        """token 级流式生成：走 `stream=True`，逐 chunk 回调 on_chunk.
 
         - 内容增量（delta）即时回调，累计拼接为完整文本。
         - 工具调用增量（native 协议）按 index 累积；json 协议无增量，流结束后统一解析。

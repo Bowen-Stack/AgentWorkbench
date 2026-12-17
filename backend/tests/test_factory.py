@@ -1,6 +1,9 @@
-"""Provider 工厂路由测试（P3 §5）：llm_provider → 正确 Provider 类型，未配 key 走 Mock."""
+"""Provider 工厂路由测试：llm_provider → 正确 Provider 类型，未配 key 走 Mock."""
 
 from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
 
 from agent_workbench.config import Settings
 from agent_workbench.llm.anthropic import AnthropicProvider
@@ -33,6 +36,31 @@ def test_ollama_reuses_openai_provider() -> None:
 def test_no_key_falls_back_to_mock() -> None:
     provider = build_provider(Settings(llm_api_key=None))
     assert isinstance(provider, MockProvider)
+
+
+def test_exposed_binding_without_key_refuses_mock_unless_opted_in() -> None:
+    """对外绑定（非回环）无 key 时不得静默走 mock，除非显式 AW_ALLOW_MOCK=true."""
+    with pytest.raises(ValidationError, match="AW_ALLOW_MOCK"):
+        Settings(llm_api_key=None, api_host="0.0.0.0", api_key="inbound-secret")
+    settings = Settings(
+        llm_api_key=None,
+        api_host="0.0.0.0",
+        api_key="inbound-secret",
+        allow_mock=True,
+    )
+    assert settings.mock_provider_allowed() is True
+    assert isinstance(build_provider(settings), MockProvider)
+
+
+def test_allow_mock_false_requires_real_key() -> None:
+    with pytest.raises(ValidationError, match="AW_ALLOW_MOCK=false"):
+        Settings(llm_api_key=None, allow_mock=False)
+
+
+def test_factory_refuses_silent_mock_fallback_when_disallowed() -> None:
+    settings = Settings(llm_api_key=None).model_copy(update={"allow_mock": False})
+    with pytest.raises(RuntimeError, match="offline mock mode is not allowed"):
+        build_provider(settings)
 
 
 def test_replay_mode_returns_replay_provider(tmp_path) -> None:

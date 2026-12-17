@@ -1,6 +1,6 @@
-"""RunContext（ARCH-03）：两个编排器共用的状态迁移 / 记账 / 失败收尾.
+"""RunContext：两个编排器共用的状态迁移 / 记账 / 失败收尾.
 
-REL-01 的兜底逻辑只在这里实现一次：任何未预期异常都必须落到终态。
+的兜底逻辑只在这里实现一次：任何未预期异常都必须落到终态。
 """
 
 from __future__ import annotations
@@ -56,27 +56,38 @@ class RunContext:
         await self._bus.publish(self.state.task.id, EventType.AGENT_STARTED, agent=self._role)
 
     async def account(self, response: LLMResponse, agent: str) -> None:
-        self.state.steps += 1
-        self.state.tokens_used += response.tokens
-        # ARCH-04：全局计数之外，按 agent 记账（任务级预算语义不变）
-        stats = self.state.agent_stats.setdefault(agent, AgentStats())
-        stats.steps += 1
-        stats.tokens += response.tokens
-        if self.state.tokens_used >= self._settings.budget_tokens:
+        # 预算硬门禁先判后记：超限响应不写入 tokens/steps 计数，账面用量永不溢出预算；
+        # 事件里的 tokens_used 是「本次响应若计入将达到的用量」，便于告警定位。
+        projected = self.state.tokens_used + response.tokens
+        if projected >= self._settings.budget_tokens:
             await self._bus.publish(
                 self.state.task.id,
                 EventType.BUDGET_EXCEEDED,
                 agent=agent,
-                payload={"tokens_used": self.state.tokens_used},
+                payload={
+                    "tokens_used": projected,
+                    "budget_tokens": self._settings.budget_tokens,
+                },
             )
             raise BudgetExceededError("token budget exceeded")
+        self.state.steps += 1
+        self.state.tokens_used = projected
+        # 全局计数之外，按 agent 记账（任务级预算语义不变）
+        stats = self.state.agent_stats.setdefault(agent, AgentStats())
+        stats.steps += 1
+        stats.tokens += response.tokens
 
     async def complete(self, output: str) -> None:
         self.state.final_output = output
         await self.transition(AgentPhase.COMPLETED)
         self.state.set_status(TaskStatus.COMPLETED)
         await self._bus.publish(self.state.task.id, EventType.AGENT_COMPLETED, agent=self._role)
-        payload: dict[str, Any] = {"output": output}
+        payload: dict[str, Any] = {
+            "output": output,
+            # 双轴：事件显式携带两轴，前端/评测/审计不再从 status 反推质量
+            "execution_status": self.state.task.status.value,
+            "quality_status": self.state.task.quality_status.value,
+        }
         if self.state.review is not None:
             payload["review_approved"] = self.state.review.approved
         await self._bus.publish(self.state.task.id, EventType.TASK_COMPLETED, payload=payload)

@@ -1,4 +1,4 @@
-"""HTTP 响应安全头（SEC-14 / C-G-003）：全局反点击劫持 + 报告接口严格 CSP.
+"""HTTP 响应安全头（/ C-G-003）：全局反点击劫持 + 报告接口严格 CSP.
 
 SPA 与 API 响应统一加 `frame-ancestors 'none'` + `X-Frame-Options: DENY`；报告
 markdown 走更严格的 `default-src 'none'` CSP 禁外链图片追踪像素。纯 ASGI 实现，
@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any, cast
 
 _REPORT_PATH = re.compile(r"^/api/v1/tasks/[^/]+/report/?$")
+_TASK_MUTATION_PATH = re.compile(r"^/api/v1/tasks(?:/[^/]+/(?:start|resume))?/?$")
+# 限流分桶表超过该规模时清理过期桶，防止大量源地址撑爆内存
+_MAX_RATE_LIMIT_BUCKETS = 1024
 
 REPORT_CSP = "default-src 'none'; img-src 'self' data:; frame-ancestors 'none'"
 APP_CSP = (
@@ -99,6 +103,53 @@ class BodySizeLimitMiddleware:
         await self._app(scope, limited_receive, send)
 
 
+class RateLimitMiddleware:
+    """固定窗口限流：按客户端地址限制任务创建 / 启动 / 恢复频率（429 + Retry-After）.
+
+    只拦会写库或派生 runner 的 POST 端点，读接口、SSE 与探针不受影响。计数为
+    单进程内存态（按客户端地址分桶，不信任可伪造的 X-Forwarded-For）；多副本部署
+    时每个副本独立计数，应在网关层再设一层全局限流。
+    """
+
+    def __init__(
+        self,
+        app: Callable[[Scope, Receive, Send], Awaitable[None]],
+        *,
+        max_requests: int,
+        window_s: float = 60.0,
+    ) -> None:
+        self._app = app
+        self._max_requests = max_requests
+        self._window_s = window_s
+        self._buckets: dict[str, tuple[float, int]] = {}
+
+    def _hit(self, key: str, now: float) -> tuple[bool, int]:
+        window_start, count = self._buckets.get(key, (now, 0))
+        if now - window_start >= self._window_s:
+            window_start, count = now, 0
+        if count >= self._max_requests:
+            retry_after = max(1, int(self._window_s - (now - window_start)) + 1)
+            return False, retry_after
+        self._buckets[key] = (window_start, count + 1)
+        if len(self._buckets) > _MAX_RATE_LIMIT_BUCKETS:
+            self._buckets = {k: v for k, v in self._buckets.items() if now - v[0] < self._window_s}
+        return True, 0
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope.get("method") == "POST"
+            and _TASK_MUTATION_PATH.match(scope.get("path", ""))
+        ):
+            client = scope.get("client")
+            key = str(client[0]) if client else "unknown"
+            allowed, retry_after = self._hit(key, time.monotonic())
+            if not allowed:
+                await _send_429(send, retry_after)
+                return
+        await self._app(scope, receive, send)
+
+
 def _header(scope: Scope, name: bytes) -> bytes | None:
     for key, value in scope.get("headers", []):
         if key.lower() == name:
@@ -115,6 +166,22 @@ async def _send_413(send: Send) -> None:
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+async def _send_429(send: Send, retry_after: int) -> None:
+    body = json.dumps({"detail": "rate limit exceeded; retry later"}).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 429,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"retry-after", str(retry_after).encode("ascii")),
             ],
         }
     )

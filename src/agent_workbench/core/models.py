@@ -1,4 +1,4 @@
-"""协议模型：消息 / 工具调用 / 事件 / 任务（计划书 §7.3，一次定形）.
+"""协议模型：消息 / 工具调用 / 事件 / 任务（计划书，一次定形）.
 
 协议层不依赖任何 LLM SDK 类型；SDK 只做「序列化 ↔ 协议模型」适配。
 """
@@ -18,7 +18,7 @@ ApprovalStatus = Literal["pending", "approved", "rejected", "timeout"]
 
 
 class ToolErrorCode(StrEnum):
-    """工具治理失败的机器可读原因（ARCH-05）：事件按原因拆分，不再字符串匹配."""
+    """工具治理失败的机器可读原因：事件按原因拆分，不再字符串匹配."""
 
     NOT_PERMITTED = "not_permitted"
     INVALID_ARGUMENTS = "invalid_arguments"
@@ -64,7 +64,7 @@ class LLMResponse(BaseModel):
 
 
 class StreamChunk(BaseModel):
-    """流式生成的一个增量片段（P3 §4）：token 级输出协议.
+    """流式生成的一个增量片段：token 级输出协议.
 
     - `delta`：本次新增的文本（可为空，例如仅带 usage 的末段）。
     - `tokens`：截至本段累计 token 数（末段携带；中间段可为 0）。
@@ -113,13 +113,33 @@ class AgentEvent(BaseModel):
 
 
 class TaskStatus(StrEnum):
+    """执行轴：只描述流程是否跑完，不承载质量结论（双轴拆分）."""
+
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
-    # FUNC-04：进程重启后未到终态的任务标记为 interrupted，可经 resume 续跑
+    # 进程重启后未到终态的任务标记为 interrupted，可经 resume 续跑
     INTERRUPTED = "interrupted"
+
+
+class QualityStatus(StrEnum):
+    """质量轴：与执行轴正交，独立表达评审结论。
+
+    绝不再把质量结论塞回 TaskStatus——否则「流程跑完」与「质量合格」
+    混为一谈，污染评测成功率。取值双轴设计一致：
+
+    - NOT_EVALUATED：尚未评审（run 模式无 Reviewer / 历史不可比较数据）
+    - PASSED：评审通过
+    - FAILED：达到最大评审轮次仍未通过
+    - NEEDS_HUMAN_REVIEW：需人工介入（状态机择一，避免组合爆炸）
+    """
+
+    NOT_EVALUATED = "not_evaluated"
+    PASSED = "passed"
+    FAILED = "failed"
+    NEEDS_HUMAN_REVIEW = "needs_human_review"
 
 
 TERMINAL_TASK_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED})
@@ -131,6 +151,7 @@ class Task(BaseModel):
     goal: str
     mode: Literal["run", "research"] = "run"
     status: TaskStatus = TaskStatus.PENDING
+    quality_status: QualityStatus = QualityStatus.NOT_EVALUATED
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -164,7 +185,7 @@ class Plan(BaseModel):
 
 
 def _check_dependencies(subtasks: list[SubTask]) -> None:
-    """FUNC-02：depends_on 必须指向存在的子任务，且整体无环（Kahn 拓扑排序）."""
+    """depends_on 必须指向存在的子任务，且整体无环（Kahn 拓扑排序）."""
     known = {st.id for st in subtasks}
     for st in subtasks:
         unknown = sorted({dep for dep in st.depends_on if dep not in known})
@@ -213,7 +234,7 @@ class ReviewVerdict(BaseModel):
 
 
 class ReviewRecord(BaseModel):
-    """评审结论落 State（FUNC-05）：轮数 / 是否通过 / 最后一轮意见."""
+    """评审结论落 State：轮数 / 是否通过 / 最后一轮意见."""
 
     rounds: int = 0
     approved: bool = False
@@ -221,7 +242,7 @@ class ReviewRecord(BaseModel):
 
 
 class AgentStats(BaseModel):
-    """按 agent 的用量记账（ARCH-04）；全局 steps/tokens_used 仍是任务级汇总."""
+    """按 agent 的用量记账；全局 steps/tokens_used 仍是任务级汇总."""
 
     steps: int = 0
     tokens: int = 0
@@ -235,7 +256,7 @@ class ApprovalRequest(BaseModel):
 
 
 class AgentPhase(StrEnum):
-    """Agent 执行状态机（§5.2.2）."""
+    """Agent 执行状态机."""
 
     PENDING = "pending"
     PLANNING = "planning"

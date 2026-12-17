@@ -15,7 +15,7 @@ describe('isTerminal', () => {
   )
 })
 
-describe('isTerminalStatus (FE-05)', () => {
+describe('isTerminalStatus', () => {
   it.each(['completed', 'failed', 'cancelled'] as const)('treats %s as terminal', (status) => {
     expect(isTerminalStatus(status)).toBe(true)
   })
@@ -33,7 +33,7 @@ describe('agent registry', () => {
     }
   })
 
-  it('defines a distinct AA text color for every agent (FE-01)', () => {
+  it('defines a distinct AA text color for every agent', () => {
     for (const agent of AGENT_ORDER) {
       expect(AGENT_TEXT_COLORS[agent]).toMatch(/^#[0-9a-f]{6}$/)
       expect(AGENT_TEXT_COLORS[agent]).not.toBe(AGENT_COLORS[agent])

@@ -1,4 +1,4 @@
-"""MCP §1.2：transport 抽象测试（P3_PLAN §1.3 步骤 1.2）.
+"""MCP：transport 抽象测试（步骤 1.2）.
 
 用假 reader/writer（stdio）与假 post（http）验证分帧逻辑，不起真实子进程、不发真实网络。
 """
@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 
 import pytest
 
@@ -15,6 +16,8 @@ from agent_workbench.mcp.transport import (
     StdioTransport,
     TransportError,
     _parse_http_response,
+    minimal_subprocess_env,
+    stdio_transport,
 )
 
 # ---- stdio：换行分帧 ----
@@ -185,3 +188,41 @@ async def test_http_send_after_close_raises() -> None:
 def test_response_model_available() -> None:
     resp = Response(id=1, result="x")
     assert resp.result == "x"
+
+
+# ---- stdio 子进程环境隔离（MCP server 是第三方进程）----
+
+
+def test_minimal_subprocess_env_strips_secrets() -> None:
+    env = minimal_subprocess_env(
+        {
+            "PATH": "/usr/bin",
+            "HOME": "/home/u",
+            "AW_LLM_API_KEY": "sk-secret",
+            "DASHSCOPE_API_KEY": "sk-secret",
+            "AWS_SECRET_ACCESS_KEY": "secret",
+        }
+    )
+    assert env == {"PATH": "/usr/bin", "HOME": "/home/u"}
+
+
+@pytest.mark.asyncio
+async def test_stdio_transport_does_not_leak_parent_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AW_LLM_API_KEY", "sk-test-should-not-leak")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test-should-not-leak")
+    server = (
+        "import json, os, sys\n"
+        "line = sys.stdin.readline()\n"
+        "req = json.loads(line)\n"
+        "print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {"
+        "'aw_key': 'AW_LLM_API_KEY' in os.environ, "
+        "'dashscope_key': 'DASHSCOPE_API_KEY' in os.environ, "
+        "'has_path': bool(os.environ.get('PATH'))}}), flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    transport = await stdio_transport([sys.executable, "-c", server])
+    try:
+        resp = await transport.send(Request(id=1, method="ping"))
+    finally:
+        await transport.close()
+    assert resp.result == {"aw_key": False, "dashscope_key": False, "has_path": True}

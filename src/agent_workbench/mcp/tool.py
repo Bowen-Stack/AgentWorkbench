@@ -1,4 +1,4 @@
-"""MCP §1.4：MCP 工具 → Tool 适配器（P3_PLAN §1.3 步骤 1.4）.
+"""MCP：MCP 工具 → Tool 适配器（步骤 1.4）.
 
 把 MCP server 暴露的工具（`ToolDefinition`，含 name/description/inputSchema）
 适配为 AgentWorkbench 的 `Tool` 子类，从而注册进 `ToolRegistry` 后**自动继承
@@ -8,18 +8,21 @@
 
 1. **动态类生成**：AgentWorkbench 的 `Tool` 用类属性（`name`/`args_model`/`risk`/
    `allowed_roles`）描述工具，而 MCP 工具的这些值是运行时才从 server 拿到的。
-   适配器用 `type()` + `pydantic.create_model` 在运行时生成一个 `Tool` 子类，
+   适配器用 `type` + `pydantic.create_model` 在运行时生成一个 `Tool` 子类，
    把 MCP 的 name/description/inputSchema 固化到类属性上，`run` 闭包捕获
    对 MCP client 的调用。
 
 2. **JSON Schema → pydantic**：MCP 工具的 `inputSchema` 是 JSON Schema，
-   pydantic 的 `model_json_schema()` 输出也是 JSON Schema。适配器把 MCP 的
+   pydantic 的 `model_json_schema` 输出也是 JSON Schema。适配器把 MCP 的
    inputSchema 交给 `pydantic.create_model`，生成等价的 args_model，从而
    复用 `ToolRegistry` 现有的参数校验（`model_validate` + ValidationError）。
 
 3. **治理同构**：适配后的 MCP 工具与 builtin 工具在 `ToolRegistry` 眼里完全
-   同构——同一个 `schema()`、同一个 `call()`、同一套错误码。这就是「广度补进来，
+   同构——同一个 `schema`、同一个 `call`、同一套错误码。这就是「广度补进来，
    深度不掉队」：第三方工具进来后，不是裸奔接入，而是落入既有的六层防线。
+
+边界说明：六层防线治理的是「模型发起的工具调用」；MCP server 进程本身是
+受信任的扩展代码（信任边界在进程外，不在这些防线内）。
 """
 
 from __future__ import annotations
@@ -96,7 +99,7 @@ def create_mcp_tool(  # noqa: PLR0913 -- 参数均为可选治理配置，非坏
 
     async def run(self: Tool, **kwargs: Any) -> str:
         result = await call(definition.name, kwargs)
-        # AW-13：MCP 工具返回 isError=true 时必须抛异常，不能当正常内容交给模型
+        # MCP 工具返回 isError=true 时必须抛异常，不能当正常内容交给模型
         if result.isError:
             raise RuntimeError(f"MCP tool {definition.name} returned error: {result.text()}")
         return result.text()

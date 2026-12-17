@@ -1,4 +1,4 @@
-"""TaskRepository + EventStore（FUNC-04）：SQLite WAL + schema 版本管理.
+"""TaskRepository + EventStore：SQLite WAL + schema 版本管理.
 
 - tasks 表是任务清单与 resume 的权威来源（plan / results / review / agent_stats）；
 - events 表由 MessageBus 的唯一 writer 协程串行追加（单写者约定不变）；
@@ -26,6 +26,7 @@ from agent_workbench.core.models import (
     AgentStats,
     EventType,
     Plan,
+    QualityStatus,
     Result,
     ReviewRecord,
     Task,
@@ -63,14 +64,26 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX idx_events_task_seq ON events (task_id, seq);
     """,
+    # v2（双轴状态）：新增质量轴列，并显式回填历史数据口径。
+    # 规则（改动清单）：
+    # - 旧 COMPLETED 且报告带 "REVIEW NOT PASSED" → quality=failed（明确失败）
+    #   - 其余旧 COMPLETED → quality=not_evaluated（不可比较，不计入 task_success；
+    #     历史评审结论未被双轴记录，不能冒充 passed）
+    #   - 非 COMPLETED 终态保持 not_evaluated
+    # 这是一次性回填，不改写已应用的历史迁移。
+    """
+    ALTER TABLE tasks ADD COLUMN quality_status TEXT NOT NULL DEFAULT 'not_evaluated';
+    UPDATE tasks SET quality_status = 'failed'
+      WHERE status = 'completed' AND final_output LIKE '%REVIEW NOT PASSED%';
+    """,
 )
 
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
 
 _TASK_SELECT = (
-    "SELECT id, title, goal, mode, status, created_at, updated_at, final_output, "
-    "error, plan_json, results_json, review_json, agent_stats_json FROM tasks"
+    "SELECT id, title, goal, mode, status, quality_status, created_at, updated_at, "
+    "final_output, error, plan_json, results_json, review_json, agent_stats_json FROM tasks"
 )
 
 
@@ -140,7 +153,7 @@ class _Store:
             self._write_conn = None
 
     async def writable(self) -> bool:
-        """OBS-03：就绪探针——取写锁后立即回滚，不改数据也不改 schema."""
+        """就绪探针——取写锁后立即回滚，不改数据也不改 schema."""
         try:
             async with self._connect() as db:
                 await db.execute("BEGIN IMMEDIATE")
@@ -155,7 +168,7 @@ class TaskRepository(_Store):
 
     async def save(self, state: State) -> None:
         task = state.task
-        # SEC-13：final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
+        # final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
         # （与事件落盘同口径 redact_storage_payload，不截断）。
         final_output = redact_storage_payload(state.final_output)
         error = redact_storage_payload(state.error)
@@ -172,15 +185,16 @@ class TaskRepository(_Store):
         )
         async with self._connect() as db:
             await db.execute(
-                "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, created_at, "
-                "updated_at, final_output, error, plan_json, results_json, review_json, "
-                "agent_stats_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, quality_status, "
+                "created_at, updated_at, final_output, error, plan_json, results_json, "
+                "review_json, agent_stats_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     task.id,
                     task.title,
                     task.goal,
                     task.mode,
                     task.status.value,
+                    task.quality_status.value,
                     task.created_at.isoformat(),
                     task.updated_at.isoformat(),
                     final_output,
@@ -225,7 +239,7 @@ class TaskRepository(_Store):
         return ids
 
     async def delete(self, task_id: str) -> None:
-        """REL-03：删除任务行（调用方负责校验任务已到终态）."""
+        """删除任务行（调用方负责校验任务已到终态）."""
         async with self._connect() as db:
             await db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             await db.commit()
@@ -238,17 +252,18 @@ def _state_from_row(row: sqlite3.Row) -> State:
         goal=row[2],
         mode=row[3],
         status=TaskStatus(row[4]),
-        created_at=datetime.fromisoformat(row[5]),
-        updated_at=datetime.fromisoformat(row[6]),
+        quality_status=QualityStatus(row[5]),
+        created_at=datetime.fromisoformat(row[6]),
+        updated_at=datetime.fromisoformat(row[7]),
     )
-    stats = _STATS_ADAPTER.validate_json(row[12]) if row[12] else {}
+    stats = _STATS_ADAPTER.validate_json(row[13]) if row[13] else {}
     return State(
         task=task,
-        final_output=row[7],
-        error=row[8],
-        plan=Plan.model_validate_json(row[9]) if row[9] else None,
-        results=_RESULTS_ADAPTER.validate_json(row[10]) if row[10] else [],
-        review=ReviewRecord.model_validate_json(row[11]) if row[11] else None,
+        final_output=row[8],
+        error=row[9],
+        plan=Plan.model_validate_json(row[10]) if row[10] else None,
+        results=_RESULTS_ADAPTER.validate_json(row[11]) if row[11] else [],
+        review=ReviewRecord.model_validate_json(row[12]) if row[12] else None,
         agent_stats=stats,
         steps=sum(s.steps for s in stats.values()),
         tokens_used=sum(s.tokens for s in stats.values()),
@@ -308,7 +323,7 @@ class EventStore(_Store):
         return [_event_from_row(row) for row in rows]
 
     async def load_after(self, task_id: str, seq: int) -> list[AgentEvent]:
-        """REL-03：SSE 回放超出内存保留窗口时，按 (task_id, seq) 索引读全量事件."""
+        """SSE 回放超出内存保留窗口时，按 (task_id, seq) 索引读全量事件."""
         async with self._connect() as db:
             cursor = await db.execute(
                 "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
@@ -348,7 +363,7 @@ class EventStore(_Store):
         return grouped
 
     async def delete(self, task_id: str) -> None:
-        """REL-03：删除任务的全部事件行."""
+        """删除任务的全部事件行."""
         async with self._connect() as db:
             await db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             await db.commit()

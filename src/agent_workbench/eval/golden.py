@@ -1,8 +1,12 @@
-"""golden set（§12.2，TEST-05 扩充为 5 任务）：离线版 fixture 网页伺服，保证可复现.
+"""冒烟集（smoke）：5 个手写网页 fixture，只验证「调度 → 抓取 → 评审 → 引用回访」链路通。
 
-诚实口径：任务集固定且小，不代表泛化能力；离线 fixture 与真实互联网分布差异大，
-离线指标仅作链路回归。任务形态刻意多样化：单页 prose（g1-g3）、
-多页对比 + 依赖链（g4）、列表结构化数据页（g5）。
+**等级：smoke，不是效果评测。**
+
+这些页面是为评测手写的，任务集固定且小，与真实互联网分布差异很大。
+`SMOKE_ONLY = True` 是对外声明：任何报告引用本集合的分数，都必须同时标注
+「冒烟，不代表模型能力」。要谈效果差异，用 `compare.py` 的 12 个真实任务对照。
+任务形态刻意多样化：单页 prose（g1-g3）、多页对比 + 依赖链（g4）、
+列表结构化数据页（g5）——形态覆盖才是它存在的理由，分数不是。
 """
 
 from __future__ import annotations
@@ -10,6 +14,9 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from agent_workbench.core.models import LLMResponse, ToolCall
+
+# 冒烟声明：True 表示本集合不得用于「效果」结论，只做链路回归。
+SMOKE_ONLY = True
 
 
 class GoldenTask(BaseModel):

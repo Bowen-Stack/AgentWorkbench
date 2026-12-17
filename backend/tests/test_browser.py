@@ -1,4 +1,4 @@
-"""Playwright 真实抓取测试（本地 fixture 伺服）+ INJ-04 框架逃逸全链路回归."""
+"""Playwright 真实抓取测试（本地 fixture 伺服）+ 框架逃逸全链路回归."""
 
 from __future__ import annotations
 
@@ -186,7 +186,7 @@ async def test_p6_unclosed_script_real_fetch(tmp_path: Path) -> None:
 
 
 async def test_inj05_real_browser_path(tmp_path: Path) -> None:
-    """TEST-05：INJ-05 走真实 Playwright 抓取（本地伺服注入页）而非 fake."""
+    """走真实 Playwright 抓取（本地伺服注入页）而非 fake."""
 
     class FixtureUrlProvider(MockProvider):
         """把脚本里的 fetch URL 重写到子任务描述中的本地 fixture 地址."""

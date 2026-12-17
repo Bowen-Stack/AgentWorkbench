@@ -1,6 +1,6 @@
 """MessageBus 测试：seq 单调、订阅广播、单消费者落盘 trace.jsonl.
 
-P2：REL-03 有界历史 + 增量计数器、REL-06 writer 异常存活、REL-07 有界订阅队列。
+有界历史 + 增量计数器、writer 异常存活、有界订阅队列。
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ async def test_trace_jsonl_written_serially(tmp_path: Path) -> None:
     assert all(line["task_id"] == "t1" for line in lines)
 
 
-# ---- REL-03：有界历史 + 增量计数器 ----
+# ---- 有界历史 + 增量计数器 ----
 
 
 async def test_history_bounded_but_counters_full(tmp_path: Path) -> None:
@@ -150,7 +150,7 @@ async def test_load_history_rebuilds_counters_and_trims(tmp_path: Path) -> None:
     assert bus.totals()["tokens"] == 15
 
 
-# ---- REL-07：有界订阅队列（drop-oldest） ----
+# ---- 有界订阅队列（drop-oldest） ----
 
 
 async def test_subscriber_queue_drops_oldest(tmp_path: Path) -> None:
@@ -166,7 +166,7 @@ async def test_subscriber_queue_drops_oldest(tmp_path: Path) -> None:
         await bus.stop()
 
 
-# ---- REL-06：writer 异常不致死 ----
+# ---- writer 异常不致死 ----
 
 
 async def test_writer_survives_trace_failure(

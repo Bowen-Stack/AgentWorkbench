@@ -1,4 +1,4 @@
-"""MCP §1.1：JSON-RPC 2.0 消息编解码层（P3_PLAN §1.3 步骤 1.1）.
+"""MCP：JSON-RPC 2.0 消息编解码层（步骤 1.1）.
 
 MCP 的传输承载 JSON-RPC 2.0 消息。本模块自研消息层的四个语义：
 
@@ -40,7 +40,7 @@ class ErrorCode(IntEnum):
 
 
 class RPCError(BaseModel):
-    """错误对象（规范 §5.1）：code 必需，message 必需，data 可选."""
+    """错误对象（规范）：code 必需，message 必需，data 可选."""
 
     code: int
     message: str

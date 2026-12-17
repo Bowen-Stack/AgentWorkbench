@@ -51,7 +51,7 @@ describe('api request handling', () => {
     await expect(api.getStats()).rejects.toThrow('500 Internal Server Error')
   })
 
-  it('extracts the first msg from a FastAPI 422 validation array (FE-06)', async () => {
+  it('extracts the first msg from a FastAPI 422 validation array', async () => {
     stubFetch(
       jsonResponse(
         { detail: [{ type: 'missing', loc: ['body', 'goal'], msg: 'Field required' }] },
@@ -64,7 +64,7 @@ describe('api request handling', () => {
     await expect(promise).rejects.not.toThrow('[object Object]')
   })
 
-  it('serializes object detail instead of showing [object Object] (FE-06)', async () => {
+  it('serializes object detail instead of showing [object Object]', async () => {
     stubFetch(jsonResponse({ detail: { reason: 'conflict' } }, 409, 'Conflict'))
     await expect(api.startTask('t1')).rejects.toThrow('{"reason":"conflict"}')
   })
