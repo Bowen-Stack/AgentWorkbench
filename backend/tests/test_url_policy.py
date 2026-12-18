@@ -177,9 +177,7 @@ async def test_default_ports_80_and_443_allowed(monkeypatch: pytest.MonkeyPatch)
     await ensure_url_allowed("http://example.com/x", allowed_ports=DEFAULT_ALLOWED_PORTS)
     await ensure_url_allowed("https://example.com/x", allowed_ports=DEFAULT_ALLOWED_PORTS)
     with pytest.raises(UrlBlockedError, match="port not allowed: 8080"):
-        await ensure_url_allowed(
-            "http://example.com:8080/x", allowed_ports=DEFAULT_ALLOWED_PORTS
-        )
+        await ensure_url_allowed("http://example.com:8080/x", allowed_ports=DEFAULT_ALLOWED_PORTS)
 
 
 async def test_custom_allowed_ports_parser_and_validation() -> None:

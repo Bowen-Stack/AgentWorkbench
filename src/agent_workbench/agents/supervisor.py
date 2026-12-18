@@ -149,9 +149,7 @@ class Supervisor:
         state.set_status(TaskStatus.RUNNING)
         await self._bus.publish(state.task.id, EventType.AGENT_STARTED, agent="supervisor")
 
-    async def _plan_with_retries(
-        self, ctx: RunContext, state: State, view: list[Message]
-    ) -> Plan:
+    async def _plan_with_retries(self, ctx: RunContext, state: State, view: list[Message]) -> Plan:
         return await ops.plan_with_retries(
             ctx, state, view, provider=self._provider, scheduler=self._scheduler
         )

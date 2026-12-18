@@ -629,9 +629,7 @@ async def test_replan_rejects_rewriting_completed_subtask_id(tmp_path: Path) -> 
     ]
     script["coder"].append(LLMResponse(content="补充对比数据（mock）。", tokens=60))
     provider = MockProvider(by_role=script)
-    supervisor, bus, _ = await _stack(
-        tmp_path, provider, review_max_rounds=1, replan_max_rounds=1
-    )
+    supervisor, bus, _ = await _stack(tmp_path, provider, review_max_rounds=1, replan_max_rounds=1)
     state = State(task=Task(title="t", goal="调研 2026 LLM Agent 框架趋势", mode="research"))
     try:
         await supervisor.run(state)
@@ -641,11 +639,7 @@ async def test_replan_rejects_rewriting_completed_subtask_id(tmp_path: Path) -> 
     assert state.task.quality_status.value == "passed"
     assert state.replan_count == 1  # 计划内重试不重复计重规划轮次
     assert state.replans[0].new_subtask_ids == ["s3"]
-    assert any(
-        "不得改变其语义" in m.content
-        for messages, _ in provider.requests
-        for m in messages
-    )
+    assert any("不得改变其语义" in m.content for messages, _ in provider.requests for m in messages)
 
 
 async def test_replan_failure_falls_back_to_review_failed(tmp_path: Path) -> None:
@@ -663,9 +657,7 @@ async def test_replan_failure_falls_back_to_review_failed(tmp_path: Path) -> Non
         LLMResponse(content='{"approved": false, "comments": "缺引用"}', tokens=30),
     ]
     provider = MockProvider(by_role=script)
-    supervisor, bus, _ = await _stack(
-        tmp_path, provider, review_max_rounds=1, replan_max_rounds=1
-    )
+    supervisor, bus, _ = await _stack(tmp_path, provider, review_max_rounds=1, replan_max_rounds=1)
     state = State(task=Task(title="t", goal="g", mode="research"))
     try:
         await supervisor.run(state)
