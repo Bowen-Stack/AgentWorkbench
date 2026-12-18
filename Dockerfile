@@ -21,7 +21,13 @@ COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 # uv 版本固定（C-E-008）：--frozen 只锁解析输入，不锁导出工具本身；升级时与
 # uv.lock 重导出、镜像构建一起验证。
-RUN pip install --no-cache-dir uv==0.13.10 && uv export --frozen --no-hashes --all-extras -o requirements.lock && pip install --no-cache-dir -r requirements.lock && pip install --no-cache-dir . --no-deps
+# pip 先自升到最新：基础镜像按 digest 固定的 python:3.12-slim 自带 pip 25.0.1，
+# 存在多个已披露 CVE（CVE-2026-6357 / CVE-2026-8643 等），升级到 26.x 消除镜像扫描告警。
+RUN python -m pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir uv==0.13.17 \
+    && uv export --frozen --no-hashes --all-extras -o requirements.lock \
+    && pip install --no-cache-dir -r requirements.lock \
+    && pip install --no-cache-dir . --no-deps
 COPY --from=frontend /fe/dist ./frontend/dist
 # L22：以非 root 用户运行（容器内建用户 + 数据目录写入权限）。
 # 必须显式创建 /app/artifacts 并 chown：docker-compose 把命名卷挂到该路径，
