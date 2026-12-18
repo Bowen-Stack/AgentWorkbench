@@ -141,7 +141,9 @@ describe('api key auth (401)', () => {
   it('discards a wrong key and does not loop the prompt on later requests', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'))
+      .mockResolvedValue(
+        jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'),
+      )
     vi.stubGlobal('fetch', fetchMock)
     const promptMock = vi.fn().mockReturnValue('wrong-key')
     vi.stubGlobal('prompt', promptMock)
@@ -156,13 +158,15 @@ describe('api key auth (401)', () => {
   })
 
   it('reuses the stored key for concurrent requests without re-prompting', async () => {
-    const fetchMock = vi.fn().mockImplementation(() =>
-      Promise.resolve(
-        sessionStorage.getItem('aw-api-key') === 'secret-key'
-          ? jsonResponse({ ok: true })
-          : jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'),
-      ),
-    )
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(
+          sessionStorage.getItem('aw-api-key') === 'secret-key'
+            ? jsonResponse({ ok: true })
+            : jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'),
+        ),
+      )
     vi.stubGlobal('fetch', fetchMock)
     const promptMock = vi.fn().mockReturnValue('secret-key')
     vi.stubGlobal('prompt', promptMock)
@@ -174,7 +178,9 @@ describe('api key auth (401)', () => {
   it('lets the retry button re-prompt after resetApiKeyPrompt()', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'))
+      .mockResolvedValue(
+        jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'),
+      )
     vi.stubGlobal('fetch', fetchMock)
     const promptMock = vi.fn().mockReturnValue('still-wrong')
     vi.stubGlobal('prompt', promptMock)
