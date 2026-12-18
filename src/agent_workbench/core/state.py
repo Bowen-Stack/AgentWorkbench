@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+import asyncio
+
+from pydantic import BaseModel, Field, PrivateAttr
 
 from agent_workbench.core.models import (
     AgentPhase,
@@ -74,6 +76,10 @@ class State(BaseModel):
     artifacts: list[str] = Field(default_factory=list)
     final_output: str | None = None
     error: str | None = None
+    # 运行时预留账本：并发 worker 在 LLM await 前先占步数，不落 checkpoint。
+    _account_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
+    _reserved_steps: int = PrivateAttr(default=0)
+    _reserved_tokens: int = PrivateAttr(default=0)
 
     def set_status(self, status: TaskStatus) -> None:
         self.task.status = status

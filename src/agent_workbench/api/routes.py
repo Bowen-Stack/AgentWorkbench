@@ -31,6 +31,8 @@ class TaskCreate(BaseModel):
 class ApprovalDecision(BaseModel):
     approvalId: str
     decision: Literal["approve", "reject"]
+    # 单用户阶段允许显式操作者标识；缺省由 API 认证主体/本地用户填充。
+    operator: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 def _state_or_404(service: TaskService, task_id: str) -> State:
@@ -97,7 +99,12 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
     @app.post("/api/v1/tasks/{task_id}/approve")
     async def approve(task_id: str, body: ApprovalDecision) -> dict[str, str]:
         _state_or_404(service, task_id)
-        ok = service.approve(task_id, body.approvalId, body.decision == "approve")
+        operator = body.operator or (
+            "api-key" if service._c.settings.api_key is not None else "local-user"
+        )
+        ok = service.approve(
+            task_id, body.approvalId, body.decision == "approve", operator=operator
+        )
         if not ok:
             raise HTTPException(status_code=404, detail="no matching pending approval")
         return {"status": "ok"}

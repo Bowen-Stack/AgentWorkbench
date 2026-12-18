@@ -46,16 +46,19 @@ def _log_runtime_mode(settings: Settings) -> None:
     # 数据目录已在 Settings 中解析为绝对路径（相对仓库根目录），启动时打印
     logger.info(
         "data directories",
-        artifacts_dir=str(settings.artifacts_dir),
-        state_db=str(settings.state_db),
-        checkpoint_db=str(settings.checkpoint_db),
+        artifacts_dir=settings.artifacts_dir.name,
+        state_db=settings.state_db.name if settings.state_db is not None else None,
+        checkpoint_db=settings.checkpoint_db.name,
     )
     if settings.llm_api_key is not None:
         logger.info(
             "llm mode: real model", model=settings.llm_model, base_url=settings.llm_base_url
         )
     else:
-        logger.info("llm mode: mock (offline; set AW_LLM_API_KEY + AW_LLM_BASE_URL to go live)")
+        logger.warning(
+            "LLM MODE: scripted MockProvider (offline demo, not real model output); "
+            "set AW_LLM_API_KEY + AW_LLM_BASE_URL to go live"
+        )
     if settings.sandbox_mode == "local":
         logger.warning(
             "SANDBOX DEGRADED: local mode has no network/filesystem isolation; "
@@ -103,11 +106,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     return JSONResponse({"detail": "invalid or missing API key"}, status_code=401)
             return await call_next(request)
 
-    # "test"/"testserver" 为测试基建专用 Host（httpx ASGITransport / FastAPI TestClient
-    # 的默认 host），生产请求不会携带这些 Host 头，故不构成安全风险；保留以免破坏测试。
+    extra_hosts = [host.strip() for host in settings.extra_trusted_hosts.split(",") if host.strip()]
     app.add_middleware(
         TrustedHostMiddleware,
-        allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", "test", "testserver"],
+        allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", *extra_hosts],
     )
     # 限流放在安全响应头与请求 ID 中间件内侧：429 响应同样带 CSP / X-Request-ID。
     # 仅拦任务创建/启动/恢复的 POST，按客户端地址每分钟计数（超限 429 + Retry-After）。

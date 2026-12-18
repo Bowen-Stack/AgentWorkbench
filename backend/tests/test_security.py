@@ -196,6 +196,47 @@ async def test_approval_gate_approve_and_reject(tmp_path: Path) -> None:
         await bus.stop()
 
 
+async def test_late_decide_after_timeout_returns_real_failure(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        gate = ApprovalGate(bus, timeout_s=0.01)
+        state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
+        request_task = asyncio.create_task(
+            gate.request(state, ToolCall(name="builtin.write_report"), "supervisor")
+        )
+        request = await gate.wait_pending(state.task.id)
+        await asyncio.sleep(0.03)
+        assert gate.decide(state.task.id, request.id, True, operator="late-user") is False
+        assert await request_task == "timeout"
+        assert gate.decide(state.task.id, request.id, True) is False
+    finally:
+        await bus.stop()
+
+
+async def test_approval_decision_records_explicit_operator(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        gate = ApprovalGate(bus, timeout_s=5)
+        state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
+        request_task = asyncio.create_task(
+            gate.request(state, ToolCall(name="builtin.write_report"), "supervisor")
+        )
+        request = await gate.wait_pending(state.task.id)
+        assert gate.decide(state.task.id, request.id, True, operator="reviewer-alice")
+        assert await request_task == "approved"
+        decided = next(
+            event
+            for event in bus.history(state.task.id)
+            if event.type is EventType.APPROVAL_DECIDED
+        )
+        assert decided.payload["operator"] == "reviewer-alice"
+        assert gate.decide(state.task.id, request.id, False) is False
+    finally:
+        await bus.stop()
+
+
 async def test_approval_payload_carries_arguments_and_risk(tmp_path: Path) -> None:
     settings = Settings(artifacts_dir=tmp_path, llm_api_key=None, sandbox_mode="local")
     bus = MessageBus(tmp_path)

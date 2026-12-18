@@ -13,7 +13,14 @@ import structlog
 
 from agent_workbench.config import Settings
 from agent_workbench.core.bus import MessageBus
-from agent_workbench.core.models import AgentPhase, AgentStats, EventType, LLMResponse, TaskStatus
+from agent_workbench.core.models import (
+    TERMINAL_TASK_STATUSES,
+    AgentPhase,
+    AgentStats,
+    EventType,
+    LLMResponse,
+    TaskStatus,
+)
 from agent_workbench.core.state import State, StateMachine
 
 logger = structlog.get_logger()
@@ -33,12 +40,45 @@ class ApprovalTimeoutError(Exception):
 
 class RunContext:
     def __init__(
-        self, state: State, bus: MessageBus, settings: Settings, role: str = "supervisor"
+        self,
+        state: State,
+        bus: MessageBus,
+        settings: Settings,
+        role: str = "supervisor",
+        *,
+        terminal_persist: Callable[[State], Awaitable[None]] | None = None,
     ) -> None:
         self.state = state
         self._bus = bus
         self._settings = settings
         self._role = role
+        # 终态原子提交点：发终态事件前先经此回调落库（回调内部带重试）。
+        # core 不依赖存储层，由服务层注入；未注入时退化为「事件先行 + finalizer 兜底」。
+        self._terminal_persist = terminal_persist
+        # 本上下文是否持有一笔未结算预留：reviewer/supervisor 直接 account（无 reserve），
+        # 不得误释放并发 worker 的预留，否则步数门禁会少算在途调用。
+        self._holds_reservation = False
+
+    async def _commit_terminal(self, status: TaskStatus) -> None:
+        """终态先持久化再发事件；落库耗尽重试只告警，finalizer 仍会兜底重试.
+
+        用带终态的快照落库，内存状态在终态事件发布后才置位：publish 不出让
+        事件循环，外部观察到终态时终态事件必已发布，SSE 不会悬等一个被取消
+        打断的「半完成」终态。
+        """
+        if self._terminal_persist is None:
+            return
+        snapshot = self.state.model_copy(
+            update={"task": self.state.task.model_copy(update={"status": status})}
+        )
+        try:
+            await asyncio.shield(self._terminal_persist(snapshot))
+        except Exception:  # noqa: BLE001 -- 终态事件仍要发布；持久化由 finalizer 兜底
+            logger.critical(
+                "terminal persistence failed before terminal event; finalize will retry",
+                task_id=self.state.task.id,
+                status=status.value,
+            )
 
     async def transition(self, target: AgentPhase) -> None:
         machine = StateMachine(self.state.phase)
@@ -55,31 +95,72 @@ class RunContext:
         self.state.set_status(TaskStatus.RUNNING)
         await self._bus.publish(self.state.task.id, EventType.AGENT_STARTED, agent=self._role)
 
+    async def reserve(self, agent: str, max_steps: int | None = None) -> None:
+        """生成前原子预留一步，避免并发 worker 同时通过 steps 检查."""
+        limit = max_steps if max_steps is not None else self._settings.max_steps
+        async with self.state._account_lock:
+            if self.state.steps + self.state._reserved_steps >= limit:
+                raise MaxStepsError("max steps reached")
+            if self.state.tokens_used + self.state._reserved_tokens >= self._settings.budget_tokens:
+                projected = self.state.tokens_used + self.state._reserved_tokens
+                await self._publish_budget_exceeded(agent, projected)
+                raise BudgetExceededError("token budget exceeded")
+            self.state._reserved_steps += 1
+            # 真实 token 只有响应后才知道；先占最小单位，结算时按实际 usage 判超支。
+            self.state._reserved_tokens += 1
+            self._holds_reservation = True
+
+    async def release(self) -> None:
+        """生成异常时释放未结算预留，不能让失败调用永久消耗步数."""
+        async with self.state._account_lock:
+            self._release_locked()
+
+    def _release_locked(self) -> None:
+        if not self._holds_reservation:
+            return
+        self._holds_reservation = False
+        if self.state._reserved_steps > 0:
+            self.state._reserved_steps -= 1
+            self.state._reserved_tokens = max(0, self.state._reserved_tokens - 1)
+
+    async def _publish_budget_exceeded(self, agent: str, projected: int) -> None:
+        await self._bus.publish(
+            self.state.task.id,
+            EventType.BUDGET_EXCEEDED,
+            agent=agent,
+            payload={
+                "tokens_used": projected,
+                "budget_tokens": self._settings.budget_tokens,
+            },
+        )
+
     async def account(self, response: LLMResponse, agent: str) -> None:
-        # 预算硬门禁先判后记：超限响应不写入 tokens/steps 计数，账面用量永不溢出预算；
-        # 事件里的 tokens_used 是「本次响应若计入将达到的用量」，便于告警定位。
-        projected = self.state.tokens_used + response.tokens
-        if projected >= self._settings.budget_tokens:
-            await self._bus.publish(
-                self.state.task.id,
-                EventType.BUDGET_EXCEEDED,
-                agent=agent,
-                payload={
-                    "tokens_used": projected,
-                    "budget_tokens": self._settings.budget_tokens,
-                },
-            )
-            raise BudgetExceededError("token budget exceeded")
-        self.state.steps += 1
-        self.state.tokens_used = projected
-        # 全局计数之外，按 agent 记账（任务级预算语义不变）
-        stats = self.state.agent_stats.setdefault(agent, AgentStats())
-        stats.steps += 1
-        stats.tokens += response.tokens
+        async with self.state._account_lock:
+            self._release_locked()
+            # 预算硬门禁按实际 usage 结算；并发响应造成的超支投影会完整记录在事件中。
+            projected = self.state.tokens_used + response.tokens
+            if projected >= self._settings.budget_tokens:
+                await self._publish_budget_exceeded(agent, projected)
+                raise BudgetExceededError("token budget exceeded")
+            self.state.steps += 1
+            self.state.tokens_used = projected
+            # 全局计数之外，按 agent 记账（任务级预算语义不变）
+            stats = self.state.agent_stats.setdefault(agent, AgentStats())
+            stats.steps += 1
+            stats.tokens += response.tokens
 
     async def complete(self, output: str) -> None:
+        if self.state.task.status in TERMINAL_TASK_STATUSES:
+            logger.warning(
+                "terminal state is immutable; completion ignored",
+                task_id=self.state.task.id,
+                status=self.state.task.status.value,
+            )
+            return
         self.state.final_output = output
         await self.transition(AgentPhase.COMPLETED)
+        # 原子提交点：终态快照先落库（重试），再置内存终态并发布终态事件
+        await self._commit_terminal(TaskStatus.COMPLETED)
         self.state.set_status(TaskStatus.COMPLETED)
         await self._bus.publish(self.state.task.id, EventType.AGENT_COMPLETED, agent=self._role)
         payload: dict[str, Any] = {
@@ -93,8 +174,17 @@ class RunContext:
         await self._bus.publish(self.state.task.id, EventType.TASK_COMPLETED, payload=payload)
 
     async def fail(self, reason: str) -> State:
+        if self.state.task.status in TERMINAL_TASK_STATUSES:
+            logger.warning(
+                "terminal state is immutable; failure ignored",
+                task_id=self.state.task.id,
+                status=self.state.task.status.value,
+                reason=reason,
+            )
+            return self.state
         self.state.error = reason
         await self.transition(AgentPhase.FAILED)
+        await self._commit_terminal(TaskStatus.FAILED)
         self.state.set_status(TaskStatus.FAILED)
         await self._bus.publish(
             self.state.task.id,
@@ -108,6 +198,15 @@ class RunContext:
         return self.state
 
     async def cancel(self) -> None:
+        if self.state.task.status in TERMINAL_TASK_STATUSES:
+            # 终态事件已由总线封口，迟到取消只能记 WARN 日志，不能再改写状态。
+            logger.warning(
+                "terminal state is immutable; cancellation ignored",
+                task_id=self.state.task.id,
+                status=self.state.task.status.value,
+            )
+            return
+        await self._commit_terminal(TaskStatus.CANCELLED)
         self.state.set_status(TaskStatus.CANCELLED)
         self.state.phase = AgentPhase.CANCELLED
         await self._bus.publish(self.state.task.id, EventType.TASK_CANCELLED)

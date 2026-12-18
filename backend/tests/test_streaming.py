@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 import respx
 
+from agent_workbench.api.service import TimedProvider
 from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
 from agent_workbench.core.bus import MessageBus
@@ -31,6 +32,7 @@ from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider
 from agent_workbench.llm.openai_compat import OpenAICompatibleProvider
 from agent_workbench.llm.provider import LLMProvider
+from agent_workbench.observability.metrics import LLMMetrics
 from agent_workbench.tools import default_registry
 
 BASE = "https://llm.example.test/v1"
@@ -96,6 +98,22 @@ async def test_mock_streaming_result_matches_generate(tmp_path: Path) -> None:
 
 async def _collect(chunks: list[StreamChunk], chunk: StreamChunk) -> None:
     chunks.append(chunk)
+
+
+async def test_timed_provider_delegates_true_streaming() -> None:
+    inner = MockProvider(script=[LLMResponse(content="ab", tokens=4)])
+    metrics = LLMMetrics()
+    provider = TimedProvider(inner, "task", metrics)
+    chunks: list[StreamChunk] = []
+
+    async def collect(chunk: StreamChunk) -> None:
+        chunks.append(chunk)
+
+    response = await provider.generate_stream([Message(role="user", content="g")], on_chunk=collect)
+    assert response.content == "ab"
+    assert [chunk.delta for chunk in chunks if not chunk.done] == ["a", "b"]
+    assert metrics.summary()["calls"] == 1
+    assert metrics.summary()["tokens"] == 4
 
 
 # ---- 2. 默认回退：无 generate_stream 的 provider ----
@@ -212,3 +230,37 @@ async def test_openai_streaming_native_tool_call_accumulation() -> None:
     )
     assert response.tool_calls[0].name == "browser.fetch_page"
     assert response.tool_calls[0].arguments == {"url": "https://x.example"}
+
+
+# ---- 4. 长流任务：stream 仅内存广播，落盘只留审计事件（AW-P2-003） ----
+
+
+async def test_long_stream_persists_only_audit_events(tmp_path: Path) -> None:
+    """300 字符长流：发布 301 条 stream，但 trace 落盘零条 stream，审计轨迹完整."""
+    settings = _settings(tmp_path)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    content = "长流式回答" * 60  # 300 字符 → 300 delta + 1 done
+    provider = MockProvider(script=[LLMResponse(content=content, tokens=300)])
+    gate = ApprovalGate(bus, settings.approval_timeout_s)
+    orchestrator = Orchestrator(provider, default_registry(tmp_path), bus, settings, gate)
+    state = State(task=Task(title="t", goal="g"))
+    try:
+        await orchestrator.run(state)
+    finally:
+        await bus.stop()
+
+    history = bus.history(state.task.id)
+    streams = [e for e in history if e.type is EventType.AGENT_STREAM]
+    assert len(streams) == 301  # 实时通道仍逐 token 广播
+    lines = (tmp_path / state.task.id / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == len(history) - len(streams)  # 落盘事件数显著下降
+    assert all(json.loads(line)["type"] != "agent.stream" for line in lines)
+    # 审计回放不破坏：seq 单调，末尾终态收口
+    seqs = [json.loads(line)["seq"] for line in lines]
+    assert seqs == sorted(set(seqs))
+    assert json.loads(lines[-1])["type"] == "task.completed"
+    # 内存回放（SSE 近窗口路径）仍含 stream 与终态
+    replayed = bus.events_after(state.task.id, 0)
+    assert any(e.type is EventType.AGENT_STREAM for e in replayed)
+    assert replayed[-1].type is EventType.TASK_COMPLETED

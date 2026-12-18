@@ -58,7 +58,9 @@ def _json_schema_to_model(name: str, schema: dict[str, Any]) -> type[pydantic.Ba
         if field_name in required:
             fields[field_name] = (py_type, ...)
         else:
-            fields[field_name] = (py_type, None)
+            # 保留 JSON Schema default 供本地 schema/调用方检查；registry 用 exclude_unset，
+            # 未显式提供的字段不会以 null 发往 server。
+            fields[field_name] = (py_type, field_schema.get("default"))
     return pydantic.create_model(name, **fields)
 
 

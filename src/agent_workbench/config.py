@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # M11：单条工具结果进入上下文的字符预算。超出部分保留头尾、中间替换为截断说明，
     # 防止大工具结果（沙箱输出/artifact）在低上下文窗口模型（如 8k）上几步就触发 400。
     tool_result_max_chars: int = Field(default=8_000, gt=0)
+    # 滚动上下文压缩阈值：超限（或步数过半）时把早期交换压成确定性 system 摘要。
+    context_max_chars: int = Field(default=60_000, gt=1_000)
     browser_mode: Literal["fake", "playwright"] = "fake"
     browser_headless: bool = True
     browser_domain_allowlist: str = ""
@@ -95,6 +97,8 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_key: SecretStr | None = None
+    # 额外 TrustedHost 白名单（逗号分隔）；测试环境由 fixture 显式注入 test/testserver。
+    extra_trusted_hosts: str = ""
     log_level: str = "INFO"
     otel_enabled: bool = False
     otel_endpoint: str | None = None

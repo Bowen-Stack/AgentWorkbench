@@ -24,7 +24,12 @@ from typing import Any, Literal
 import httpx
 
 from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall, ToolErrorCode
-from agent_workbench.llm.provider import LLMProvider, LLMUnavailableError, parse_json_tool_calls
+from agent_workbench.llm.provider import (
+    LLMProvider,
+    LLMUnavailableError,
+    build_wire_name_map,
+    parse_json_tool_calls,
+)
 from agent_workbench.observability.tracing import span
 
 _MAX_ATTEMPTS = 3
@@ -43,7 +48,9 @@ _JSON_CHANNEL_PROMPT = (
 )
 
 
-def _to_anthropic_messages(messages: list[Message]) -> tuple[str, list[dict[str, Any]]]:
+def _to_anthropic_messages(
+    messages: list[Message], internal_to_wire: dict[str, str] | None = None
+) -> tuple[str, list[dict[str, Any]]]:
     """把内部 Message 列表转为 (system 字符串, anthropic messages 列表).
 
     - role=system → 顶层 system 字段（拼接）
@@ -52,6 +59,7 @@ def _to_anthropic_messages(messages: list[Message]) -> tuple[str, list[dict[str,
     """
     system_parts: list[str] = []
     result: list[dict[str, Any]] = []
+    name_map = internal_to_wire or {}
     for message in messages:
         if message.role == "system":
             system_parts.append(message.content)
@@ -65,7 +73,8 @@ def _to_anthropic_messages(messages: list[Message]) -> tuple[str, list[dict[str,
                     {
                         "type": "tool_use",
                         "id": call.id,
-                        "name": call.name,
+                        "name": call.wire_name
+                        or name_map.get(call.name, call.name.replace(".", "_")),
                         "input": call.arguments,
                     }
                 )
@@ -92,6 +101,7 @@ def _to_anthropic_messages(messages: list[Message]) -> tuple[str, list[dict[str,
 def _to_anthropic_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """OpenAI function-calling schema → Anthropic tool schema（`parameters` → `input_schema`）."""
     result: list[dict[str, Any]] = []
+    build_wire_name_map(tools)  # 序列化前拒绝碰撞，不能静默覆盖映射
     for tool in tools or []:
         function = tool["function"]
         result.append(
@@ -121,6 +131,7 @@ def _parse_content(content: list[dict[str, Any]], wire_to_internal: dict[str, st
                 ToolCall(
                     id=block.get("id", ""),
                     name=wire_to_internal.get(name, name),
+                    wire_name=name,
                     arguments=arguments,
                 )
             )
@@ -154,11 +165,7 @@ class AnthropicProvider(LLMProvider):
         await self._client.aclose()
 
     def _wire_map(self, tools: list[dict[str, Any]] | None) -> dict[str, str]:
-        mapping: dict[str, str] = {}
-        for tool in tools or []:
-            function = tool["function"]
-            mapping[function["name"].replace(".", "_")] = function["name"]
-        return mapping
+        return build_wire_name_map(tools)
 
     async def _retry_delay(self, attempt: int, retry_after: float | None = None) -> None:
         """M4：429/503 优先按 Retry-After，否则指数退避."""
@@ -197,7 +204,9 @@ class AnthropicProvider(LLMProvider):
     def _build_payload(
         self, messages: list[Message], tools: list[dict[str, Any]] | None
     ) -> dict[str, Any]:
-        system, anthropic_messages = _to_anthropic_messages(messages)
+        wire_to_internal = self._wire_map(tools)
+        internal_to_wire = {internal: wire for wire, internal in wire_to_internal.items()}
+        system, anthropic_messages = _to_anthropic_messages(messages, internal_to_wire)
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": anthropic_messages,
@@ -233,6 +242,7 @@ class AnthropicProvider(LLMProvider):
             except (json.JSONDecodeError, KeyError, TypeError):
                 calls = []
             for call in calls:
+                call.wire_name = call.name
                 call.name = wire_to_internal.get(call.name, call.name)
             result.tool_calls = calls
         usage = data.get("usage", {})
@@ -279,13 +289,16 @@ class AnthropicProvider(LLMProvider):
                     ToolCall(
                         id=buf["id"],
                         name=name,
+                        wire_name=buf["name"],
                         arguments={},
                         error=f"invalid arguments: {exc}",
                         error_code=ToolErrorCode.INVALID_ARGUMENTS,
                     )
                 )
                 continue
-            tool_calls.append(ToolCall(id=buf["id"], name=name, arguments=arguments))
+            tool_calls.append(
+                ToolCall(id=buf["id"], name=name, wire_name=buf["name"], arguments=arguments)
+            )
         # M7：json 协议下流式输出为纯文本，流结束后统一按 JSON 文本解析工具调用
         if self._protocol == "json" and content:
             try:
@@ -293,6 +306,7 @@ class AnthropicProvider(LLMProvider):
             except (json.JSONDecodeError, KeyError, TypeError):
                 calls = []
             for call in calls:
+                call.wire_name = call.name
                 call.name = wire_to_internal.get(call.name, call.name)
             tool_calls = calls
         return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)

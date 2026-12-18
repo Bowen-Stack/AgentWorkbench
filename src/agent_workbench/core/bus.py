@@ -63,13 +63,15 @@ def _zero_counters() -> dict[str, int]:
 
 
 class MessageBus:
-    def __init__(
+    def __init__(  # noqa: PLR0913 -- 队列与健康阈值均为独立运行治理配置
         self,
         artifacts_dir: Path,
         event_sink: EventSink | None = None,
         *,
         history_limit: int = 500,
         subscriber_queue_size: int = 256,
+        write_queue_size: int = 10_000,
+        write_failure_threshold: int = 50,
         enricher: Callable[[AgentEvent], None] | None = None,
     ) -> None:
         self._artifacts_dir = Path(artifacts_dir)
@@ -82,9 +84,15 @@ class MessageBus:
         self._history: dict[str, deque[AgentEvent]] = {}
         self._terminal: set[str] = set()
         self._subscribers: dict[str, list[asyncio.Queue[AgentEvent]]] = {}
-        self._write_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+        self._write_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue(
+            maxsize=write_queue_size
+        )
+        self._write_failure_threshold = write_failure_threshold
         self._writer_task: asyncio.Task[None] | None = None
         self._write_failures = 0
+        self._consecutive_write_failures = 0
+        self._write_retries = 0
+        self._dropped_writes = 0
         self._last_write_error: str | None = None
         self._counters: dict[str, dict[str, int]] = {}
         self._totals: dict[str, int] = _zero_counters()
@@ -129,7 +137,26 @@ class MessageBus:
         self._count_event(task_id, event)
         # 逐事件日志降为 DEBUG，避免事件循环里高频 INFO 输出
         logger.debug("event", task_id=task_id, type=type.value, seq=seq, agent=agent)
-        await self._write_queue.put(event)
+        # token 级 stream 只广播/留内存：每 token 落盘会放大会计 I/O。
+        # seq 仍连续；Last-Event-ID 从 DB 回填时只保证非 stream 审计事件。
+        if type is not EventType.AGENT_STREAM:
+            try:
+                self._write_queue.put_nowait(event)
+            except asyncio.QueueFull:
+                dropped = self._write_queue.get_nowait()
+                self._write_queue.task_done()
+                if dropped is None:
+                    # 关停哨兵不可丢：放回队尾、改丢本条事件，否则 writer 永不退出
+                    self._write_queue.put_nowait(None)
+                else:
+                    self._write_queue.put_nowait(event)
+                self._dropped_writes += 1
+                logger.warning(
+                    "event write queue full; oldest event dropped",
+                    task_id=task_id,
+                    dropped_seq=dropped.seq if dropped is not None else None,
+                    dropped_total=self._dropped_writes,
+                )
         for queue in self._subscribers.get(task_id, []):
             try:
                 queue.put_nowait(event)
@@ -271,9 +298,14 @@ class MessageBus:
         return self._writer_task is not None and not self._writer_task.done()
 
     def health(self) -> dict[str, Any]:
+        consecutive = self._consecutive_write_failures
         return {
             "alive": self.writer_alive,
+            "ready": self.writer_alive and consecutive < self._write_failure_threshold,
             "failures": self._write_failures,
+            "consecutive_failures": consecutive,
+            "retries": self._write_retries,
+            "dropped": self._dropped_writes,
             "last_error": self._last_write_error,
         }
 
@@ -281,29 +313,49 @@ class MessageBus:
         """等待排队事件全部落盘；删除任务前调用，避免迟到写入复活行."""
         await self._write_queue.join()
 
-    async def _writer(self) -> None:
+    async def _writer(self) -> None:  # noqa: PLR0912 -- 双路落盘各一次重试的显式状态机
         while True:
             event = await self._write_queue.get()
             try:
                 if event is None:
                     return
+                if event.type is EventType.AGENT_STREAM:
+                    continue
                 # 落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
                 stored = event.model_copy(update={"payload": redact_storage_payload(event.payload)})
-                # trace 与 EventStore 各自兜底：一路失败不拖累另一路，writer 永不静默退出
-                try:
-                    await asyncio.to_thread(self._append_trace, stored)
-                except Exception as exc:  # noqa: BLE001 -- 落盘失败必须记录并继续
-                    self._record_write_failure(event, exc)
-                if self._event_sink is not None:
+                failed = False
+                # 单路失败重试一次；两路独立兜底，最终失败才计入连续失败与健康门禁。
+                for attempt in range(2):
                     try:
-                        await self._event_sink.append(stored)
-                    except Exception as exc:  # noqa: BLE001 -- 落库失败必须记录并继续
-                        self._record_write_failure(event, exc)
+                        await asyncio.to_thread(self._append_trace, stored)
+                    except Exception as exc:  # noqa: BLE001 -- 落盘失败必须记录并继续
+                        if attempt == 0:
+                            self._write_retries += 1
+                        else:
+                            failed = True
+                            self._record_write_failure(event, exc)
+                    else:
+                        break
+                if self._event_sink is not None:
+                    for attempt in range(2):
+                        try:
+                            await self._event_sink.append(stored)
+                        except Exception as exc:  # noqa: BLE001 -- 落库失败必须记录并继续
+                            if attempt == 0:
+                                self._write_retries += 1
+                            else:
+                                failed = True
+                                self._record_write_failure(event, exc)
+                        else:
+                            break
+                if not failed:
+                    self._consecutive_write_failures = 0
             finally:
                 self._write_queue.task_done()
 
     def _record_write_failure(self, event: AgentEvent, exc: Exception) -> None:
         self._write_failures += 1
+        self._consecutive_write_failures += 1
         self._last_write_error = f"{type(exc).__name__}: {exc}"
         # L18：logger.exception 只能在异常处理器内取到 traceback，此处把异常显式传入
         logger.error(

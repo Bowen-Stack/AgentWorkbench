@@ -108,7 +108,9 @@ export AW_LLM_BASE_URL="https://api.openai.com/v1"
 export AW_LLM_MODEL="gpt-4o-mini"
 ```
 
-启动日志会声明运行模式（real model / mock），**不会打印 key**。未设置 key 时，回环地址默认走 MockProvider；非回环绑定必须显式设 `AW_ALLOW_MOCK=true`，否则启动即拒绝。
+启动日志会声明运行模式（real model / mock），**不会打印 key**。未设置 key 时，回环地址默认走 MockProvider，
+且启动横幅以 **WARN** 级别醒目声明「脚本化 MockProvider（离线演示，非真实模型输出）」——离线开箱即跑是产品承诺，
+但评测/验收口径必须意识到默认输出不是模型效果；非回环绑定必须显式设 `AW_ALLOW_MOCK=true`，否则启动即拒绝。
 
 ```bash
 agent-workbench run "列出 artifacts 目录"                          # 单 Agent，离线可跑

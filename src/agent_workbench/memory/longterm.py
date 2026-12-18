@@ -102,7 +102,11 @@ class LongTermMemory:
             await db.commit()
 
     async def add(self, item: MemoryItem) -> None:
-        user_id = item.user_id if item.user_id is not None else self._user_id
+        if item.user_id is not None and item.user_id != self._user_id:
+            raise ValueError(
+                f"memory item namespace '{item.user_id}' does not match store namespace"
+            )
+        user_id = self._user_id
         expires_at = item.expires_at
         if expires_at is None and self._ttl is not None:
             expires_at = item.created_at + self._ttl
@@ -121,6 +125,12 @@ class LongTermMemory:
                     user_id,
                     expires_at.isoformat() if expires_at is not None else None,
                 ),
+            )
+            # 先物理清理过期项，再按容量淘汰；否则过期数据会挤占有效条目的容量。
+            await db.execute(
+                "DELETE FROM memory_items WHERE user_id IS ? "
+                "AND expires_at IS NOT NULL AND expires_at <= ?",
+                (user_id, utcnow().isoformat()),
             )
             # 容量上限：命名空间内只保留最新 max_items 条，超出淘汰最旧
             await db.execute(

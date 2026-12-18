@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from uuid import uuid4
 
+import structlog
 from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
@@ -33,6 +34,8 @@ _SANDBOX_TMP = "/tmp"  # noqa: S108 -- isolated container mount, not a host temp
 _SANDBOX_SHM = "/dev/shm"  # noqa: S108 -- isolated in-container tmpfs
 _TIMEOUT_EXIT = 124
 _MAX_OUTPUT_FILES = 128
+
+logger = structlog.get_logger()
 
 
 class RunPythonArgs(BaseModel):
@@ -60,6 +63,11 @@ class SandboxRunPythonTool(Tool):
         self._mem_limit = mem_limit
         self._timeout_s = timeout_s
         self._image = image
+        if mode == "docker" and "@sha256:" not in image:
+            logger.warning(
+                "sandbox image uses a mutable tag; production should pin @sha256 digest",
+                image=image,
+            )
         # 实例属性遮蔽基类 ClassVar：沙箱超时按构造参数动态设定（code 执行上限 + 5s 余量）
         self.timeout_s = float(timeout_s + 5)  # type: ignore[misc]
 
