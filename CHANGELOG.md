@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## [0.1.2] - 2026-12-19
+
+- **前端 API key 弹窗修复**：`request()` 不再对每次 401 无条件弹 `window.prompt`，改为单次会话最多弹一次、复用已存 key、错误 key 丢弃并给出明确报错；看板横幅区分「需要 API key」与「后端未连接」，重试按钮可重新唤起输入。
+- **沙箱卷挂载修复**：`sandbox-daemon` 的命名卷改挂 rootless dind 真实数据根 `/home/rootless/.local/share/docker`，沙箱镜像跨重启持久化，停止匿名卷泄漏。
+- **CI 与依赖**：CodeQL Action 统一升级 v3→v4；升级 setup-node、postcss、recharts、vite 等开发依赖。
+
 ## [0.1.1] - 2026-12-02
 
 - **报告生成修复**：汇总与修订阶段使用独立报告提示词，避免把任务规划 JSON 当作最终报告；报告只使用研究结果中有证据的内容并保留来源 URL。
