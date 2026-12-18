@@ -5,7 +5,7 @@ import { CountUp, Reveal } from '../components/motion'
 import { LatencyTicks, StatusIcon, TrackBar } from '../components/transit'
 import { TransitDiagram } from '../components/TransitDiagram'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER, AGENT_TEXT_COLORS } from '../lib/agents'
-import { api } from '../lib/api'
+import { ApiError, api, resetApiKeyPrompt } from '../lib/api'
 import type { TaskMode, TaskStatus } from '../lib/types'
 
 const STATUS_COLOR: Record<TaskStatus, string> = {
@@ -94,6 +94,8 @@ export function TaskList() {
 
   const hasMore = all.length === pageSize
   const offline = tasks.isError || stats.isError
+  const err = tasks.error ?? stats.error
+  const authFail = err instanceof ApiError && err.status === 401
   const running = (s?.running ?? 0) > 0
   const homeProgress = useMemo(() => {
     const recent = s?.recent ?? []
@@ -124,13 +126,18 @@ export function TaskList() {
             role="alert"
             className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-danger/40 bg-danger/10 px-4 py-2.5"
           >
-            <span className="text-sm font-semibold text-danger">后端未连接</span>
+            <span className="text-sm font-semibold text-danger">
+              {authFail ? '需要 API key' : '后端未连接'}
+            </span>
             <span className="text-[13px] text-ink-soft">
-              遥测与任务列表暂时不可用，请确认 API 已启动。
+              {authFail
+                ? '请在弹窗中输入启动脚本打印的 AW_API_KEY（awb- 开头），不是模型 API key。'
+                : '遥测与任务列表暂时不可用，请确认 API 已启动。'}
             </span>
             <button
               className="btn ghost ml-auto"
               onClick={() => {
+                resetApiKeyPrompt()
                 void tasks.refetch()
                 void stats.refetch()
               }}
