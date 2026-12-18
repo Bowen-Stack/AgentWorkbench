@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from agent_workbench.agents.base import WorkerAgent
 from agent_workbench.agents.context import ContextProjector
 from agent_workbench.agents.prompts import REPORT_SYSTEM
-from agent_workbench.core.models import Citation, Message, Plan, ToolCall
+from agent_workbench.core.models import Citation, Message, Plan, SubTask, ToolCall
 from agent_workbench.core.registry import ToolContext
 from agent_workbench.llm.provider import extract_json_object
 from agent_workbench.memory.longterm import MemoryItem
@@ -39,14 +39,22 @@ REVIEW_NOT_PASSED_HEADER = "未通过评审 [REVIEW NOT PASSED]\n\n"
 MEMORY_SUMMARY_CHARS = 200
 
 
-async def plan_with_retries(
+async def plan_with_retries(  # noqa: PLR0913 - locked 为受限重规划的语义锁，收进 dataclass 收益不大
     ctx: RunContext,
     state: State,
     view: list[Message],
     *,
     provider: LLMProvider,
     scheduler: Scheduler,
+    locked: dict[str, SubTask] | None = None,
 ) -> Plan:
+    """输出合法计划，不合法则带错误反馈重试（最多 3 次）。
+
+    ``locked`` 用于受限重规划：已完成子任务 id 语义锁定——新计划可以原样复用
+    该 id（等同跳过），但不得把它改写成别的子任务（description/assignee/kind 任一变化
+    即判非法、回给模型重写）。这样「复用 id」永远只表示「保留已完成结果」，
+    不会出现 id 撞键后拿旧结果冒名顶替新任务。
+    """
     allowed = scheduler.workers
     last_error: Exception | None = None
     for _ in range(3):
@@ -57,6 +65,20 @@ async def plan_with_retries(
             unknown = sorted({st.assignee for st in plan.subtasks} - allowed)
             if unknown:
                 raise ValueError(f"no worker registered for assignee(s): {', '.join(unknown)}")
+            if locked:
+                for st in plan.subtasks:
+                    prior = locked.get(st.id)
+                    if prior is None:
+                        continue
+                    if (
+                        st.description != prior.description
+                        or st.assignee != prior.assignee
+                        or st.kind != prior.kind
+                    ):
+                        raise ValueError(
+                            f"subtask id '{st.id}' 已完成并锁定，重规划不得改变其语义；"
+                            "请原样复用已完成 id，或为新的子任务改用新 id"
+                        )
             return plan
         except (ValidationError, ValueError) as exc:
             last_error = exc

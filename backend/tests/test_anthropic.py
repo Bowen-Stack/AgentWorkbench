@@ -140,6 +140,45 @@ async def test_two_round_tool_call_uses_wire_name_in_history() -> None:
     assert body["messages"][1]["content"][0]["name"] == "browser_fetch_page"
 
 
+@respx.mock
+async def test_parallel_tool_results_are_merged_into_one_user_turn() -> None:
+    """回归：同一 assistant 回合的多个 tool_use 必须合并成一条 user 消息。
+
+    Anthropic Messages API 要求 user/assistant 严格交替；若每个 tool 结果各占一条
+    user 消息，多工具并行调用后的下一轮请求会被拒绝（400）。
+    """
+    route = respx.post(f"{BASE}/v1/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={"content": [{"type": "text", "text": "ok"}], "usage": {}},
+        )
+    )
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE)
+    await provider.generate(
+        [
+            Message(role="user", content="g"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    ToolCall(id="c0", name="builtin.list_artifacts", arguments={}),
+                    ToolCall(id="c1", name="builtin.read_artifact", arguments={"path": "a.md"}),
+                ],
+            ),
+            Message(role="tool", content="[]", tool_call_id="c0"),
+            Message(role="tool", content="body", tool_call_id="c1"),
+        ]
+    )
+    body = json.loads(route.calls.last.request.content)
+    messages = body["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+    assert messages[1]["content"][0]["type"] == "tool_use"
+    assert messages[1]["content"][1]["id"] == "c1"
+    tool_results = messages[2]["content"]
+    assert [block["type"] for block in tool_results] == ["tool_result", "tool_result"]
+    assert [block["tool_use_id"] for block in tool_results] == ["c0", "c1"]
+
+
 async def test_wire_name_collision_is_rejected() -> None:
     provider = AnthropicProvider(api_key="k", model="m", base_url=BASE)
     with pytest.raises(ValueError, match="collide"):

@@ -19,7 +19,11 @@ from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
 from agent_workbench.security.sanitize import frame_untrusted, sanitize_html
-from agent_workbench.security.url_policy import ensure_url_allowed
+from agent_workbench.security.url_policy import (
+    DEFAULT_ALLOWED_PORTS,
+    ensure_url_allowed,
+    parse_allowed_ports,
+)
 from agent_workbench.tools.browser.proxy import PinnedEgressProxy
 
 logger = structlog.get_logger()
@@ -35,7 +39,11 @@ class PlaywrightBrowser:
     """
 
     def __init__(
-        self, headless: bool = True, allowlist: str = "", allow_loopback: bool = False
+        self,
+        headless: bool = True,
+        allowlist: str = "",
+        allow_loopback: bool = False,
+        allowed_ports: str | None = None,
     ) -> None:
         self._headless = headless
         self._playwright: Playwright | None = None
@@ -43,7 +51,17 @@ class PlaywrightBrowser:
         self._ensure_lock = asyncio.Lock()
         self.allowlist = _parse_allowlist(allowlist)
         self.allow_loopback = allow_loopback
-        self._egress_proxy = PinnedEgressProxy(self.allowlist, self.allow_loopback)
+        # 生产默认只放行 80/443；allow_loopback 是测试开关（本地 fixture 用临时端口），
+        # 仅在未显式给 allowed_ports 时不限端口。显式配置（AW_BROWSER_ALLOWED_PORTS）始终生效。
+        if allowed_ports is not None:
+            self.allowed_ports: frozenset[int] | None = parse_allowed_ports(allowed_ports)
+        elif allow_loopback:
+            self.allowed_ports = None
+        else:
+            self.allowed_ports = DEFAULT_ALLOWED_PORTS
+        self._egress_proxy = PinnedEgressProxy(
+            self.allowlist, self.allow_loopback, allowed_ports=self.allowed_ports
+        )
 
     async def _ensure(self) -> Browser:
         if self._browser is None:
@@ -78,7 +96,12 @@ class PlaywrightBrowser:
         await self._egress_proxy.close()
 
     async def _new_page(self, url: str) -> Page:
-        await ensure_url_allowed(url, self.allowlist, allow_loopback=self.allow_loopback)
+        await ensure_url_allowed(
+            url,
+            self.allowlist,
+            allow_loopback=self.allow_loopback,
+            allowed_ports=self.allowed_ports,
+        )
         browser = await self._ensure()
         # The proxy, not Chromium DNS, owns resolution for every request and redirect.
         return await browser.new_page()
@@ -175,7 +198,12 @@ class PlaywrightFetchPageTool(Tool):
 
     # args_model 驱动参数（url），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
     async def run(self, url: str) -> str:  # type: ignore[override]
-        await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
+        await ensure_url_allowed(
+            url,
+            self._allowlist,
+            allow_loopback=self._browser.allow_loopback,
+            allowed_ports=self._browser.allowed_ports,
+        )
         text = await self._browser.fetch_text(url, max_chars=self._max_chars)
         return frame_untrusted(url, sanitize_html(text, self._max_chars))
 
@@ -218,7 +246,12 @@ class PlaywrightExtractTool(Tool):
 
     # args_model 驱动参数（url/selector），registry 校验后 **kwargs 展开调用；见 core/tool.py 说明
     async def run(self, url: str, selector: str) -> str:  # type: ignore[override]
-        await ensure_url_allowed(url, self._allowlist, allow_loopback=self._browser.allow_loopback)
+        await ensure_url_allowed(
+            url,
+            self._allowlist,
+            allow_loopback=self._browser.allow_loopback,
+            allowed_ports=self._browser.allowed_ports,
+        )
         texts = await self._browser.extract_texts(url, selector)
         joined = "\n".join(texts)[: self._max_chars]
         return frame_untrusted(url, sanitize_html(joined, self._max_chars))

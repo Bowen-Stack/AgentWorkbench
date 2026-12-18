@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     approval_timeout_s: int = Field(default=300, ge=0)
     approval_timeout_action: Literal["fail", "reject"] = "fail"
     review_max_rounds: int = Field(default=2, ge=1)
+    # 规划失败 → 受限重规划：评审未通过时允许按评审意见重规划的次数上限。
+    # 默认 0 关闭（保持既有行为与对照实验基线不变）；启用后次数写 State.replan_count
+    # 进 checkpoint，resume 不会突破上限；已完成子任务 id 语义锁定，重规划只补未完成部分。
+    replan_max_rounds: int = Field(default=0, ge=0, le=3)
     browser_max_content_chars: int = Field(default=20_000, gt=0)
     # M11：单条工具结果进入上下文的字符预算。超出部分保留头尾、中间替换为截断说明，
     # 防止大工具结果（沙箱输出/artifact）在低上下文窗口模型（如 8k）上几步就触发 400。
@@ -59,6 +63,9 @@ class Settings(BaseSettings):
     browser_mode: Literal["fake", "playwright"] = "fake"
     browser_headless: bool = True
     browser_domain_allowlist: str = ""
+    # 浏览器出网端口白名单（逗号分隔，默认只放行 80/443）。
+    # 端口校验在 DNS 解析之前执行，非白名单端口直接拒绝，避免任意公网端口成为外联/探测通道。
+    browser_allowed_ports: str = "80,443"
     sandbox_mode: Literal["docker", "local"] = "docker"
     sandbox_mem_limit: str = "512m"
     sandbox_timeout_s: int = Field(default=120, ge=1)

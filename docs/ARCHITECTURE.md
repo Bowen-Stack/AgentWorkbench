@@ -53,7 +53,13 @@ cli (Typer / Rich)            ──HTTP/SSE──┤
 3. Scheduler 以 TaskGroup 派发子任务（Semaphore 钳制并发）；worker 走 AgentRunner 工具循环。
 4. 工具调用：白名单 → 出网启发式 → 高风险审批（fail-closed）→ 执行（超时/取消治理）→ 事件写回。
 5. 汇总 → 评审循环（最多 `AW_REVIEW_MAX_ROUNDS` 轮）→ 定稿 → `task.completed`。
-6. 总线单消费者把每个事件 append 到 `artifacts/{task_id}/trace.jsonl`；SSE 订阅者只读广播队列。
+6. **规划失败 → 受限重规划**（可选，`AW_REPLAN_MAX_ROUNDS`，默认 0 关闭）：评审轮耗尽仍未通过时，
+   把评审意见作为反馈重新规划（复用 `ops.plan_with_retries` 的校验与回喂重试）；已完成子任务 id
+   **语义锁定**——只允许原样复用（等同跳过、保留已有结果）或改用新 id，不得把已完成 id 改写成
+   别的子任务；只执行新增子任务，再汇总 + 评审。轮次 `State.replan_count` 先落 State 再调规划
+   （进 checkpoint，resume 不超限），逐轮审计进 `State.replans`，并发布 `plan.revised` 事件；
+   重规划仍不合法不升级为新失败，保留上一版结论按「未通过评审」收尾。
+7. 总线单消费者把每个事件 append 到 `artifacts/{task_id}/trace.jsonl`；SSE 订阅者只读广播队列。
 
 **不变量**：seq 按 task 单调递增；终态事件是最后一个事件；任何未预期异常到达终态；
 重启恢复已实现：启动时将未到终态的任务标记为 `interrupted`，可通过 `POST /tasks/{id}/resume` 续跑（FUNC-04，P1 已关闭）。

@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
 from agent_workbench.api.service import TaskConflict, TaskNotFound, TaskService
@@ -29,10 +29,12 @@ class TaskCreate(BaseModel):
 
 
 class ApprovalDecision(BaseModel):
+    # operator 不再由调用方提交——只允许服务端从认证主体推导，
+    # 多出的字段（如伪造的 operator）直接 422，避免审计记录被请求体覆盖。
+    model_config = ConfigDict(extra="forbid")
+
     approvalId: str
     decision: Literal["approve", "reject"]
-    # 单用户阶段允许显式操作者标识；缺省由 API 认证主体/本地用户填充。
-    operator: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 def _state_or_404(service: TaskService, task_id: str) -> State:
@@ -99,12 +101,7 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
     @app.post("/api/v1/tasks/{task_id}/approve")
     async def approve(task_id: str, body: ApprovalDecision) -> dict[str, str]:
         _state_or_404(service, task_id)
-        operator = body.operator or (
-            "api-key" if service._c.settings.api_key is not None else "local-user"
-        )
-        ok = service.approve(
-            task_id, body.approvalId, body.decision == "approve", operator=operator
-        )
+        ok = service.approve(task_id, body.approvalId, body.decision == "approve")
         if not ok:
             raise HTTPException(status_code=404, detail="no matching pending approval")
         return {"status": "ok"}

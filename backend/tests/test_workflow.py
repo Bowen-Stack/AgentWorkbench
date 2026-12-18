@@ -494,3 +494,187 @@ async def test_longterm_memory_persisted_on_completion(tmp_path: Path) -> None:
     assert len(items) == 1
     assert "框架趋势" in items[0].content
     assert items[0].task_id == state.task.id
+
+
+# ---- 第三阶段深度项：规划失败 → 受限重规划（replan_max_rounds） ----
+
+
+def _replan_plan_json(*subtasks: tuple[str, str, str, str]) -> str:
+    import json  # noqa: PLC0415 - 仅本文件新增辅助函数使用
+
+    return json.dumps(
+        {
+            "subtasks": [
+                {"id": sid, "kind": kind, "description": desc, "assignee": assignee}
+                for sid, kind, desc, assignee in subtasks
+            ],
+            "termination_criterion": "评审通过",
+        },
+        ensure_ascii=False,
+    )
+
+
+def _replan_script(*, replan_plan: str, extra_coder_turn: bool = True) -> dict[str, list]:
+    script = research_script()
+    # supervisor 调用顺序：初始规划 → 草稿1 → 重规划计划 → 草稿2
+    script["supervisor"] = [
+        script["supervisor"][0],
+        script["supervisor"][1],
+        LLMResponse(content=replan_plan, tokens=150),
+        LLMResponse(content="# 重规划后报告（mock）", tokens=300),
+    ]
+    script["reviewer"] = [
+        LLMResponse(content="首轮评审：证据不足。", tokens=40),
+        LLMResponse(content='{"approved": false, "comments": "缺少对比数据"}', tokens=30),
+        LLMResponse(content="复核通过。", tokens=40),
+        LLMResponse(content='{"approved": true, "comments": ""}', tokens=30),
+    ]
+    if extra_coder_turn:
+        script["coder"].append(LLMResponse(content="补充对比数据（mock）。", tokens=60))
+    return script
+
+
+async def test_replan_after_review_failure_adds_only_new_subtasks(tmp_path: Path) -> None:
+    """评审未通过 → 带评审意见受限重规划：已完成 s1/s2 不重跑，只执行新子任务 s3."""
+    revised_plan = _replan_plan_json(
+        ("s1", "research", "抓取并提炼 2026 LLM Agent 框架趋势", "researcher"),
+        ("s2", "code", "汇总分析调研数据，产出对比结论", "coder"),
+        ("s3", "code", "补充框架对比数据", "coder"),
+    )
+    provider = MockProvider(by_role=_replan_script(replan_plan=revised_plan))
+    supervisor, bus, checkpoint = await _stack(
+        tmp_path, provider, review_max_rounds=1, replan_max_rounds=1
+    )
+    state = State(task=Task(title="t", goal="调研 2026 LLM Agent 框架趋势", mode="research"))
+    try:
+        await supervisor.run(state)
+    finally:
+        await bus.stop()
+
+    assert state.task.status is TaskStatus.COMPLETED
+    assert state.task.quality_status.value == "passed"
+    assert state.replan_count == 1
+    assert len(state.replans) == 1
+    assert state.replans[0].new_subtask_ids == ["s3"]
+    assert state.replans[0].kept_subtask_ids == ["s1", "s2"]
+    assert sorted(r.subtask_id for r in state.results) == ["s1", "s2", "s3"]
+    assert state.final_output == "# 重规划后报告（mock）"
+
+    events = bus.history(state.task.id)
+    revised_events = [e for e in events if e.type is EventType.PLAN_REVISED]
+    assert len(revised_events) == 1
+    assert revised_events[0].payload["newSubtaskIds"] == ["s3"]
+    assert "缺少对比数据" in revised_events[0].payload["reason"]
+
+    replan_requests = [
+        messages
+        for messages, _ in provider.requests
+        if any("重规划" in m.content for m in messages)
+    ]
+    assert replan_requests, "重规划请求必须带评审意见"
+    assert any("缺少对比数据" in m.content for m in replan_requests[0])
+
+    restored = await checkpoint.latest(state.task.id)
+    assert restored is not None
+    assert restored.replan_count == 1
+
+
+async def test_replan_default_off_keeps_review_failed_behavior(tmp_path: Path) -> None:
+    """默认 replan_max_rounds=0：不重规划，保持「流程完成但质量 FAILED + 标注」."""
+    script = research_script()
+    script["reviewer"] = [
+        LLMResponse(content="评审不通过。", tokens=40),
+        LLMResponse(content='{"approved": false, "comments": "缺引用"}', tokens=30),
+    ]
+    provider = MockProvider(by_role=script)
+    supervisor, bus, _ = await _stack(tmp_path, provider, review_max_rounds=1)
+    state = State(task=Task(title="t", goal="g", mode="research"))
+    try:
+        await supervisor.run(state)
+    finally:
+        await bus.stop()
+
+    assert state.task.status is TaskStatus.COMPLETED
+    assert state.task.quality_status.value == "failed"
+    assert state.replan_count == 0
+    assert state.replans == []
+    assert (state.final_output or "").startswith("未通过评审 [REVIEW NOT PASSED]")
+    assert not [e for e in bus.history(state.task.id) if e.type is EventType.PLAN_REVISED]
+
+
+async def test_replan_rejects_rewriting_completed_subtask_id(tmp_path: Path) -> None:
+    """重规划不得把已完成子任务 id 改写成别的语义：非法计划被打回并带错误反馈重试一次."""
+    rewritten = _replan_plan_json(
+        ("s1", "research", "改写后的全新子任务", "researcher"),
+        ("s2", "code", "汇总分析调研数据，产出对比结论", "coder"),
+    )
+    valid = _replan_plan_json(
+        ("s1", "research", "抓取并提炼 2026 LLM Agent 框架趋势", "researcher"),
+        ("s2", "code", "汇总分析调研数据，产出对比结论", "coder"),
+        ("s3", "code", "补充框架对比数据", "coder"),
+    )
+    script = research_script()
+    script["supervisor"] = [
+        script["supervisor"][0],
+        script["supervisor"][1],
+        LLMResponse(content=rewritten, tokens=100),
+        LLMResponse(content=valid, tokens=150),
+        LLMResponse(content="# 重规划后报告（mock）", tokens=300),
+    ]
+    script["reviewer"] = [
+        LLMResponse(content="首轮评审：证据不足。", tokens=40),
+        LLMResponse(content='{"approved": false, "comments": "缺少对比数据"}', tokens=30),
+        LLMResponse(content="复核通过。", tokens=40),
+        LLMResponse(content='{"approved": true, "comments": ""}', tokens=30),
+    ]
+    script["coder"].append(LLMResponse(content="补充对比数据（mock）。", tokens=60))
+    provider = MockProvider(by_role=script)
+    supervisor, bus, _ = await _stack(
+        tmp_path, provider, review_max_rounds=1, replan_max_rounds=1
+    )
+    state = State(task=Task(title="t", goal="调研 2026 LLM Agent 框架趋势", mode="research"))
+    try:
+        await supervisor.run(state)
+    finally:
+        await bus.stop()
+
+    assert state.task.quality_status.value == "passed"
+    assert state.replan_count == 1  # 计划内重试不重复计重规划轮次
+    assert state.replans[0].new_subtask_ids == ["s3"]
+    assert any(
+        "不得改变其语义" in m.content
+        for messages, _ in provider.requests
+        for m in messages
+    )
+
+
+async def test_replan_failure_falls_back_to_review_failed(tmp_path: Path) -> None:
+    """重规划 3 次仍不合法：不升级为新失败，保留评审未通过收尾，轮次计数已消耗."""
+    script = research_script()
+    script["supervisor"] = [
+        script["supervisor"][0],
+        script["supervisor"][1],
+        LLMResponse(content="not-json", tokens=20),
+        LLMResponse(content="still-not-json", tokens=20),
+        LLMResponse(content="never-valid", tokens=20),
+    ]
+    script["reviewer"] = [
+        LLMResponse(content="评审不通过。", tokens=40),
+        LLMResponse(content='{"approved": false, "comments": "缺引用"}', tokens=30),
+    ]
+    provider = MockProvider(by_role=script)
+    supervisor, bus, _ = await _stack(
+        tmp_path, provider, review_max_rounds=1, replan_max_rounds=1
+    )
+    state = State(task=Task(title="t", goal="g", mode="research"))
+    try:
+        await supervisor.run(state)
+    finally:
+        await bus.stop()
+
+    assert state.task.status is TaskStatus.COMPLETED
+    assert state.task.quality_status.value == "failed"
+    assert state.replan_count == 1
+    assert state.replans == []  # 未形成新计划，不记审计记录
+    assert sorted(r.subtask_id for r in state.results) == ["s1", "s2"]
+    assert (state.final_output or "").startswith("未通过评审 [REVIEW NOT PASSED]")

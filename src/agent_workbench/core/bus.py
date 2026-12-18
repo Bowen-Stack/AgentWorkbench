@@ -87,6 +87,12 @@ class MessageBus:
         self._write_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue(
             maxsize=write_queue_size
         )
+        # 终态事件（completed/failed/cancelled）不进有界队列，避免背压时
+        # 被「丢最旧」策略丢掉导致 trace/事件库缺少终态。它们走单独的无界积压，
+        # 由 writer 优先落盘（每任务终态数量有界，内存风险可忽略）。
+        self._terminal_backlog: deque[AgentEvent] = deque()
+        self._terminal_idle = asyncio.Event()
+        self._terminal_idle.set()
         self._write_failure_threshold = write_failure_threshold
         self._writer_task: asyncio.Task[None] | None = None
         self._write_failures = 0
@@ -139,7 +145,10 @@ class MessageBus:
         logger.debug("event", task_id=task_id, type=type.value, seq=seq, agent=agent)
         # token 级 stream 只广播/留内存：每 token 落盘会放大会计 I/O。
         # seq 仍连续；Last-Event-ID 从 DB 回填时只保证非 stream 审计事件。
-        if type is not EventType.AGENT_STREAM:
+        if type in TERMINAL_EVENT_TYPES:
+            self._terminal_backlog.append(event)
+            self._terminal_idle.clear()
+        elif type is not EventType.AGENT_STREAM:
             try:
                 self._write_queue.put_nowait(event)
             except asyncio.QueueFull:
@@ -312,44 +321,67 @@ class MessageBus:
     async def flush(self) -> None:
         """等待排队事件全部落盘；删除任务前调用，避免迟到写入复活行."""
         await self._write_queue.join()
+        await self._terminal_idle.wait()
 
-    async def _writer(self) -> None:  # noqa: PLR0912 -- 双路落盘各一次重试的显式状态机
+    async def _persist_event(self, event: AgentEvent) -> None:  # noqa: PLR0912
+        if event.type is EventType.AGENT_STREAM:
+            return
+        # 落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
+        stored = event.model_copy(update={"payload": redact_storage_payload(event.payload)})
+        failed = False
+        # 单路失败重试一次；两路独立兜底，最终失败才计入连续失败与健康门禁。
+        for attempt in range(2):
+            try:
+                await asyncio.to_thread(self._append_trace, stored)
+            except Exception as exc:  # noqa: BLE001 -- 落盘失败必须记录并继续
+                if attempt == 0:
+                    self._write_retries += 1
+                else:
+                    failed = True
+                    self._record_write_failure(event, exc)
+            else:
+                break
+        if self._event_sink is not None:
+            for attempt in range(2):
+                try:
+                    await self._event_sink.append(stored)
+                except Exception as exc:  # noqa: BLE001 -- 落库失败必须记录并继续
+                    if attempt == 0:
+                        self._write_retries += 1
+                    else:
+                        failed = True
+                        self._record_write_failure(event, exc)
+                else:
+                    break
+        if not failed:
+            self._consecutive_write_failures = 0
+
+    async def _drain_terminal_backlog(self) -> None:
+        while self._terminal_backlog:
+            terminal_event = self._terminal_backlog.popleft()
+            await self._persist_event(terminal_event)
+        self._terminal_idle.set()
+
+    async def _writer(self) -> None:
         while True:
-            event = await self._write_queue.get()
+            # 先按序排空普通队列，再落盘终态积压：终态不得越过更早的事件
+            # （否则 trace/事件库顺序变成 seq5 在 seq3 之前），但也不会被丢弃。
+            try:
+                event = self._write_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                if self._terminal_backlog:
+                    await self._drain_terminal_backlog()
+                    continue
+                try:
+                    event = await asyncio.wait_for(self._write_queue.get(), timeout=0.05)
+                except TimeoutError:
+                    continue
             try:
                 if event is None:
+                    # 关停哨兵：先把积压终态事件落完再退出
+                    await self._drain_terminal_backlog()
                     return
-                if event.type is EventType.AGENT_STREAM:
-                    continue
-                # 落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
-                stored = event.model_copy(update={"payload": redact_storage_payload(event.payload)})
-                failed = False
-                # 单路失败重试一次；两路独立兜底，最终失败才计入连续失败与健康门禁。
-                for attempt in range(2):
-                    try:
-                        await asyncio.to_thread(self._append_trace, stored)
-                    except Exception as exc:  # noqa: BLE001 -- 落盘失败必须记录并继续
-                        if attempt == 0:
-                            self._write_retries += 1
-                        else:
-                            failed = True
-                            self._record_write_failure(event, exc)
-                    else:
-                        break
-                if self._event_sink is not None:
-                    for attempt in range(2):
-                        try:
-                            await self._event_sink.append(stored)
-                        except Exception as exc:  # noqa: BLE001 -- 落库失败必须记录并继续
-                            if attempt == 0:
-                                self._write_retries += 1
-                            else:
-                                failed = True
-                                self._record_write_failure(event, exc)
-                        else:
-                            break
-                if not failed:
-                    self._consecutive_write_failures = 0
+                await self._persist_event(event)
             finally:
                 self._write_queue.task_done()
 

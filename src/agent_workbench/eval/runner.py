@@ -48,6 +48,8 @@ class CaseReport(BaseModel):
     # 质量轴的依据与意见：评测链路用 DeterministicReviewer，意见是机械判据缺口清单
     review_rounds: int = 0
     review_comments: str = ""
+    # 受限重规划触发次数（AW_REPLAN_MAX_ROUNDS>0 时才有非零值）；默认 0 兼容旧报告。
+    replans: int = 0
 
 
 async def run_case(  # noqa: PLR0913 -- 第六个参数仅对照注入编排实现类（默认 Supervisor）
@@ -123,6 +125,7 @@ async def run_case(  # noqa: PLR0913 -- 第六个参数仅对照注入编排实�
         task_success=task_success,
         review_rounds=state.review.rounds if state.review is not None else 0,
         review_comments=state.review.comments if state.review is not None else "",
+        replans=state.replan_count,
     )
 
 
