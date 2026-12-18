@@ -60,7 +60,7 @@
 
 | 缺失项 | 说明 | 归属 |
 |---|---|---|
-| ~~`LICENSE`~~ | 已添加：MIT，Copyright (c) 2026 袁博文（P0 关闭） | [AUDIT HYG-02](AUDIT.md#hyg-02) |
+| ~~`LICENSE`~~ | 已添加：MIT，Copyright (c) 2026 Bowen-Stack（P0 关闭） | [AUDIT HYG-02](AUDIT.md#hyg-02) |
 | ~~`CHANGELOG.md`~~ | 已建立，含 P0 复检记录；每阶段结束续记 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
 | ~~行为准则、`.editorconfig`、pre-commit、issue / PR 模板、`dependabot.yml`~~ | 已交付（P2 HYG-04）；dependabot 更新 PR 待评审 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
 | 漏洞报告的联系方式 | [SECURITY.md](SECURITY.md) 第 1 节目前是占位 | 待您提供 |

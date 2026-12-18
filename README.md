@@ -295,4 +295,4 @@ M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；历史 P0/
 
 ## 许可证
 
-MIT · Copyright (c) 2026 袁博文（见 [LICENSE](LICENSE)）；第三方依赖及许可证清单见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
+MIT · Copyright (c) 2026 Bowen-Stack（见 [LICENSE](LICENSE)）；第三方依赖及许可证清单见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
