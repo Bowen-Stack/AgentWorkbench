@@ -13,9 +13,28 @@ export function parseErrorDetail(detail: unknown, fallback: string): string {
 }
 
 /**
+ * Typed error with the HTTP status, so callers can tell an auth failure (401)
+ * apart from a network/backend-down error, and React Query can skip retrying it.
+ */
+export class ApiError extends Error {
+  readonly status: number | undefined
+  constructor(message: string, status?: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/**
  * H5: API key management. When the server is configured with AW_API_KEY, every
  * request needs an `x-api-key` header. The key is kept in sessionStorage and
- * prompted for on the first 401.
+ * prompted for at most once per page load.
+ *
+ * Why the guard matters: the dashboard fires several requests on mount and then
+ * refetches every 2–5s. Without a guard, a wrong key (or a cancelled prompt)
+ * would make every 401 re-open `window.prompt`, so the dialog stacks up and
+ * loops forever. Instead, an invalid key is discarded with a clear error, and
+ * recovery is explicit via `resetApiKeyPrompt()` (wired to the "重试" button).
  */
 const API_KEY_STORAGE = 'aw-api-key'
 
@@ -37,14 +56,26 @@ export function authHeaders(): Record<string, string> {
   return apiKeyHeaders()
 }
 
-/** Prompt the user for an API key (H5); returns null if cancelled. */
+/** At most one prompt per page load; reset via `resetApiKeyPrompt()`. */
+let prompted = false
+
+/** Prompt the user for an API key (H5); returns null if cancelled or already asked. */
 export function promptForApiKey(): string | null {
-  const key = window.prompt('此服务需要 API key（AW_API_KEY）。请输入：')
+  if (prompted) return null
+  prompted = true
+  const key = window.prompt(
+    '此服务需要 API key（AW_API_KEY，即启动脚本打印的 awb- 开头密钥）。请输入：',
+  )
   if (key === null) return null
   const trimmed = key.trim()
   if (!trimmed) return null
   setApiKey(trimmed)
   return trimmed
+}
+
+/** Re-arm the prompt without discarding a stored key; used by the "重试" button. */
+export function resetApiKeyPrompt(): void {
+  prompted = false
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -53,23 +84,40 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   })
   if (response.status === 401) {
-    // H5: first 401 prompts for the key and retries once
-    if (promptForApiKey() !== null) {
-      const retry = await fetch(path, {
-        headers: { 'Content-Type': 'application/json', ...apiKeyHeaders() },
-        ...init,
-      })
-      if (retry.ok) return retry.json() as Promise<T>
-      const body = (await retry.json().catch(() => ({}))) as { detail?: unknown }
-      throw new Error(parseErrorDetail(body.detail, `${retry.status} ${retry.statusText}`))
-    }
-    throw new Error('需要 API key（未提供）')
+    return retryWithKey<T>(path, init)
   }
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { detail?: unknown }
-    throw new Error(parseErrorDetail(body.detail, `${response.status} ${response.statusText}`))
+    throw new ApiError(
+      parseErrorDetail(body.detail, `${response.status} ${response.statusText}`),
+      response.status,
+    )
   }
   return response.json() as Promise<T>
+}
+
+/**
+ * H5: on 401, reuse an already-stored key or prompt once, then retry exactly
+ * once. A key that still fails is discarded (not re-prompted) so refetch
+ * intervals don't loop the prompt dialog on a bad key.
+ */
+async function retryWithKey<T>(path: string, init?: RequestInit): Promise<T> {
+  const key = getApiKey() || promptForApiKey()
+  if (!key) throw new ApiError('需要 API key（未提供）', 401)
+  const retry = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...apiKeyHeaders() },
+    ...init,
+  })
+  if (retry.ok) return retry.json() as Promise<T>
+  if (retry.status === 401) {
+    setApiKey('') // the stored key is wrong — drop it instead of looping
+    throw new ApiError('API key 错误：请核对启动脚本打印的 AW_API_KEY（awb- 开头）', 401)
+  }
+  const body = (await retry.json().catch(() => ({}))) as { detail?: unknown }
+  throw new ApiError(
+    parseErrorDetail(body.detail, `${retry.status} ${retry.statusText}`),
+    retry.status,
+  )
 }
 
 export const api = {

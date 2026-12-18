@@ -1,0 +1,8 @@
+# Trivy 误报忽略清单（仅列第三方 SBOM 导致的误报，不掩盖真实漏洞）。
+
+# CVE-2025-47273（setuptools 路径遍历，受影响 <78.1.1）：
+# python:3.12-slim 基础镜像自带第三方 SBOM，记录了其构建时的 setuptools 70.3.0；
+# 而本仓库 Dockerfile 已 `pip install --upgrade setuptools` 升到 84.2.1（> 78.1.1），
+# Trivy 读到该过时 SBOM 即误报（dist-info 扫描显示 84.2.1 无漏洞）。
+# 以镜像实际文件为准，此条属误报。
+CVE-2025-47273
