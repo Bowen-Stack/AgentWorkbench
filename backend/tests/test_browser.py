@@ -149,7 +149,9 @@ async def test_file_scheme_blocked(tmp_path: Path) -> None:
 
 async def test_private_address_blocked(tmp_path: Path) -> None:
     with fixture_server({"/page": "<p>internal</p>"}) as base:
-        browser = PlaywrightBrowser(headless=True)
+        fixture_port = base.rsplit(":", 1)[-1]
+        # 显式把 fixture 端口放进白名单，确保这条用例断言的是「私网地址被拒」而非端口被拒
+        browser = PlaywrightBrowser(headless=True, allowed_ports=f"80,{fixture_port}")
         try:
             registry = ToolRegistry()
             registry.register(PlaywrightFetchPageTool(browser, 20_000))
@@ -169,6 +171,17 @@ async def test_private_address_blocked(tmp_path: Path) -> None:
             assert "private or reserved address" in call.error
         finally:
             await browser.close()
+
+
+async def test_default_port_allowlist_blocks_non_standard_port(tmp_path: Path) -> None:
+    """生产默认配置只放行 80/443，非标准端口在连接前被拒."""
+    browser = PlaywrightBrowser(headless=True)
+    try:
+        tool = PlaywrightFetchPageTool(browser, 20_000)
+        with pytest.raises(UrlBlockedError, match="port not allowed"):
+            await tool.run(url="https://example.com:8443/x")
+    finally:
+        await browser.close()
 
 
 async def test_p6_unclosed_script_real_fetch(tmp_path: Path) -> None:

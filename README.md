@@ -2,6 +2,11 @@
 
 纯 Python 后端（FastAPI）+ React 18 前端。自研 Agent 编排循环，多 Agent（Supervisor / Researcher / Coder / Reviewer）协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务。
 
+[![ci](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/ci.yml)
+[![codeql](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/codeql.yml)
+[![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+
 ## 问题
 
 让 Agent 自主完成一次真实调研，难点不在多调几次模型，而在：工具输出可能藏着提示注入、高风险动作要有人签字、任务中途崩了不能重跑已完成步骤、离线也要能确定性复现整条链路。
@@ -13,11 +18,11 @@
 - **可恢复与可回放**：SQLite WAL checkpoint 持久化，真进程硬杀后可 `resume` 不重跑已完成子任务；record/replay 确定性回放；离线冒烟评测作为回归门禁。
 - **运行治理**：任务写接口固定窗口限流（默认 120 次/分钟）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）、长期记忆按用户命名空间隔离且有 500 条上限与 90 天 TTL。
 
-## 数字（2026-12-17 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
+## 数字（2026-12-18 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
 
 | 指标 | 数值 | 口径 |
 |---|---|---|
-| 后端测试 / 覆盖率 | 465 passed, 1 skipped；覆盖率 88.28% | `pytest --cov=agent_workbench`（离线，约 92 s），门槛 85%；ruff / mypy strict / import-linter 通过 |
+| 后端测试 / 覆盖率 | 535 passed, 1 skipped；覆盖率 89.28% | `pytest --cov=agent_workbench`（离线，约 92 s），门槛 85%；ruff / mypy strict / import-linter 通过 |
 | 离线冒烟评测 | 5/5 任务通过，quality=passed，引用 1/1–2/2，tokens 450–670，wall 0.01–0.02 s | `python -m agent_workbench.eval`（MockProvider，只证明链路通，不代表模型效果） |
 | 同条件对照（本机复测） | 12 任务单轮：两臂 `task_success` 均 12/12，引用回访 100%（native 36/36、json 31/31）；tokens 183161 vs 194587，steps 58 vs 70 | `--compare`，DashScope qwen-plus；单轮不具统计显著性，方法见 [docs/EVAL.md](docs/EVAL.md) |
 | 跨任务验证（仓库记录） | 24 任务 × 2 轮 × 2 臂 = 96 次，任务级置换检验 | 2026-12-15 记录，本机未重跑；见 [docs/EVAL.md](docs/EVAL.md) |
@@ -278,6 +283,16 @@ AgentWorkbench/
 M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；历史 P0/P1/P2 各项的落地情况与仍未关闭的缺口
 以 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/AUDIT.md](docs/AUDIT.md) 为准，不笼统宣称“全部关闭”。
 
+## 本地一键验证
+
+```powershell
+.venv\Scripts\python.exe -m pytest backend\tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85
+.venv\Scripts\python.exe -m ruff check src backend\tests
+.venv\Scripts\python.exe -m mypy --strict src\agent_workbench
+```
+
+当前实测：535 passed / 1 skipped，覆盖率 89.28%，ruff 与 mypy strict 全绿；环境、未执行项与常见故障排查见 [VERIFY.md](VERIFY.md)。
+
 ## 许可证
 
-MIT · Copyright (c) 2026 袁博文（见 [LICENSE](LICENSE)）。
+MIT · Copyright (c) 2026 Bowen-Stack（见 [LICENSE](LICENSE)）；第三方依赖及许可证清单见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。

@@ -79,7 +79,9 @@ class AppContainer:
             )
 
             self.browser = PlaywrightBrowser(
-                settings.browser_headless, allowlist=settings.browser_domain_allowlist
+                settings.browser_headless,
+                allowlist=settings.browser_domain_allowlist,
+                allowed_ports=settings.browser_allowed_ports,
             )
         self.registry: ToolRegistry = build_registry(settings, self.browser)
         self.gate = ApprovalGate(self.bus, settings.approval_timeout_s, store=self.repository)

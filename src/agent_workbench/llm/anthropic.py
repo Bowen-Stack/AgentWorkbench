@@ -59,6 +59,26 @@ def _to_anthropic_messages(
     """
     system_parts: list[str] = []
     result: list[dict[str, Any]] = []
+
+    def _blocks(content: object) -> list[dict[str, Any]]:
+        if isinstance(content, list):
+            return list(content)
+        text = str(content or "")
+        return [{"type": "text", "text": text}] if text else []
+
+    def _append(role: str, content: object) -> None:
+        """Append a message; Anthropic requires strict user/assistant alternation.
+
+        Parallel tool calls produce several `tool` messages in a row; they must
+        be merged into ONE user turn with multiple tool_result blocks.  Adjacent
+        same-role text messages are merged too (Anthropic rejects consecutive
+        same-role turns).
+        """
+        if result and result[-1]["role"] == role:
+            result[-1]["content"] = [*_blocks(result[-1]["content"]), *_blocks(content)]
+            return
+        result.append({"role": role, "content": content})
+
     name_map = internal_to_wire or {}
     for message in messages:
         if message.role == "system":
@@ -78,23 +98,21 @@ def _to_anthropic_messages(
                         "input": call.arguments,
                     }
                 )
-            result.append({"role": "assistant", "content": blocks})
+            _append("assistant", blocks)
             continue
         if message.role == "tool":
-            result.append(
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": message.tool_call_id,
-                            "content": message.content,
-                        }
-                    ],
-                }
+            _append(
+                "user",
+                [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": message.tool_call_id,
+                        "content": message.content,
+                    }
+                ],
             )
             continue
-        result.append({"role": message.role, "content": message.content})
+        _append(message.role, message.content)
     return "\n".join(system_parts), result
 
 

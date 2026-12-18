@@ -11,6 +11,7 @@ from agent_workbench.core.models import (
     AgentStats,
     Message,
     Plan,
+    ReplanRecord,
     Result,
     ReviewRecord,
     Task,
@@ -69,6 +70,9 @@ class State(BaseModel):
     plan: Plan | None = None
     results: list[Result] = Field(default_factory=list)
     review: ReviewRecord | None = None
+    # 受限重规划：已执行的重规划次数 + 逐轮审计记录（进 checkpoint，resume 不会突破上限）
+    replan_count: int = 0
+    replans: list[ReplanRecord] = Field(default_factory=list)
     messages: list[Message] = Field(default_factory=list)
     steps: int = 0
     tokens_used: int = 0

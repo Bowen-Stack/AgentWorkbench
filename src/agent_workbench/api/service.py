@@ -376,10 +376,10 @@ class TaskService:
         self._user_cancelled.add(task_id)
         runner.cancel()
 
-    def approve(
-        self, task_id: str, approval_id: str, approved: bool, operator: str = "local-user"
-    ) -> bool:
+    def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
+        """审批决策。operator 由服务端认证面推导（），调用方不能自报身份。"""
         self.get(task_id)
+        operator = "api-key" if self._c.settings.api_key is not None else "local-user"
         return self._c.gate.decide(task_id, approval_id, approved, operator=operator)
 
     async def aclose(self) -> None:

@@ -306,6 +306,8 @@ def summarize(reports: list[CaseReport]) -> dict[str, Any]:
         "tokens": int(sum(r.cost.get("tokens", 0) for r in reports)),
         "steps": int(sum(r.cost.get("steps", 0) for r in reports)),
         "wallS": round(sum(r.cost.get("wall_s", 0) for r in reports), 2),
+        # 受限重规划触发次数（replan_max_rounds=0 时恒为 0；用于评估重规划对成功率/成本的影响）
+        "replans": int(sum(r.replans for r in reports)),
     }
 
 
@@ -322,6 +324,7 @@ def per_task(
                 "taskSuccess": report.task_success,
                 "qualityStatus": report.quality_status.value,
                 "reviewRounds": report.review_rounds,
+                "replans": report.replans,
                 "judge": report.judge.score,
                 "citations": f"{report.citations_verified}/{report.citations_total}",
                 "tokens": int(report.cost.get("tokens", 0)),
@@ -384,6 +387,9 @@ async def run_comparison(out_dir: Path) -> dict[str, Any]:
         "variable": "tool_protocol",
         "arms": list(ARMS),
         "locked": LOCKED,
+        # 受限重规划开关（AW_REPLAN_MAX_ROUNDS，默认 0=关闭）：非零时 summary.replans 才有值，
+        # 可与同一任务集关闭态对照观察「重规划是否把评审失败任务救回」及其 token/步数代价。
+        "replanMaxRounds": base.replan_max_rounds,
         "conditions": conditions_by_arm,
         "inputs": [
             {"taskId": t.id, "goal": t.goal, "sources": list(t.source_meta)} for t in REAL_TASKS

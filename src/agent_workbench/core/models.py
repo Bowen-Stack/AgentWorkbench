@@ -82,6 +82,7 @@ class StreamChunk(BaseModel):
 class EventType(StrEnum):
     AGENT_STARTED = "agent.started"
     AGENT_STEP = "agent.step"
+    PLAN_REVISED = "plan.revised"
     AGENT_STREAM = "agent.stream"
     AGENT_COMPLETED = "agent.completed"
     AGENT_FAILED = "agent.failed"
@@ -242,6 +243,15 @@ class ReviewRecord(BaseModel):
     rounds: int = 0
     approved: bool = False
     comments: str = ""
+
+
+class ReplanRecord(BaseModel):
+    """一次受限重规划的审计记录（第几轮、触发时的评审意见、保留/新增的子任务 id）."""
+
+    round: int
+    reason: str
+    kept_subtask_ids: list[str] = Field(default_factory=list)
+    new_subtask_ids: list[str] = Field(default_factory=list)
 
 
 class AgentStats(BaseModel):

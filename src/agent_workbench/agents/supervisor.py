@@ -29,6 +29,7 @@ from agent_workbench.core.models import (
     Message,
     Plan,
     QualityStatus,
+    ReplanRecord,
     ReviewRecord,
     TaskStatus,
 )
@@ -101,15 +102,19 @@ class Supervisor:
                 await self._save(state)
 
             draft = await self._aggregate(ctx, state)
-            rounds = max(1, self._settings.review_max_rounds)
-            for round_index in range(rounds):
-                verdict = await self._reviewer.review(state, draft)
-                state.review = ReviewRecord(
-                    rounds=round_index + 1, approved=verdict.approved, comments=verdict.comments
-                )
-                if verdict.approved or round_index == rounds - 1:
+            draft = await self._review_with_revisions(ctx, state, draft)
+            # 规划失败 → 受限重规划：评审未通过（默认关闭，settings.replan_max_rounds>0 启用）
+            # 时带着评审意见重规划，只补未完成子任务；次数与审计记录进 State/checkpoint。
+            while self._should_replan(state):
+                if not await self._replan(ctx, state):
                     break
-                draft = await self._revise(ctx, state, draft, verdict.comments)
+                done = {r.subtask_id for r in state.results}
+                pending = [st for st in state.plan.subtasks if st.id not in done]
+                if pending:
+                    await self._scheduler.execute(state, pending)
+                await self._save(state)
+                draft = await self._aggregate(ctx, state)
+                draft = await self._review_with_revisions(ctx, state, draft)
 
             # 双轴：流程终态与质量结论分开写。
             # 评审未通过 != 任务成功：execution 仍 COMPLETED（流程跑完），
@@ -148,6 +153,94 @@ class Supervisor:
         return await ops.plan_with_retries(
             ctx, state, view, provider=self._provider, scheduler=self._scheduler
         )
+
+    async def _review_with_revisions(self, ctx: RunContext, state: State, draft: str) -> str:
+        """执行「评审 → 修订」轮（轮数由 review_max_rounds 决定），返回最终草稿."""
+        rounds = max(1, self._settings.review_max_rounds)
+        for round_index in range(rounds):
+            verdict = await self._reviewer.review(state, draft)
+            state.review = ReviewRecord(
+                rounds=round_index + 1, approved=verdict.approved, comments=verdict.comments
+            )
+            if verdict.approved or round_index == rounds - 1:
+                break
+            draft = await self._revise(ctx, state, draft, verdict.comments)
+        return draft
+
+    def _should_replan(self, state: State) -> bool:
+        return (
+            state.review is not None
+            and not state.review.approved
+            and state.plan is not None
+            and state.replan_count < self._settings.replan_max_rounds
+        )
+
+    async def _replan(self, ctx: RunContext, state: State) -> bool:
+        """评审未通过后的受限重规划：带评审意见重新规划，只补未完成子任务.
+
+        - 次数受 ``settings.replan_max_rounds`` 限制；计数先落 State 再调规划，resume 不超限；
+        - 已完成子任务 id 语义锁定（``ops.plan_with_retries(locked=...)``）：只能原样复用
+          （等同跳过、保留已有结果）或改用新 id，不允许把已完成 id 改写成别的子任务；
+        - 规划仍不合法（3 次重试后）不升级为新失败：保留上一版计划与评审结论，按未通过评审收尾。
+        """
+        assert state.plan is not None  # noqa: S101 - 仅在已规划后进入评审循环
+        assert state.review is not None  # noqa: S101
+        comments = state.review.comments.strip() or "评审未通过"
+        done_ids = {r.subtask_id for r in state.results}
+        locked = {st.id: st for st in state.plan.subtasks if st.id in done_ids}
+        previous_ids = {st.id for st in state.plan.subtasks}
+        state.replan_count += 1
+        view = ContextProjector.supervisor(state)
+        view = await self._inject_memories(state, view)
+        kept_hint = ", ".join(sorted(done_ids)) or "无"
+        view.append(
+            Message(
+                role="user",
+                content=(
+                    f"第 {state.replan_count} 次重规划：上一版计划执行后未通过评审"
+                    f"（评审意见：{comments}）。请输出修订后的任务拆解计划 JSON："
+                    f"已完成的子任务（id: {kept_hint}）如需保留必须原样复用其 id/描述/执行者，"
+                    "不要重复已完成的工作；新增或调整的子任务必须使用新的 id。"
+                ),
+            )
+        )
+        try:
+            plan = await ops.plan_with_retries(
+                ctx,
+                state,
+                view,
+                provider=self._provider,
+                scheduler=self._scheduler,
+                locked=locked,
+            )
+        except ValueError as exc:
+            logger.warning(
+                "replan failed; keep previous plan", task_id=state.task.id, error=str(exc)
+            )
+            return False
+        state.plan = plan
+        new_ids = [st.id for st in plan.subtasks if st.id not in done_ids]
+        kept_ids = sorted(previous_ids & {st.id for st in plan.subtasks} & done_ids)
+        state.replans.append(
+            ReplanRecord(
+                round=state.replan_count,
+                reason=comments,
+                kept_subtask_ids=kept_ids,
+                new_subtask_ids=new_ids,
+            )
+        )
+        await self._bus.publish(
+            state.task.id,
+            EventType.PLAN_REVISED,
+            agent="supervisor",
+            payload={
+                "round": state.replan_count,
+                "reason": comments,
+                "keptSubtaskIds": kept_ids,
+                "newSubtaskIds": new_ids,
+            },
+        )
+        return True
 
     async def _aggregate(self, ctx: RunContext, state: State) -> str:
         return await ops.aggregate(ctx, state, provider=self._provider)

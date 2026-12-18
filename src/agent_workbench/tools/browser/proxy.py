@@ -14,7 +14,11 @@ from urllib.parse import urlsplit
 
 import structlog
 
-from agent_workbench.security.url_policy import UrlBlockedError, open_pinned_connection
+from agent_workbench.security.url_policy import (
+    DEFAULT_ALLOWED_PORTS,
+    UrlBlockedError,
+    open_pinned_connection,
+)
 
 logger = structlog.get_logger()
 _MAX_HEADER_BYTES = 32_768
@@ -32,9 +36,17 @@ async def _relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
 
 
 class PinnedEgressProxy:
-    def __init__(self, allowlist: frozenset[str], allow_loopback: bool) -> None:
+    def __init__(
+        self,
+        allowlist: frozenset[str],
+        allow_loopback: bool,
+        *,
+        allowed_ports: frozenset[int] | None = DEFAULT_ALLOWED_PORTS,
+    ) -> None:
         self._allowlist = allowlist
         self._allow_loopback = allow_loopback
+        # 默认只放行 80/443（）；测试用 loopback fixture 可显式传 None/自定义端口。
+        self._allowed_ports = allowed_ports
         self._server: asyncio.Server | None = None
 
     async def start(self) -> str:
@@ -51,7 +63,10 @@ class PinnedEgressProxy:
 
     async def _open(self, url: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         reader, writer, _ = await open_pinned_connection(
-            url, self._allowlist, allow_loopback=self._allow_loopback
+            url,
+            self._allowlist,
+            allow_loopback=self._allow_loopback,
+            allowed_ports=self._allowed_ports,
         )
         return reader, writer
 
