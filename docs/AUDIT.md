@@ -1256,7 +1256,7 @@ P3 的主体不是"修问题"，而是新能力（多用户、插件、交互式
 - P0 全部 15 项在当时复检中记录为关闭，复检记录见 [CHANGELOG.md](../CHANGELOG.md)；排期表见 6.3。
   当前代码与测试中仍有本表未覆盖的已知缺口（如双源恢复边界、审批身份、L1 正则净化等），
   详见 [ROADMAP.md](ROADMAP.md) 顶部状态与 [SECURITY.md](SECURITY.md) 第 7 节。
-- [HYG-02](#hyg-02)：README、LICENSE（MIT/袁博文）、docs 齐备，GitHub CI 实际通过。
+- [HYG-02](#hyg-02)：README、LICENSE（MIT/Bowen-Stack）、docs 齐备，GitHub CI 实际通过。
   体检后曾丢失的六份文档（PLAN/ARCHITECTURE/SECURITY/API/OPERATIONS/CONTRIBUTING）已按 P0 后代码重建；
   PLAN 为重建版，原计划书若找回应替换。
 - [HYG-04](#hyg-04)：CONTRIBUTING、SECURITY、CHANGELOG 已存在；行为准则、`.editorconfig`、

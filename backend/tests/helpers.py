@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -62,3 +63,22 @@ def docker_available() -> bool:
         return docker.from_env().ping()
     except Exception:  # noqa: BLE001 -- 探测函数：任何失败即不可用
         return False
+
+
+async def wait_until(
+    predicate: Callable[[], bool],
+    *,
+    timeout_s: float = 10.0,
+    interval_s: float = 0.02,
+) -> None:
+    """轮询直到同步谓词为真，超过 ``timeout_s`` 抛 ``TimeoutError``.
+
+    替代 ``for _ in range(N): ... await asyncio.sleep(0.02)`` 的固定次数轮询——
+    那种写法的总等待窗口会随 runner 快慢漂移：任务完成态在
+    ``run_context.complete()`` 里是「先写 final_output → 持久化落库 → 才置
+    ``TaskStatus.COMPLETED``」，慢机器上落库尚未完成时固定次数已耗尽，产生 flaky。
+    本 helper 用绝对超时（默认 10s）+ 小步轮询，等待窗口不随机器速度缩放。
+    """
+    async with asyncio.timeout(timeout_s):
+        while not predicate():  # noqa: ASYNC110 -- poll real async state transition
+            await asyncio.sleep(interval_s)

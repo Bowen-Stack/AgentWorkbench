@@ -5,7 +5,7 @@
 # 代码与产物经 docker put_archive/get_archive 传输，不依赖 daemon 可见的宿主机路径。
 services:
   app:
-    image: ghcr.io/Bowen-Stack/agentworkbench:${AW_IMAGE_TAG:-0.1.1}
+    image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.1}
     build:
       context: ..
       dockerfile: Dockerfile
@@ -67,7 +67,10 @@ services:
     networks:
       - aw-sandbox
     volumes:
-      - aw-sandbox-docker-data:/var/lib/docker
+      # rootless dind 的数据根是 /home/rootless/.local/share/docker（镜像里同时声明了
+      # /var/lib/docker 这个 VOLUME，但 rootless 模式根本不写它）。挂到 /var/lib/docker
+      # 会让命名卷恒空、真实数据落进每次重建就丢弃的匿名卷，沙箱镜像每次都要重新拉取。
+      - aw-sandbox-docker-data:/home/rootless/.local/share/docker
     # rootlesskit 需要创建用户命名空间；只放宽 daemon 的 LSM/seccomp，不给应用或业务沙箱。
     security_opt:
       - seccomp=unconfined

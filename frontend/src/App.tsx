@@ -3,7 +3,7 @@ import { Suspense, lazy, useEffect } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER } from './lib/agents'
-import { api } from './lib/api'
+import { api, ApiError } from './lib/api'
 import { NotFound } from './pages/NotFound'
 import { TaskList } from './pages/TaskList'
 
@@ -11,7 +11,14 @@ const TaskDetail = lazy(() => import('./pages/TaskDetail'))
 const Report = lazy(() => import('./pages/Report'))
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
+  defaultOptions: {
+    queries: {
+      // Auth failures (401) are terminal: retrying just re-throws the same error
+      // and, combined with the prompt-on-401 logic, could re-open the key dialog.
+      retry: (_failureCount, error) => !(error instanceof ApiError && error.status === 401),
+      refetchOnWindowFocus: false,
+    },
+  },
 })
 
 const NAV = [

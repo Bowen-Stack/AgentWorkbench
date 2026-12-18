@@ -40,6 +40,9 @@ def new_id() -> str:
 class ToolCall(BaseModel):
     id: str = Field(default_factory=new_id)
     name: str
+    # native 协议实际收发的名字（点号已替换为下划线）；随 ToolCall 保存，
+    # 下一轮序列化 assistant 历史时无需依赖当前工具列表反推，避免映射丢失。
+    wire_name: str | None = None
     arguments: dict[str, Any] = Field(default_factory=dict)
     result: str | None = None
     error: str | None = None
@@ -79,6 +82,7 @@ class StreamChunk(BaseModel):
 class EventType(StrEnum):
     AGENT_STARTED = "agent.started"
     AGENT_STEP = "agent.step"
+    PLAN_REVISED = "plan.revised"
     AGENT_STREAM = "agent.stream"
     AGENT_COMPLETED = "agent.completed"
     AGENT_FAILED = "agent.failed"
@@ -239,6 +243,15 @@ class ReviewRecord(BaseModel):
     rounds: int = 0
     approved: bool = False
     comments: str = ""
+
+
+class ReplanRecord(BaseModel):
+    """一次受限重规划的审计记录（第几轮、触发时的评审意见、保留/新增的子任务 id）."""
+
+    round: int
+    reason: str
+    kept_subtask_ids: list[str] = Field(default_factory=list)
+    new_subtask_ids: list[str] = Field(default_factory=list)
 
 
 class AgentStats(BaseModel):

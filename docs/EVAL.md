@@ -71,6 +71,7 @@
 | 2026-12-14 | 同源 LLM `Reviewer` | 8/12 | 11/12 | 只能写「观察到差异」，且 `judgeMean` 反向（0.8333 vs 0.7500） |
 | 2026-12-15 | `DeterministicReviewer` | 12/12 | 12/12 | 同条件对照结论：本次两臂 `task_success` **无差异**；引用回访均 100% |
 | 2026-12-17 | `DeterministicReviewer` | 12/12 | 12/12 | 复测结论同上：两臂 `task_success` 无差异；tokens 183161 vs 194587（+6.2%），steps 58 vs 70，引用回访 100% |
+| 2026-12-18 | `DeterministicReviewer` | 10/12 | 4/12 | 换模型 `deepseek-chat`（`api.deepseek.com/v1`）单轮：native 明显高于 json；两臂 `runErrors` 为空，`replans=0`（`replanMaxRounds=0`），见下方记录 |
 
 2026-12-15 轮记录：`docs/eval-runs/compare-20261215T030210Z-qwen-plus.json`（现场
 `artifacts/compare-20261215-103010-317661/`，耗时 32m03s，24 次运行，`runErrors` 两臂为空）。
@@ -94,6 +95,18 @@
 - **结论变化**：首轮 8/12 vs 11/12 的差距来自同源 LLM Reviewer 的主观 `approved`；换成确定性判据后
   两臂均 12/12。旧差异不能读成「确定性质量」的差异，也不能用于支持「哪一臂更好」；新口径结论仅是
   「本次 12 任务、单轮、同条件下两臂在 `task_success` 上未观察到差异」。
+
+2026-12-18 轮记录：`docs/eval-runs/compare-20261218T102420Z-deepseek-chat.json`（现场
+`artifacts/compare-20261218-180420-479794/`），模型 `deepseek-chat`（`https://api.deepseek.com/v1`，
+与 12-15/12-17 的 `qwen-plus` 不同，不可与其直接横比），单轮 24 次运行，两臂 `runErrors` 为空；
+`replanMaxRounds=0`（受限重规划默认关闭，报告已接入 `summaries.*.replans` / `perTask.*.replans` 字段）。
+- 汇总：native `taskSuccess` 10/12（`qualityPassed` 10/12，tokens 604 463，steps 22，墙钟 162.58 s）、
+  json 4/12（`qualityPassed` 4/12，tokens 136 777，steps 25，墙钟 193.45 s）；`judgeMean` 0.8333 vs 0.5（仅参考）。
+- 差值（json − native）：`taskSuccessRate` -0.5、`tokens` -467 686、`steps` +3、`wallS` +30.87；
+  结论按 `WORDING` 只写「本次 12 任务、单轮、同条件下观察到 native 臂 task_success 更高」，
+  不外推到其它模型/任务集，也不写成「native 协议更好」。
+- 与 12-15/12-17 同模型（qwen-plus）轮次两臂均 12/12 的差异提示：`json` 协议对模型能力更敏感；
+  该判断来自跨模型单轮观察，样本不足以做显著性结论，仅如实留档。
 
 ### 3.5 跨任务验证与统计推断（2026-12-15，`--cross-task`）
 

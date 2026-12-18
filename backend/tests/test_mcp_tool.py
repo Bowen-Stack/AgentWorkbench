@@ -166,5 +166,29 @@ async def test_mcp_tool_invalid_args_rejected_by_registry() -> None:
     assert result.error_code is ToolErrorCode.INVALID_ARGUMENTS
 
 
+async def test_unset_optional_arguments_are_not_sent_as_null() -> None:
+    definition = ToolDefinition(
+        name="search",
+        description="search",
+        inputSchema={
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "default": 25}},
+        },
+    )
+    calls: list[dict] = []
+
+    async def call(name: str, args: dict) -> CallToolResult:
+        calls.append(args)
+        return CallToolResult(content=[])
+
+    tool_cls = create_mcp_tool(definition, call, allowed_roles=frozenset({"researcher"}))
+    assert tool_cls.args_model().limit == 25
+    registry = ToolRegistry()
+    registry.register(tool_cls())
+    result = await registry.call("researcher", ToolCall(name="mcp.search", arguments={}))
+    assert result.error is None
+    assert calls == [{}]
+
+
 async def _noop_call(name: str, args: dict) -> CallToolResult:
     return CallToolResult(content=[{"type": "text", "text": ""}])

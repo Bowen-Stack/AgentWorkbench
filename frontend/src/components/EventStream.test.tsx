@@ -24,7 +24,7 @@ function approvalEvent(overrides: Partial<AgentEvent['payload']> = {}): AgentEve
   }
 }
 
-describe('ApprovalBar (SEC-04)', () => {
+describe('ApprovalBar', () => {
   it('renders risk level and full arguments instead of blind signing', () => {
     render(<EventStream taskId="t1" events={[approvalEvent()]} />)
     expect(screen.getByTestId('approval-arguments')).toHaveTextContent(

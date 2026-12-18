@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import httpx
+from pydantic import SecretStr
 
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
-from agent_workbench.core.models import TaskStatus
+from agent_workbench.core.models import (
+    TERMINAL_TASK_STATUSES,
+    ApprovalRequest,
+    TaskStatus,
+    ToolCall,
+)
+from tests.helpers import wait_until
 
 
 async def test_task_lifecycle_and_sse_replay(tmp_path: Path) -> None:
@@ -32,14 +40,7 @@ async def test_task_lifecycle_and_sse_replay(tmp_path: Path) -> None:
             assert conflict.status_code == 409
 
             state = app.state.states[task_id]
-            for _ in range(100):
-                if state.task.status in (
-                    TaskStatus.COMPLETED,
-                    TaskStatus.FAILED,
-                    TaskStatus.CANCELLED,
-                ):
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: state.task.status in TERMINAL_TASK_STATUSES)
             assert state.task.status is TaskStatus.COMPLETED
 
             report = await client.get(f"/api/v1/tasks/{task_id}/report")
@@ -115,14 +116,7 @@ async def test_concurrent_start_creates_single_runner(tmp_path: Path) -> None:
             assert len(app.state.service.runners) == 1
 
             state = app.state.states[task_id]
-            for _ in range(100):
-                if state.task.status in (
-                    TaskStatus.COMPLETED,
-                    TaskStatus.FAILED,
-                    TaskStatus.CANCELLED,
-                ):
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: state.task.status in TERMINAL_TASK_STATUSES)
             assert state.task.status is TaskStatus.COMPLETED
 
 
@@ -141,10 +135,7 @@ async def test_delete_releases_per_task_locks(tmp_path: Path) -> None:
                 task_id = created.json()["id"]
                 await client.post(f"/api/v1/tasks/{task_id}/start")
                 state = app.state.states[task_id]
-                for _ in range(100):
-                    if state.task.status is TaskStatus.COMPLETED:
-                        break
-                    await asyncio.sleep(0.02)
+                await wait_until(lambda s=state: s.task.status is TaskStatus.COMPLETED)
                 assert (await client.delete(f"/api/v1/tasks/{task_id}")).status_code == 200
             assert app.state.service._task_locks == {}
             assert app.state.service._user_cancelled == set()
@@ -193,14 +184,7 @@ async def test_research_mode_and_approve_404(tmp_path: Path) -> None:
             await client.post(f"/api/v1/tasks/{task_id}/start")
 
             state = app.state.states[task_id]
-            for _ in range(200):
-                if state.task.status in (
-                    TaskStatus.COMPLETED,
-                    TaskStatus.FAILED,
-                    TaskStatus.CANCELLED,
-                ):
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: state.task.status in TERMINAL_TASK_STATUSES)
             assert state.task.status is TaskStatus.COMPLETED
             assert len(state.results) == 2
 
@@ -229,10 +213,7 @@ async def test_delete_and_pagination(tmp_path: Path) -> None:
                 ids.append(created.json()["id"])
             await client.post(f"/api/v1/tasks/{ids[0]}/start")
             state = app.state.states[ids[0]]
-            for _ in range(100):
-                if state.task.status is TaskStatus.COMPLETED:
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: state.task.status is TaskStatus.COMPLETED)
             assert state.task.status is TaskStatus.COMPLETED
 
             # 分页 + 过滤
@@ -301,14 +282,7 @@ async def test_result_and_trace_endpoints(tmp_path: Path) -> None:
             task_id = created.json()["id"]
             await client.post(f"/api/v1/tasks/{task_id}/start")
             state = app.state.states[task_id]
-            for _ in range(200):
-                if state.task.status in (
-                    TaskStatus.COMPLETED,
-                    TaskStatus.FAILED,
-                    TaskStatus.CANCELLED,
-                ):
-                    break
-                await asyncio.sleep(0.02)
+            await wait_until(lambda: state.task.status in TERMINAL_TASK_STATUSES)
             assert state.task.status is TaskStatus.COMPLETED
 
             result = await client.get(f"/api/v1/tasks/{task_id}/result")
@@ -357,3 +331,44 @@ async def test_task_mutation_rate_limit_returns_429(tmp_path: Path) -> None:
             assert third.headers["x-request-id"]
             # 读接口不占任务变更限额
             assert (await client.get("/api/v1/tasks")).status_code == 200
+
+
+async def test_approval_operator_is_server_derived_not_client_supplied(tmp_path: Path) -> None:
+    """审批 operator 只能来自服务端认证主体，请求体伪造 operator 直接 422."""
+    settings = Settings(
+        artifacts_dir=tmp_path,
+        checkpoint_db=tmp_path / "ck.db",
+        llm_api_key=None,
+        api_key=SecretStr("test-api-key"),
+    )
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"x-api-key": "test-api-key"}
+            created = await client.post(
+                "/api/v1/tasks", headers=headers, json={"title": "t", "goal": "g"}
+            )
+            task_id = created.json()["id"]
+
+            spoofed = await client.post(
+                f"/api/v1/tasks/{task_id}/approve",
+                headers=headers,
+                json={"approvalId": "x", "decision": "approve", "operator": "admin"},
+            )
+            assert spoofed.status_code == 422
+
+            gate = app.state.gate
+            request = ApprovalRequest(
+                task_id=task_id, tool_call=ToolCall(name="shell.exec", arguments={})
+            )
+            gate._pending[task_id] = (request, asyncio.get_running_loop().create_future())
+            gate._deadlines[request.id] = time.monotonic() + 60
+            ok = await client.post(
+                f"/api/v1/tasks/{task_id}/approve",
+                headers=headers,
+                json={"approvalId": request.id, "decision": "approve"},
+            )
+            assert ok.status_code == 200
+            # operator 由 API key 认证面推导，而不是请求体
+            assert gate._operators[request.id] == "api-key"

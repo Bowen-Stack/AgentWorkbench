@@ -20,10 +20,13 @@ from sse_starlette.sse import AppStatus
 from agent_workbench.api.container import AppContainer
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import (
     AgentEvent,
     AgentPhase,
     AgentStats,
+    ApprovalRequest,
     EventType,
     LLMResponse,
     Message,
@@ -34,6 +37,7 @@ from agent_workbench.core.models import (
     SubTask,
     Task,
     TaskStatus,
+    ToolCall,
 )
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider, research_script
@@ -150,13 +154,48 @@ async def test_schema_migration_versioning(tmp_path: Path, monkeypatch: pytest.M
         await repo.load(state.task.id)
 
 
+async def test_interrupted_migration_rolls_back_and_can_recover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """迁移脚本与版本更新必须同事务，中途失败不得留下半张表."""
+    db_path = tmp_path / "atomic.db"
+    broken = (
+        "CREATE TABLE migration_one (id INTEGER PRIMARY KEY);",
+        "CREATE TABLE migration_two (id INTEGER PRIMARY KEY); INVALID SQL;",
+    )
+    monkeypatch.setattr("agent_workbench.memory.persistence.MIGRATIONS", broken)
+    async with aiosqlite.connect(db_path) as db:
+        with pytest.raises(Exception, match="syntax"):
+            await apply_migrations(db)
+        cursor = await db.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('migration_one', 'migration_two')"
+        )
+        assert await cursor.fetchall() == []
+        cursor = await db.execute("SELECT version FROM schema_version WHERE id = 1")
+        assert await cursor.fetchone() is None
+
+    monkeypatch.setattr(
+        "agent_workbench.memory.persistence.MIGRATIONS",
+        (
+            "CREATE TABLE migration_one (id INTEGER PRIMARY KEY);",
+            "CREATE TABLE migration_two (id INTEGER PRIMARY KEY);",
+        ),
+    )
+    async with aiosqlite.connect(db_path) as db:
+        assert await apply_migrations(db) == 2
+        cursor = await db.execute("SELECT version FROM schema_version WHERE id = 1")
+        row = await cursor.fetchone()
+        assert row is not None and row[0] == 2
+
+
 async def test_quality_status_migration_backfills_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """历史数据口径显式回填——带 REVIEW NOT PASSED 的旧 COMPLETED → failed，
     其余旧 COMPLETED → not_evaluated（不可比较），不能冒充 passed。"""
     db_path = tmp_path / "legacy.db"
-    v1_only = MIGRATIONS[:-1]  # 去掉 v2（质量轴）迁移，模拟旧库
+    # 只取 v1（质量轴之前）模拟旧库；不能用 [:-1]——追加 v3 后会把 v2 也带进来
+    v1_only = MIGRATIONS[:1]
 
     async def write_legacy() -> None:
         async with aiosqlite.connect(db_path) as db:
@@ -257,6 +296,25 @@ async def test_repository_roundtrip_and_interrupted_marking(tmp_path: Path) -> N
     assert by_id[failed.task.id] is TaskStatus.FAILED
     assert by_id[cancelled.task.id] is TaskStatus.CANCELLED
     assert await repo.load("missing") is None
+
+
+async def test_pending_approval_restores_after_process_restart(tmp_path: Path) -> None:
+    repo = TaskRepository(tmp_path / "state.db")
+    request = ApprovalRequest(task_id="task", tool_call=ToolCall(name="sandbox.run_python"))
+    await repo.save_approval(request)
+
+    bus = MessageBus(tmp_path)
+    restored_gate = ApprovalGate(bus, timeout_s=30, store=repo)
+    await restored_gate.restore()
+    pending = restored_gate.pending_request("task")
+    assert pending is not None
+    assert pending.id == request.id
+    assert restored_gate.decide("task", request.id, True, operator="after-restart")
+    entry = restored_gate._pending["task"]
+    assert await entry[1] == "approved"
+    await repo.delete_approval(request.id)
+    assert await repo.load_approvals() == []
+    await repo.aclose()
 
 
 async def test_event_store_append_and_load(tmp_path: Path) -> None:
@@ -720,10 +778,13 @@ async def test_events_persisted_alongside_trace(tmp_path: Path) -> None:
         await app.state.container.bus.start()
 
         history = app.state.bus.history(tid)
+        # agent.stream 是瞬态 UI 信号：仅内存/SSE 广播，不落盘（AW-P2-003）；
+        # 「事件全量持久化」不变量只约束审计事件，stream 序号允许在落盘侧缺席。
+        audited = [e for e in history if e.type is not EventType.AGENT_STREAM]
         stored = await EventStore(settings.state_db).load(tid)
-        assert [(e.seq, e.type) for e in stored] == [(e.seq, e.type) for e in history]
+        assert [(e.seq, e.type) for e in stored] == [(e.seq, e.type) for e in audited]
         trace = (tmp_path / tid / "trace.jsonl").read_text(encoding="utf-8").splitlines()
-        assert len(trace) == len(history)
+        assert len(trace) == len(audited)
         assert json.loads(trace[0])["seq"] == 1
 
 
@@ -816,3 +877,36 @@ async def test_service_layer_usable_without_http(tmp_path: Path) -> None:
         assert persisted.task.status is TaskStatus.COMPLETED
     finally:
         await container.shutdown()
+
+
+async def test_superseded_restored_approval_is_removed_from_store(tmp_path: Path) -> None:
+    """重启恢复的 pending 被新请求顶替时，其落库行必须删除，不得永久残留."""
+    repo = TaskRepository(tmp_path / "state.db")
+    state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
+    old = ApprovalRequest(task_id=state.task.id, tool_call=ToolCall(name="sandbox.run_python"))
+    await repo.save_approval(old)
+
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        gate = ApprovalGate(bus, timeout_s=30, store=repo)
+        await gate.restore()
+        assert gate.pending_request(state.task.id) is not None
+        request_task = asyncio.create_task(
+            gate.request(state, ToolCall(name="sandbox.run_python"), "supervisor")
+        )
+
+        async def _new_pending() -> bool:
+            current = gate.pending_request(state.task.id)
+            return current is not None and current.id != old.id
+
+        # restore 已置位事件槽，wait_pending 会立即返回旧请求；等新请求真正顶替
+        await _wait_for(_new_pending)
+        request = gate.pending_request(state.task.id)
+        assert request is not None and request.id != old.id
+        assert gate.decide(state.task.id, request.id, True, operator="resume-user")
+        assert await request_task == "approved"
+        assert await repo.load_approvals() == []  # 旧行随顶替删除，新行随决策删除
+    finally:
+        await bus.stop()
+        await repo.aclose()

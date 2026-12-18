@@ -86,9 +86,46 @@ judge 只作交叉参考，不参与 `task_success`。
   `docs/eval-runs/compare-cross-20261215T041758Z-qwen-plus.json`）。
 - 冒烟集 `golden.py::SMOKE_ONLY = True` 是机器可读的等级声明，冒烟分数不得当作效果结论引用。
 
-## 4. 尚未测量的项
+## 4. 20 并发压测（2026-12-17，真实 uvicorn 进程）
 
-- **20 并发压测**：限流与全局并发上限已有单测覆盖（`test_task_mutation_rate_limit_returns_429`、
-  `test_global_task_concurrency_is_bounded`），但未用 locust / k6 对真实 uvicorn 进程做端到端压测。
+环境：后端以真实 uvicorn 进程启动（非 ASGI 内存传输），配置 `AW_ALLOW_MOCK=true`、
+`AW_BROWSER_MODE=fake`（MockProvider，无真实模型延迟）、`AW_MAX_CONCURRENT_TASKS=20`、
+`AW_RATE_LIMIT_PER_MINUTE=1000`、`AW_LOG_LEVEL=WARNING`、`AW_ARTIFACTS_DIR=<临时目录>`；
+命令 `.venv/Scripts/python.exe -m uvicorn --factory agent_workbench.api.main:create_app --host 127.0.0.1 --port 8010`。
+压测脚本 `scripts/loadtest_fullstack.py`：`--concurrency 20 --tasks 60 --reads 200 --warmup-tasks 2 --read-warmup 20`。
+每个任务 = `POST /api/v1/tasks` + `POST /api/v1/tasks/{id}/start` + 每 10 ms 轮询 `GET /api/v1/tasks/{id}`
+到终态；列表读 = `GET /api/v1/tasks?limit=50`。两轮均 60/60 任务成功、200/200 读成功，服务端累计
+124 个任务（含 4 个预热）全部 completed、0 failed。
+
+| 指标 | 第 1 轮 | 第 2 轮 |
+|---|---|---|
+| 任务成功 | 60/60 | 60/60 |
+| 任务吞吐 | 28.77 tasks/s | 28.99 tasks/s |
+| 提交（create + start）P50 / P95 / P99 | 95.89 / 1477.29 / 2027.11 ms | 82.94 / 1791.04 / 2005.37 ms |
+| 提交 mean | 380.74 ms | 492.95 ms |
+| 端到端（到终态）P50 / P95 / P99 | 98.10 / 1478.84 / 2028.29 ms | 84.36 / 1792.36 / 2006.63 ms |
+| 端到端 mean | 382.79 ms | 494.41 ms |
+| 列表读 P50 / P95 / P99 | 15.52 / 22.98 / 27.61 ms | 15.75 / 24.99 / 31.56 ms |
+| 列表读吞吐 | 806.77 req/s | 787.85 req/s |
+
+口径说明：MockProvider 立即返回脚本响应，数字只量化 HTTP 层 + 状态机 + SQLite 持久化开销，
+不代表真实模型延迟或线上容量。
+
+**P95 长尾根因（已定位）**：两轮 P95（~1.5–1.8 s）远高于 P50（~90 ms）的根因是 **SQLite 单写者
+锁竞争**，不是状态机或事件总线问题。对照实验（同一进程，20 并发）：
+
+| 场景 | P50 | P95 | P99 | max |
+|---|---|---|---|---|
+| 纯读 `GET /api/v1/tasks` | 14.7 ms | 25.6 ms | 36.9 ms | 39.8 ms |
+| 仅写 `POST /api/v1/tasks`（create） | 44.2 ms | 698.4 ms | 942.9 ms | 942.9 ms |
+
+每个任务的 `create` + `start` 都同步执行 `INSERT … commit`（`memory/persistence.py` 的 WAL +
+`busy_timeout=5000`），SQLite 写事务全局串行化，20 并发下写锁排队形成长尾；读路径无写锁，
+P95 仅 ~26 ms。这是「单进程内存态 + SQLite」架构在写密集并发下的固有特性（对应
+`docs/AUDIT.md` 的「不可横向扩展」项），并非缺陷；若要消除写长尾，需换 PostgreSQL（多写者）
+或在应用层合并批量写。
+
+## 5. 尚未测量的项
+
 - **`--cross-task` 96 次统计验证本机重跑**：耗时较长，本次未重跑，仅保留 2026-12-15 记录。
 - **前端 Playwright 端到端**：Vitest 单测已跑通（见 §1）；浏览器 E2E 套件本机未复跑。

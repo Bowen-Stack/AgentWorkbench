@@ -60,6 +60,19 @@ def extract_json_object(text: str) -> str:
     return stripped[start:]
 
 
+def build_wire_name_map(tools: list[dict[str, Any]] | None) -> dict[str, str]:
+    """构建 wire→internal 工具名映射，并拒绝不可逆的点号/下划线碰撞."""
+    mapping: dict[str, str] = {}
+    for tool in tools or []:
+        internal = tool["function"]["name"]
+        wire = internal.replace(".", "_")
+        previous = mapping.get(wire)
+        if previous is not None and previous != internal:
+            raise ValueError(f"tool names '{previous}' and '{internal}' collide as '{wire}'")
+        mapping[wire] = internal
+    return mapping
+
+
 class LLMProvider(ABC):
     @abstractmethod
     async def generate(

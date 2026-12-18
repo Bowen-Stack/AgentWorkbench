@@ -10,9 +10,11 @@ import pytest
 
 from agent_workbench.security import url_policy
 from agent_workbench.security.url_policy import (
+    DEFAULT_ALLOWED_PORTS,
     UrlBlockedError,
     ensure_url_allowed,
     open_pinned_connection,
+    parse_allowed_ports,
 )
 from agent_workbench.tools.browser.proxy import PinnedEgressProxy
 from tests.helpers import fixture_server
@@ -115,7 +117,9 @@ async def test_pinned_connection_fails_after_all_validated_addresses(
 async def test_pinned_proxy_forwards_and_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
     """代理真实转发明文请求；未豁免时私网目标在连接层被拒绝."""
     with fixture_server({"/page": "<html><body>proxy-ok</body></html>"}) as base:
-        proxy = PinnedEgressProxy(frozenset(), allow_loopback=True)
+        proxy = PinnedEgressProxy(
+            frozenset(), allow_loopback=True, allowed_ports=frozenset({urlparse(base).port})
+        )
         proxy_url = await proxy.start()
         port = urlparse(proxy_url).port
         assert port is not None
@@ -153,3 +157,51 @@ async def test_pinned_proxy_forwards_and_blocks(monkeypatch: pytest.MonkeyPatch)
             writer.close()
         finally:
             await blocked.close()
+
+
+# ---- 浏览器出网端口白名单 ----
+
+
+async def test_non_standard_port_blocked_before_dns() -> None:
+    """默认白名单不含 8443：在 DNS 之前拒绝（不触发解析，也不发起连接）."""
+    with pytest.raises(UrlBlockedError, match="port not allowed: 8443"):
+        await ensure_url_allowed("https://example.com:8443/x", allowed_ports=DEFAULT_ALLOWED_PORTS)
+
+
+async def test_default_ports_80_and_443_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        url_policy.socket,
+        "getaddrinfo",
+        lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
+    )
+    await ensure_url_allowed("http://example.com/x", allowed_ports=DEFAULT_ALLOWED_PORTS)
+    await ensure_url_allowed("https://example.com/x", allowed_ports=DEFAULT_ALLOWED_PORTS)
+    with pytest.raises(UrlBlockedError, match="port not allowed: 8080"):
+        await ensure_url_allowed("http://example.com:8080/x", allowed_ports=DEFAULT_ALLOWED_PORTS)
+
+
+async def test_custom_allowed_ports_parser_and_validation() -> None:
+    assert parse_allowed_ports("80, 443 ,8443") == frozenset({80, 443, 8443})
+    with pytest.raises(ValueError, match="invalid port"):
+        parse_allowed_ports("80,abc")
+    with pytest.raises(ValueError, match="out of range"):
+        parse_allowed_ports("0,443")
+    with pytest.raises(ValueError, match="must not be empty"):
+        parse_allowed_ports(" , ")
+
+
+async def test_pinned_proxy_rejects_connect_to_non_whitelisted_port() -> None:
+    """默认代理配置只放行 80/443；CONNECT 8443 直接 502，不解析域名、不建连."""
+    proxy = PinnedEgressProxy(frozenset(), allow_loopback=False)
+    proxy_url = await proxy.start()
+    port = urlparse(proxy_url).port
+    assert port is not None
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"CONNECT example.com:8443 HTTP/1.1\r\nHost: example.com:8443\r\n\r\n")
+        await writer.drain()
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+        assert head.startswith(b"HTTP/1.1 502")
+        writer.close()
+    finally:
+        await proxy.close()

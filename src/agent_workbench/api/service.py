@@ -13,6 +13,7 @@ import asyncio
 import re
 import shutil
 import time
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -34,6 +35,7 @@ from agent_workbench.core.models import (
     Message,
     QualityStatus,
     Result,
+    StreamChunk,
     Task,
     TaskStatus,
     utcnow,
@@ -52,6 +54,7 @@ logger = structlog.get_logger()
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 _TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
+_FINALIZE_ATTEMPTS = 3
 
 
 class TimedProvider(LLMProvider):
@@ -71,6 +74,20 @@ class TimedProvider(LLMProvider):
     ) -> LLMResponse:
         started = time.perf_counter()
         response = await self._inner.generate(messages, tools)
+        self._metrics.record(
+            self._task_id, int((time.perf_counter() - started) * 1000), response.tokens
+        )
+        return response
+
+    async def generate_stream(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None = None,
+        on_chunk: Callable[[StreamChunk], Awaitable[None]] | None = None,
+    ) -> LLMResponse:
+        """委托内层真流式实现，同时保持与非流式路径一致的计时/计量."""
+        started = time.perf_counter()
+        response = await self._inner.generate_stream(messages, tools, on_chunk)
         self._metrics.record(
             self._task_id, int((time.perf_counter() - started) * 1000), response.tokens
         )
@@ -97,6 +114,8 @@ class TaskService:
         self.states: dict[str, State] = {}
         self.runners: dict[str, asyncio.Task[State]] = {}
         self._finalizers: set[asyncio.Task[None]] = set()
+        # 终态收尾连续失败会反映到 readyz；成功落库后自动恢复。
+        self._persistence_healthy = True
         # M10：resume 在检查与置状态之间有 await，用集合串行化并发调用，杜绝双启动
         self._resuming: set[str] = set()
         # L25：用户主动取消的任务 id；主动取消应落 CANCELLED（终态），
@@ -248,11 +267,15 @@ class TaskService:
         """依赖就绪 = DB 可写 + 总线 writer 存活；失败经 /readyz 503 暴露."""
         db_writable = await self._c.repository.writable()
         writer = self.bus.health()
-        ready = db_writable and bool(writer["alive"])
+        ready = db_writable and bool(writer["ready"]) and self._persistence_healthy
         return {
             "status": "ready" if ready else "not_ready",
             "version": __version__,
-            "checks": {"db_writable": db_writable, "bus_writer": writer},
+            "checks": {
+                "db_writable": db_writable,
+                "bus_writer": writer,
+                "task_persistence": self._persistence_healthy,
+            },
         }
 
     # ---- 生命周期 ----
@@ -275,8 +298,13 @@ class TaskService:
                 await self._c.repository.save(state)
                 structlog.contextvars.bind_contextvars(task_id=task_id)
                 self._launch(state)
-            except Exception:
-                state.set_status(TaskStatus.PENDING)
+            except Exception as exc:
+                state.error = f"launch failed: {type(exc).__name__}: {exc}"
+                state.set_status(TaskStatus.FAILED)
+                try:
+                    await self._c.repository.save(state)
+                except Exception:
+                    logger.exception("launch failure could not be persisted", task_id=task_id)
                 raise
             return state.task
 
@@ -349,8 +377,10 @@ class TaskService:
         runner.cancel()
 
     def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
+        """审批决策。operator 由服务端认证面推导（），调用方不能自报身份。"""
         self.get(task_id)
-        return self._c.gate.decide(task_id, approval_id, approved)
+        operator = "api-key" if self._c.settings.api_key is not None else "local-user"
+        return self._c.gate.decide(task_id, approval_id, approved, operator=operator)
 
     async def aclose(self) -> None:
         """关停：取消在跑任务并等待收尾落盘（interrupted 可续跑）."""
@@ -416,8 +446,17 @@ class TaskService:
                 Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate),
                 self._c.checkpoint,
                 self._c.longterm_memory,
+                terminal_persist=self._persist_terminal,
             )
-        return Orchestrator(provider, self._c.registry, self.bus, settings, self._c.gate)
+        return Orchestrator(
+            provider,
+            self._c.registry,
+            self.bus,
+            settings,
+            self._c.gate,
+            checkpoint=self._c.checkpoint,
+            terminal_persist=self._persist_terminal,
+        )
 
     def _launch(self, state: State) -> None:
         task_id = state.task.id
@@ -448,7 +487,13 @@ class TaskService:
             # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume。
             state = self.states.get(task_id)
             if task_id not in self._user_cancelled:
-                if state is not None:
+                # 崩溃/关停时 RunContext.guard 可能已把取消落为 CANCELLED，但取消
+                # 来源只有服务层知道：非用户取消必须纠正为 INTERRUPTED（可 resume）。
+                # COMPLETED/FAILED 是真实终态，取消收尾不得改写（AW2-P1-002）。
+                if state is not None and state.task.status not in (
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                ):
                     state.set_status(TaskStatus.INTERRUPTED)
             elif state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
                 # 在并发槽排队阶段就被取消：RunContext.cancel 尚未执行，这里补齐终态
@@ -477,14 +522,43 @@ class TaskService:
 
         finalize.add_done_callback(_on_finalize_done)
 
+    async def _persist_terminal(self, state: State) -> None:
+        """终态原子提交点：终态事件发布前，用终态快照带重试落库.
+
+        落库耗尽重试会置 not-ready 并抛出；RunContext 捕获后仍发布终态事件，
+        runner 结束时的 _finalize 再兜底重试，保证「事件可见 ⇒ 已尽力持久化」。
+        """
+        lock = self._task_locks.setdefault(state.task.id, asyncio.Lock())
+        async with lock:
+            await self._save_with_retries(state)
+
     async def _finalize(self, task_id: str) -> None:
         state = self.states.get(task_id)
         if state is None:
             return
         lock = self._task_locks.setdefault(task_id, asyncio.Lock())
         async with lock:
-            await self._c.checkpoint.save(state)
-            await self._c.repository.save(state)
+            await self._save_with_retries(state)
+
+    async def _save_with_retries(self, state: State) -> None:
+        """checkpoint + 任务仓库的带重试落库；耗尽重试置 not-ready 并抛出."""
+        for attempt in range(_FINALIZE_ATTEMPTS):
+            try:
+                await self._c.checkpoint.save(state)
+                await self._c.repository.save(state)
+            except Exception as exc:
+                if attempt == _FINALIZE_ATTEMPTS - 1:
+                    self._persistence_healthy = False
+                    logger.critical(
+                        "terminal state persistence exhausted retries",
+                        task_id=state.task.id,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                    raise
+                await asyncio.sleep(0.05 * (2**attempt))
+            else:
+                self._persistence_healthy = True
+                return
 
     # ---- 统计（事件侧全部来自总线增量计数器，不再扫描历史） ----
 
@@ -527,6 +601,7 @@ class TaskService:
     def metrics(self) -> str:
         statuses = [s.task.status.value for s in self.states.values()]
         totals = self.bus.totals()
+        writer = self.bus.health()
         lines = [
             "# HELP aw_tasks Tasks known to this process",
             "# TYPE aw_tasks gauge",
@@ -537,6 +612,10 @@ class TaskService:
             f"aw_tokens_used {sum(s.tokens_used for s in self.states.values())}",
             f"aw_steps {sum(s.steps for s in self.states.values())}",
             f"aw_events {totals['events']}",
+            f"aw_event_write_failures {writer['failures']}",
+            f"aw_event_write_failures_consecutive {writer['consecutive_failures']}",
+            f"aw_event_write_retries {writer['retries']}",
+            f"aw_events_dropped {writer['dropped']}",
             f"aw_llm_calls {self._c.llm_metrics.summary()['calls']}",
         ]
         return "\n".join(lines) + "\n"

@@ -152,11 +152,10 @@ class StdioTransport(Transport):
             await self._write_and_drain(payload.encode("utf-8"))
             return await asyncio.wait_for(future, self._READ_TIMEOUT_S)
         except TimeoutError:
-            self._pending.pop(request.id, None)
             raise TransportError("stdio server timed out without response") from None
-        except Exception:
+        finally:
+            # CancelledError 属于 BaseException，也必须清理，避免取消后 pending Future 泄漏。
             self._pending.pop(request.id, None)
-            raise
 
     async def send_notification(self, notification: Notification) -> None:
         if self._closed:

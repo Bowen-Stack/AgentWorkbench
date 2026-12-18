@@ -79,10 +79,12 @@ class AppContainer:
             )
 
             self.browser = PlaywrightBrowser(
-                settings.browser_headless, allowlist=settings.browser_domain_allowlist
+                settings.browser_headless,
+                allowlist=settings.browser_domain_allowlist,
+                allowed_ports=settings.browser_allowed_ports,
             )
         self.registry: ToolRegistry = build_registry(settings, self.browser)
-        self.gate = ApprovalGate(self.bus, settings.approval_timeout_s)
+        self.gate = ApprovalGate(self.bus, settings.approval_timeout_s, store=self.repository)
         self.checkpoint = CheckpointStore(settings.checkpoint_db)
         # 长期记忆独立库文件（避免与任务仓库 schema 混用）；
         # 单租户本地部署命名空间为 None，容量上限与 TTL 来自配置
@@ -118,6 +120,7 @@ class AppContainer:
     async def startup(self) -> None:
         await self.service.load_persisted()
         await self.bus.start()
+        await self.gate.restore()
         # H1：连接配置的 MCP server，工具注册进 registry（allowed_roles 显式授权）
         if self.settings.mcp_servers.strip():
             servers = parse_mcp_servers(self.settings.mcp_servers)

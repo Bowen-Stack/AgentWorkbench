@@ -43,13 +43,35 @@ def frame_untrusted(url: str, content: str) -> str:
     return f'<untrusted_source url="{safe_url}">\n{safe_content}\n</untrusted_source>'
 
 
+_PREFATURED_OPEN = re.compile(r'^<untrusted_source url="[^"<>]*">\n')
+_PREFATURED_CLOSE = "\n</untrusted_source>"
+
+
+def _is_safe_preframed(content: str) -> bool:
+    """Return True only for a frame that could have been produced by frame_untrusted.
+
+    Content alone can never prove where a frame came from: any tool output may
+    fake the opening and closing tags.  We therefore verify the *structural
+    invariant* frame_untrusted guarantees — exactly one wrapper produced by us,
+    and an inner body that contains no raw angle brackets.  Anything else is
+    treated as untrusted text and escaped again, which makes a forged close tag
+    unable to escape the frame.
+    """
+    opener = _PREFATURED_OPEN.match(content)
+    if opener is None or not content.endswith(_PREFATURED_CLOSE):
+        return False
+    body = content[opener.end() : -len(_PREFATURED_CLOSE)]
+    return "<" not in body and ">" not in body
+
+
 def frame_tool_result(tool_name: str, content: str) -> str:
     """工具输出进入 LLM 上下文前的统一数据框架.
 
     任何工具（MCP / 文件读取 / 沙箱 / 浏览器）的返回都可能携带第三方内容，
     一律视为不可信数据。浏览器工具已在产出处完成 framing（带真实 URL），
-    这里检测到完整框架就直接透传，避免二次转义破坏引用摘录的还原。
+    满足 `_is_safe_preframed` 结构不变量时直接透传，避免二次转义破坏引用摘录
+    的还原；只要首尾标签是伪造的（内部含有 `<`/`>`），就一律重新转义包裹。
     """
-    if content.startswith("<untrusted_source") and content.endswith("</untrusted_source>"):
+    if _is_safe_preframed(content):
         return content
     return frame_untrusted(f"tool://{tool_name}", content)

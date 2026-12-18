@@ -24,6 +24,7 @@ from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentEvent,
     AgentStats,
+    ApprovalRequest,
     EventType,
     Plan,
     QualityStatus,
@@ -76,8 +77,17 @@ MIGRATIONS: tuple[str, ...] = (
     UPDATE tasks SET quality_status = 'failed'
       WHERE status = 'completed' AND final_output LIKE '%REVIEW NOT PASSED%';
     """,
+    # v3：高风险工具审批的 pending 请求；决策后删除，崩溃重启由 ApprovalGate 恢复。
+    """
+    CREATE TABLE approvals (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_approvals_task ON approvals (task_id);
+    """,
 )
-
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
 
@@ -95,6 +105,7 @@ async def apply_migrations(db: aiosqlite.Connection) -> int:
         "CREATE TABLE IF NOT EXISTS schema_version ("
         "id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)"
     )
+    await db.commit()
     cursor = await db.execute("SELECT version FROM schema_version WHERE id = 1")
     row = await cursor.fetchone()
     current = row[0] if row else 0
@@ -103,13 +114,42 @@ async def apply_migrations(db: aiosqlite.Connection) -> int:
         raise RuntimeError(
             f"database schema version {current} is newer than supported version {target}"
         )
-    for version in range(current + 1, target + 1):
-        await db.executescript(MIGRATIONS[version - 1])
-        await db.execute(
-            "INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, ?)", (version,)
-        )
-    await db.commit()
+    # executescript 会先隐式提交，无法把 DDL 与版本更新放进同一事务；
+    # 改用 sqlite3.complete_statement 逐条 execute。整个升级（所有待应用版本）
+    # 共用一个事务：中途失败全部回滚，库停留在旧版本，重启后可完整重试。
+    if current < target:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            for version in range(current + 1, target + 1):
+                for statement in _migration_statements(MIGRATIONS[version - 1]):
+                    await db.execute(statement)
+                await db.execute(
+                    "INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, ?)",
+                    (version,),
+                )
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
     return target
+
+
+def _migration_statements(script: str) -> list[str]:
+    """按 SQLite 完整语句边界拆分迁移，兼容字符串字面量中的分号与同行多语句.
+
+    只在出现分号时用 sqlite3.complete_statement 判定边界（它按词法识别字符串
+    字面量，字面量内的分号不会误切）；按行拆分无法处理同一行的多条语句。
+    """
+    statements: list[str] = []
+    buffered = ""
+    for char in script:
+        buffered += char
+        if char == ";" and sqlite3.complete_statement(buffered):
+            statements.append(buffered)
+            buffered = ""
+    if buffered.strip():
+        statements.append(buffered)
+    return statements
 
 
 class _Store:
@@ -238,9 +278,27 @@ class TaskRepository(_Store):
                 await db.commit()
         return ids
 
+    async def save_approval(self, request: ApprovalRequest) -> None:
+        payload = redact_storage_payload(request.model_dump(mode="json"))
+        await self._write(
+            "INSERT OR REPLACE INTO approvals (id, task_id, request_json, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (request.id, request.task_id, json.dumps(payload), request.created_at.isoformat()),
+        )
+
+    async def delete_approval(self, approval_id: str) -> None:
+        await self._write("DELETE FROM approvals WHERE id = ?", (approval_id,))
+
+    async def load_approvals(self) -> list[ApprovalRequest]:
+        async with self._connect() as db:
+            cursor = await db.execute("SELECT request_json FROM approvals ORDER BY created_at")
+            rows = await cursor.fetchall()
+        return [ApprovalRequest.model_validate_json(row[0]) for row in rows]
+
     async def delete(self, task_id: str) -> None:
         """删除任务行（调用方负责校验任务已到终态）."""
         async with self._connect() as db:
+            await db.execute("DELETE FROM approvals WHERE task_id = ?", (task_id,))
             await db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             await db.commit()
 

@@ -169,6 +169,68 @@ async def test_subscriber_queue_drops_oldest(tmp_path: Path) -> None:
 # ---- writer 异常不致死 ----
 
 
+async def test_stream_events_are_not_persisted_per_token(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    await bus.publish("t1", EventType.AGENT_STREAM, payload={"delta": "a"})
+    await bus.publish("t1", EventType.AGENT_STREAM, payload={"delta": "b"})
+    await bus.publish("t1", EventType.AGENT_STEP, payload={"step": 1})
+    await bus.stop()
+
+    assert [event.seq for event in bus.history("t1")] == [1, 2, 3]
+    lines = (tmp_path / "t1" / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["type"] == "agent.step"
+
+
+async def test_write_queue_is_bounded_and_drops_oldest(tmp_path: Path) -> None:
+    bus = MessageBus(tmp_path, write_queue_size=2)
+    for index in range(4):
+        await bus.publish("t1", EventType.AGENT_STEP, payload={"step": index})
+    assert bus.health()["dropped"] == 2
+    await bus.start()
+    await bus.stop()
+    lines = (tmp_path / "t1" / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["payload"]["step"] for line in lines] == [2, 3]
+
+
+async def test_terminal_event_is_never_dropped_when_write_queue_is_full(tmp_path: Path) -> None:
+    """回归：普通队列满时丢最旧，但终态事件必须落盘且排在最后。"""
+    bus = MessageBus(tmp_path, write_queue_size=2)
+    for index in range(4):
+        await bus.publish("t1", EventType.AGENT_STEP, payload={"step": index})
+    assert bus.health()["dropped"] == 2
+
+    await bus.publish("t1", EventType.TASK_COMPLETED, payload={"output": "done"})
+    # 终态事件不经过有界队列，不计入 dropped
+    assert bus.health()["dropped"] == 2
+
+    await bus.start()
+    await bus.flush()
+    lines = (tmp_path / "t1" / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+    types = [json.loads(line)["type"] for line in lines]
+    assert "task.completed" in types
+    assert types[-1] == "task.completed"
+    await bus.stop()
+
+
+async def test_consecutive_write_failures_make_bus_not_ready(tmp_path: Path) -> None:
+    class BrokenSink:
+        async def append(self, event: AgentEvent) -> None:
+            raise OSError("db down")
+
+    bus = MessageBus(tmp_path, event_sink=BrokenSink(), write_failure_threshold=2)
+    await bus.start()
+    await bus.publish("t1", EventType.AGENT_STEP)
+    await bus.publish("t1", EventType.AGENT_STEP)
+    await bus.stop()
+    health = bus.health()
+    assert health["failures"] == 2
+    assert health["consecutive_failures"] == 2
+    assert health["retries"] == 2
+    assert health["ready"] is False
+
+
 async def test_writer_survives_trace_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

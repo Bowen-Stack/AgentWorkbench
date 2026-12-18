@@ -12,3 +12,19 @@ repos:
       - id: trailing-whitespace
       - id: check-yaml
       - id: check-added-large-files
+  - repo: local
+    hooks:
+      # 与 CI 相同的全项目命令；language=system 使用开发环境，避免重复构建依赖。
+      - id: mypy-strict
+        name: mypy --strict src/agent_workbench
+        entry: python
+        args: [-m, mypy, --strict, src/agent_workbench]
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: import-linter
+        name: lint-imports
+        entry: lint-imports
+        language: system
+        pass_filenames: false
+        always_run: true

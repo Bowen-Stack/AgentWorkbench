@@ -63,11 +63,14 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
 | AW_APPROVAL_TIMEOUT_ACTION | fail | fail\|reject | reject=超时跳过该次调用继续任务 |
 | AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
+| AW_REPLAN_MAX_ROUNDS | 0 | 0–3 | 规划失败→受限重规划次数上限；0=关闭。评审未通过时带评审意见重规划，已完成子任务 id 语义锁定，轮次进 checkpoint |
 | AW_TOOL_RESULT_MAX_CHARS | 8000 | >0 | 单条工具结果进入上下文的字符预算 |
+| AW_CONTEXT_MAX_CHARS | 60000 | >1000 | 滚动上下文压缩阈值：历史总字符超限（或步数过半）时保首尾、摘要中间 |
 | AW_BROWSER_MODE | fake | fake\|playwright | 浏览器实现 |
 | AW_BROWSER_HEADLESS | true | bool | 无头 |
 | AW_BROWSER_MAX_CONTENT_CHARS | 20000 | >0 | 抓取正文截断 |
 | AW_BROWSER_DOMAIN_ALLOWLIST | "" | 逗号分隔域 | 空=不限；子域后缀匹配 |
+| AW_BROWSER_ALLOWED_PORTS | 80,443 | 逗号分隔端口 | 浏览器出网端口白名单；默认只放行标准 Web 端口，端口校验先于 DNS |
 | AW_SANDBOX_MODE | docker | docker\|local | local 无隔离（见 SECURITY） |
 | AW_SANDBOX_IMAGE | python:3.12-slim | | 沙箱镜像；生产建议 @sha256 digest |
 | AW_SANDBOX_MEM_LIMIT | 512m | | docker 内存上限 |
@@ -87,6 +90,7 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY |
 | AW_API_PORT | 8000 | 1–65535 | |
 | AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填 |
+| AW_EXTRA_TRUSTED_HOSTS | "" | 逗号分隔 Host | 额外 TrustedHost 白名单；测试基建注入 test/testserver，生产默认不含 |
 | AW_LOG_LEVEL | INFO | | 日志级别 |
 | AW_OTEL_ENABLED | false | bool | OTel 追踪开关 |
 | AW_OTEL_ENDPOINT | None | URL | OTLP HTTP 导出端点 |

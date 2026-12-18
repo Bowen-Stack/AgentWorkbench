@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
 from agent_workbench.api.service import TaskConflict, TaskNotFound, TaskService
@@ -29,6 +29,10 @@ class TaskCreate(BaseModel):
 
 
 class ApprovalDecision(BaseModel):
+    # operator 不再由调用方提交——只允许服务端从认证主体推导，
+    # 多出的字段（如伪造的 operator）直接 422，避免审计记录被请求体覆盖。
+    model_config = ConfigDict(extra="forbid")
+
     approvalId: str
     decision: Literal["approve", "reject"]
 

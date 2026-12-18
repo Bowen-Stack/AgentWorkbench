@@ -1,4 +1,4 @@
-"""HTTP 响应安全头（/ C-G-003）：全局反点击劫持 + 报告接口严格 CSP.
+"""HTTP 响应安全头：全局反点击劫持 + 报告接口严格 CSP.
 
 SPA 与 API 响应统一加 `frame-ancestors 'none'` + `X-Frame-Options: DENY`；报告
 markdown 走更严格的 `default-src 'none'` CSP 禁外链图片追踪像素。纯 ASGI 实现，

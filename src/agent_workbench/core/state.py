@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+import asyncio
+
+from pydantic import BaseModel, Field, PrivateAttr
 
 from agent_workbench.core.models import (
     AgentPhase,
     AgentStats,
     Message,
     Plan,
+    ReplanRecord,
     Result,
     ReviewRecord,
     Task,
@@ -67,6 +70,9 @@ class State(BaseModel):
     plan: Plan | None = None
     results: list[Result] = Field(default_factory=list)
     review: ReviewRecord | None = None
+    # 受限重规划：已执行的重规划次数 + 逐轮审计记录（进 checkpoint，resume 不会突破上限）
+    replan_count: int = 0
+    replans: list[ReplanRecord] = Field(default_factory=list)
     messages: list[Message] = Field(default_factory=list)
     steps: int = 0
     tokens_used: int = 0
@@ -74,6 +80,10 @@ class State(BaseModel):
     artifacts: list[str] = Field(default_factory=list)
     final_output: str | None = None
     error: str | None = None
+    # 运行时预留账本：并发 worker 在 LLM await 前先占步数，不落 checkpoint。
+    _account_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
+    _reserved_steps: int = PrivateAttr(default=0)
+    _reserved_tokens: int = PrivateAttr(default=0)
 
     def set_status(self, status: TaskStatus) -> None:
         self.task.status = status
