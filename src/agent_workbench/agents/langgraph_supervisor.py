@@ -19,10 +19,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
 
 import structlog
-from langgraph.graph import END, START, StateGraph
 
 from agent_workbench.agents import supervisor_ops as ops
 from agent_workbench.agents.context import ContextProjector
@@ -72,6 +72,8 @@ class LangGraphSupervisor:
         reviewer: ReviewerProtocol,
         checkpoint: CheckpointStore | None = None,
         longterm_memory: LongTermMemory | None = None,
+        *,
+        terminal_persist: Callable[[State], Awaitable[None]] | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -82,9 +84,17 @@ class LangGraphSupervisor:
         self._checkpoint = checkpoint
         self._gate = gate
         self._longterm = longterm_memory
+        self._terminal_persist = terminal_persist
         self._graph: Any = self._build_graph()
 
     def _build_graph(self) -> Any:
+        try:
+            from langgraph.graph import END, START, StateGraph  # noqa: PLC0415 -- 可选对照依赖
+        except ImportError as exc:
+            raise RuntimeError(
+                "LangGraph comparison arm requires the optional dependency; "
+                "run: pip install 'agent-workbench[compare]'"
+            ) from exc
         # langgraph 的 add_node 重载对 TypedDict 节点函数推断不出匹配签名，builder 走 Any
         builder: Any = StateGraph(SupervisorGraphState)
         builder.add_node("begin", self._node_begin)
@@ -109,7 +119,9 @@ class LangGraphSupervisor:
         return builder.compile()
 
     async def run(self, state: State) -> State:
-        ctx = RunContext(state, self._bus, self._settings, "supervisor")
+        ctx = RunContext(
+            state, self._bus, self._settings, "supervisor", terminal_persist=self._terminal_persist
+        )
 
         async def body() -> None:
             await self._graph.ainvoke(

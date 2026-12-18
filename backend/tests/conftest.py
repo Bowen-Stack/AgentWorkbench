@@ -25,6 +25,24 @@ from agent_workbench.llm import openai_compat  # noqa: E402 -- test path bootstr
 
 
 @pytest.fixture(autouse=True)
+def _allow_asgi_test_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ASGI 测试 Host 显式注入，生产默认白名单不包含 test/testserver."""
+    monkeypatch.setenv("AW_EXTRA_TRUSTED_HOSTS", "test,testserver")
+
+
+@pytest.fixture(autouse=True)
+def _pin_offline_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """开发机 ops/env/local.env 可能配置真实浏览器/真实 key；测试必须离线确定.
+
+    环境变量优先于 env_file：把 browser 钉为 fake，避免应用级用例经真实
+    Playwright 走外网（抓取时快时慢，_wait_for 间歇超时）。需要真浏览器的
+    用例直接构造 PlaywrightBrowser 或显式传 browser_mode，不受此覆盖影响。
+    key 不在此覆盖——test_config 有校验 env_file 加载语义的用例。
+    """
+    monkeypatch.setenv("AW_BROWSER_MODE", "fake")
+
+
+@pytest.fixture(autouse=True)
 async def _bridge_openai_httpx2_to_respx(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[None]:

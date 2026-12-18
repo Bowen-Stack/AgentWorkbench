@@ -37,6 +37,9 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 
 - 查询参数 `after`（非负整数）或请求头 `Last-Event-ID`（整数）指定起点；非法值 **400**（P0 REL-04）。
 - 先回放 `seq > start` 的历史事件，再订阅实时广播；15s 无事件发 `:ping` 注释。
+- 回放完整性口径（AW-P2-003）：审计事件全量落盘、回放无缺口；`agent.stream` 为瞬态信号，
+  仅存在于内存历史窗口与实时通道——超出内存窗口的回放（EventStore）不含 stream，
+  慢客户端丢帧补发同样只补审计事件。断线重连不会丢失任何审计/终态事件。
 - 每条事件：`event: <type>`、`id: <seq>`、`data: <AgentEvent JSON>`。
 - 遇到终态事件（task.completed / task.failed / task.cancelled）即结束流。
 - 断线重连由前端 useSSE 负责（指数退避）。
@@ -47,7 +50,7 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 |---|---|
 | agent.started | agent；worker 带 subtask_id |
 | agent.step | step、tokens_used、content、tool_calls(名称列表) |
-| agent.stream | delta、tokens、done（P3 §4 token 级流式；连续事件聚合为一段实时文本） |
+| agent.stream | delta、tokens、done（P3 §4 token 级流式；连续事件聚合为一段实时文本）。**瞬态 UI 信号：仅内存/SSE 广播，不落盘**（AW-P2-003），seq 仍连续分配 |
 | agent.completed | agent；worker 带 subtask_id |
 | agent.failed | error |
 | tool.called | tool_call_id、name、arguments |

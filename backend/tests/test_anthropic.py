@@ -105,6 +105,54 @@ async def test_tool_use_parsing_and_wire_name_roundtrip() -> None:
 
 
 @respx.mock
+async def test_two_round_tool_call_uses_wire_name_in_history() -> None:
+    route = respx.post(f"{BASE}/v1/messages").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "tu_1",
+                            "name": "browser_fetch_page",
+                            "input": {"url": "u"},
+                        }
+                    ],
+                    "usage": {},
+                },
+            ),
+            httpx.Response(200, json={"content": [], "usage": {}}),
+        ]
+    )
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE)
+    tools = [{"type": "function", "function": {"name": "browser.fetch_page"}}]
+    first = await provider.generate([Message(role="user", content="g")], tools=tools)
+    await provider.generate(
+        [
+            Message(role="user", content="g"),
+            Message(role="assistant", tool_calls=first.tool_calls),
+            Message(role="tool", content="ok", tool_call_id="tu_1"),
+        ],
+        tools=tools,
+    )
+    body = json.loads(route.calls.last.request.content)
+    assert body["messages"][1]["content"][0]["name"] == "browser_fetch_page"
+
+
+async def test_wire_name_collision_is_rejected() -> None:
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE)
+    with pytest.raises(ValueError, match="collide"):
+        await provider.generate(
+            [Message(role="user", content="g")],
+            tools=[
+                {"type": "function", "function": {"name": "a.b_c"}},
+                {"type": "function", "function": {"name": "a.b.c"}},
+            ],
+        )
+
+
+@respx.mock
 async def test_assistant_tool_calls_serialized_as_tool_use_blocks() -> None:
     route = respx.post(f"{BASE}/v1/messages").mock(
         return_value=httpx.Response(

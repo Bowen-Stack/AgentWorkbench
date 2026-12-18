@@ -111,6 +111,25 @@ async def test_stdio_reader_exit_reason_surfaces_to_pending_request() -> None:
     assert "stdio reader terminated" in str(exc_info.value)
 
 
+async def test_stdio_cancellation_removes_pending_future() -> None:
+    async def readline() -> bytes:
+        await asyncio.sleep(3600)
+        return b""
+
+    async def write(data: bytes) -> None:
+        return None
+
+    transport = StdioTransport(readline=readline, write=write)
+    sender = asyncio.create_task(transport.send(Request(id=42, method="ping")))
+    await asyncio.sleep(0)
+    assert 42 in transport._pending
+    sender.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sender
+    assert transport._pending == {}
+    transport._reader_task.cancel()
+
+
 @pytest.mark.asyncio
 async def test_stdio_invalid_line_is_skipped_and_logged(capsys: pytest.CaptureFixture[str]) -> None:
     lines = [b"not-json\r\n", b'{"jsonrpc":"2.0","id":6,"result":"after"}\n']

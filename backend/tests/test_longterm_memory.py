@@ -6,6 +6,8 @@ import sqlite3
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
+
 from agent_workbench.core.models import utcnow
 from agent_workbench.memory.longterm import LongTermMemory, MemoryItem
 from agent_workbench.memory.retrieval import jaccard, recall, retrieve, score
@@ -108,6 +110,26 @@ async def test_memory_namespaces_are_isolated(tmp_path: Path) -> None:
     recalled = await recall(alice, "bob 的结论")
     assert all(item.content != "bob 的结论" for item in recalled)
     assert all(item.user_id == "alice" for item in recalled)
+
+
+async def test_add_rejects_foreign_namespace(tmp_path: Path) -> None:
+    memory = LongTermMemory(tmp_path / "mem.db", user_id="alice")
+    with pytest.raises(ValueError, match="namespace"):
+        await memory.add(MemoryItem(content="越权写入", user_id="bob"))
+    assert await memory.all() == []
+
+
+async def test_capacity_eviction_purges_expired_first(tmp_path: Path) -> None:
+    db = tmp_path / "mem.db"
+    memory = LongTermMemory(db, max_items=2, ttl_days=1)
+    old = utcnow() - timedelta(days=2)
+    await memory.add(MemoryItem(content="expired-1", created_at=old))
+    await memory.add(MemoryItem(content="expired-2", created_at=old + timedelta(seconds=1)))
+    await memory.add(MemoryItem(content="live", created_at=utcnow()))
+    with sqlite3.connect(db) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM memory_items").fetchone()[0]
+    assert count == 1
+    assert [item.content for item in await memory.all()] == ["live"]
 
 
 async def test_legacy_schema_is_migrated_in_place(tmp_path: Path) -> None:

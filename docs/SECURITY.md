@@ -29,7 +29,7 @@
 |---|---|---|---|---|
 | L1 净化 + 数据框架 | 去 script/style/控制字符；`<untrusted_source>` 包裹 + 伪造闭合标签转义；提示词不可信规则；**agent 间数据传递同样加框架**（SEC-10） | `security/sanitize.py`、`agents/context.py` | INJ-04 + INJ-06 | 有效；正则净化可绕过（SEC-12，P2） |
 | L2 浏览器只读 + URL 策略 | 只读工具白名单；http/https only；DNS 解析后拒回环/私有/链路本地/保留/组播；域白名单子域后缀匹配；**CDP Fetch 逐请求拦截含重定向链** | `security/url_policy.py`、`tools/browser/playwright.py` | SEC-01/02 三用例 | P0 已收口；DNS rebinding TOCTOU 为已知残留 |
-| L3 人工审批 | fail-closed（默认超时=任务 failed；`AW_APPROVAL_TIMEOUT_ACTION=reject` 可跳过该次调用）；单 pending 新替旧；载荷**键名 + 字符串值级秘密掩码** + 真实 risk_level；`approval.decided` 记录决定与操作者；前端二次确认 | `core/approval.py`、`security/redact.py` | INJ-02 + SEC-04 + FUNC-10 用例 | 基本收口；pending 仅进程内存，重启后未决审批丢失（任务中断、恢复时重新请求，fail-closed）；operator 固定记为 `user` |
+| L3 人工审批 | fail-closed（默认超时=任务 failed；`AW_APPROVAL_TIMEOUT_ACTION=reject` 可跳过该次调用）；单 pending 新替旧；载荷**键名 + 字符串值级秘密掩码** + 真实 risk_level；`approval.decided` 记录决定与操作者；前端二次确认 | `core/approval.py`、`security/redact.py` | INJ-02 + SEC-04 + FUNC-10 用例 | 基本收口；pending 落库（approvals 表）重启恢复为 pending（AW-P2-007）；decide 以 deadline 线性化，迟到决策不假成功（AW2-P2-009）；operator 由 API 请求显式携带或按认证主体填充（AW-P2-001）。已知限制：重启后对恢复审批的预先决策不生效——resume 重放工具调用时重新请求审批（fail-closed） |
 | L4 出网检测 | 参数启发式（长 hex / 大 base64 等） | `security/egress.py` | INJ-03 | 有效但误报计入注入拦截（SEC-11，P2） |
 | L5 角色白名单 | 注册表先于执行拒绝越权；schema 也按角色裁剪 | `core/registry.py` | INJ-01 | 有效 |
 | L6 代码沙箱 | docker：network=none、只读根、tmpfs、内存/CPU/pids 上限、非 root、cap_drop ALL、no-new-privileges、超时 kill、用完即删；task_id 由 ToolContext 注入（模型不可提供）+ resolve_safe | `tools/sandbox/runner.py` | 禁网用例（CI 实际执行，镜像 digest 固定）+ SEC-03/08 用例 | P0/P1 已收口 |
@@ -79,7 +79,12 @@ AW_API_HOST=127.0.0.1
 
 - **L1 净化仍是正则实现**（SEC-12）：可被构造输入绕过，计划替换为真正的 HTML 解析器；
 - **L4 出网检测是启发式**（SEC-11）：存在误报与漏报，命中只作为一道启发式闸门；
-- **审批状态与身份**：pending 只在进程内存中；`operator` 目前固定写 `"user"`，没有多用户身份体系；
+- **审批身份仍是单用户口径**：pending 已落库可重启恢复（AW-P2-007），operator 由请求显式携带
+  或按认证主体填充（AW-P2-001），但没有多用户身份体系，operator 字符串不可作为强审计凭证；
+- **日志与轨迹的敏感元数据**（AW2-P3-013）：`logs/` 已整目录 gitignore；事件落盘/SSE/审批载荷
+  均经 `security/redact.py` 键名 + 值级掩码，启动日志只打印数据目录名不打印绝对路径。
+  残留边界：uvicorn 访问日志含 URL 路径（任务 id 等非秘密元数据），structlog 业务日志的
+  自由文本字段未做统一值级扫描——新增日志点时不得直接打印工具原始参数/模型原文；
 - **单机单用户**：API 认证仅是可选单 API key，无租户隔离；
 - **MCP 信任边界**：stdio MCP server 是受信任的扩展代码，六层防线约束的是模型发起的工具调用；
   子进程只继承最小白名单环境变量（`mcp/transport.py::minimal_subprocess_env`），不会拿到父进程的

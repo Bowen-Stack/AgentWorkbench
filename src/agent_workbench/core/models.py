@@ -40,6 +40,9 @@ def new_id() -> str:
 class ToolCall(BaseModel):
     id: str = Field(default_factory=new_id)
     name: str
+    # native 协议实际收发的名字（点号已替换为下划线）；随 ToolCall 保存，
+    # 下一轮序列化 assistant 历史时无需依赖当前工具列表反推，避免映射丢失。
+    wire_name: str | None = None
     arguments: dict[str, Any] = Field(default_factory=dict)
     result: str | None = None
     error: str | None = None

@@ -14,7 +14,12 @@ import openai
 from openai import AsyncOpenAI
 
 from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall, ToolErrorCode
-from agent_workbench.llm.provider import LLMProvider, LLMUnavailableError, parse_json_tool_calls
+from agent_workbench.llm.provider import (
+    LLMProvider,
+    LLMUnavailableError,
+    build_wire_name_map,
+    parse_json_tool_calls,
+)
 from agent_workbench.observability.tracing import span
 
 _MAX_ATTEMPTS = 3
@@ -26,8 +31,11 @@ _JSON_CHANNEL_PROMPT = (
 )
 
 
-def _to_sdk_messages(messages: list[Message]) -> list[dict[str, Any]]:
+def _to_sdk_messages(
+    messages: list[Message], internal_to_wire: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
+    name_map = internal_to_wire or {}
     for message in messages:
         item: dict[str, Any] = {"role": message.role, "content": message.content}
         if message.tool_calls:
@@ -37,7 +45,8 @@ def _to_sdk_messages(messages: list[Message]) -> list[dict[str, Any]]:
                     "id": call.id,
                     "type": "function",
                     "function": {
-                        "name": call.name,
+                        "name": call.wire_name
+                        or name_map.get(call.name, call.name.replace(".", "_")),
                         "arguments": json.dumps(call.arguments, ensure_ascii=False),
                     },
                 }
@@ -65,6 +74,7 @@ def _to_response(
                     ToolCall(
                         id=call.id,
                         name=wire_to_internal.get(call.function.name, call.function.name),
+                        wire_name=call.function.name,
                         arguments={},
                         error=f"invalid arguments: {exc}",
                         error_code=ToolErrorCode.INVALID_ARGUMENTS,
@@ -75,6 +85,7 @@ def _to_response(
                 ToolCall(
                     id=call.id,
                     name=wire_to_internal.get(call.function.name, call.function.name),
+                    wire_name=call.function.name,
                     arguments=arguments,
                 )
             )
@@ -84,6 +95,7 @@ def _to_response(
         except (json.JSONDecodeError, KeyError, TypeError):
             tool_calls = []
         for call in tool_calls:
+            call.wire_name = call.name
             call.name = wire_to_internal.get(call.name, call.name)
     return LLMResponse(content=choice.content, tool_calls=tool_calls, tokens=tokens)
 
@@ -107,13 +119,14 @@ def _tool_calls_from_buf(
                 ToolCall(
                     id=buf["id"],
                     name=name,
+                    wire_name=buf["name"],
                     arguments={},
                     error=f"invalid arguments: {exc}",
                     error_code=ToolErrorCode.INVALID_ARGUMENTS,
                 )
             )
             continue
-        result.append(ToolCall(id=buf["id"], name=name, arguments=arguments))
+        result.append(ToolCall(id=buf["id"], name=name, wire_name=buf["name"], arguments=arguments))
     return result
 
 
@@ -237,14 +250,14 @@ class OpenAICompatibleProvider(LLMProvider):
         self, messages: list[Message], tools: list[dict[str, Any]] | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
         """构造 create 参数；返回 (kwargs, wire→internal 工具名映射)."""
-        sdk_messages = _to_sdk_messages(messages)
+        wire_to_internal = build_wire_name_map(tools)
+        internal_to_wire = {internal: wire for wire, internal in wire_to_internal.items()}
+        sdk_messages = _to_sdk_messages(messages, internal_to_wire)
         kwargs: dict[str, Any] = {"model": self._model, "messages": sdk_messages}
-        wire_to_internal: dict[str, str] = {}
         wired_tools: list[dict[str, Any]] = []
         for tool in tools or []:
             function = tool["function"]
             wire = function["name"].replace(".", "_")
-            wire_to_internal[wire] = function["name"]
             wired_tools.append({**tool, "function": {**function, "name": wire}})
         if wired_tools and self._protocol == "native":
             kwargs["tools"] = wired_tools

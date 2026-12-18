@@ -68,6 +68,43 @@ async def test_native_tool_calls_and_request_wiring() -> None:
 
 
 @respx.mock
+async def test_native_two_round_tool_call_uses_wire_name_in_history() -> None:
+    """第二轮 assistant 历史必须与 tools 定义使用同一个 wire 工具名."""
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        side_effect=[
+            httpx.Response(200, json=_completion(tool_calls=[_tool_call()])),
+            httpx.Response(200, json=_completion(content="done")),
+        ]
+    )
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    tools = [{"type": "function", "function": {"name": "browser.fetch_page"}}]
+    first = await provider.generate([Message(role="user", content="g")], tools=tools)
+    assert first.tool_calls[0].wire_name == "browser_fetch_page"
+    await provider.generate(
+        [
+            Message(role="user", content="g"),
+            Message(role="assistant", tool_calls=first.tool_calls),
+            Message(role="tool", content="ok", tool_call_id="c1"),
+        ],
+        tools=tools,
+    )
+    body = json.loads(route.calls.last.request.content)
+    assert body["messages"][1]["tool_calls"][0]["function"]["name"] == "browser_fetch_page"
+
+
+async def test_wire_name_collision_is_rejected() -> None:
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    with pytest.raises(ValueError, match="collide"):
+        await provider.generate(
+            [Message(role="user", content="g")],
+            tools=[
+                {"type": "function", "function": {"name": "a.b_c"}},
+                {"type": "function", "function": {"name": "a.b.c"}},
+            ],
+        )
+
+
+@respx.mock
 async def test_native_final_answer_without_tools() -> None:
     respx.post(f"{BASE}/chat/completions").mock(
         return_value=httpx.Response(200, json=_completion(content="最终回答"))

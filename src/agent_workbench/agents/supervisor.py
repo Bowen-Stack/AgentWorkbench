@@ -12,6 +12,9 @@ Scheduler 按 depends_on 分波派发并逐条写回 state.results，
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
+
 import structlog
 
 from agent_workbench.agents import supervisor_ops as ops
@@ -55,6 +58,8 @@ class Supervisor:
         reviewer: ReviewerProtocol,
         checkpoint: CheckpointStore | None = None,
         longterm_memory: LongTermMemory | None = None,
+        *,
+        terminal_persist: Callable[[State], Awaitable[None]] | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -65,11 +70,14 @@ class Supervisor:
         self._checkpoint = checkpoint
         self._gate = gate
         self._longterm = longterm_memory
+        self._terminal_persist = terminal_persist
 
     async def run(self, state: State) -> State:
         # resume 语义完全由 state 承载：已完成 subtask（state.results）不重跑，
         # 未完成的从头重建，无需额外 resume 标志。
-        ctx = RunContext(state, self._bus, self._settings, "supervisor")
+        ctx = RunContext(
+            state, self._bus, self._settings, "supervisor", terminal_persist=self._terminal_persist
+        )
 
         async def body() -> None:
             if state.phase is AgentPhase.PENDING:
@@ -115,17 +123,22 @@ class Supervisor:
             await ctx.complete(draft)
             # N1：post-complete 的持久化/记忆写入失败不应触发 fail()——
             # 状态已不可逆地进入 COMPLETED，尝试 FAILED 会抛 IllegalTransitionError。
-            # 此处只做补偿日志，由 _finalize 重试持久化。
-            try:
-                await self._save(state)
-                await self._persist_memory(state, draft)
-            except Exception:  # noqa: BLE001 -- completion remains authoritative; finalize retries.
-                logger.warning(
-                    "post-complete save/memory failed, will retry in finalize",
-                    task_id=state.task.id,
-                )
+            # shield 保证取消不打断收尾；异常在 _finish_completion 内部吞掉并记日志，
+            # 避免 shield 内部 Task 成为无人认领的异常源，由 _finalize 重试持久化。
+            await asyncio.shield(self._finish_completion(state, draft))
 
         return await ctx.guard(body)
+
+    async def _finish_completion(self, state: State, draft: str) -> None:
+        """complete 后的保存/记忆收尾作为整体 shield，取消不得打断持久化."""
+        try:
+            await self._save(state)
+            await self._persist_memory(state, draft)
+        except Exception:  # noqa: BLE001 -- completion remains authoritative; finalize retries.
+            logger.warning(
+                "post-complete save/memory failed, will retry in finalize",
+                task_id=state.task.id,
+            )
 
     async def _begin_running(self, state: State) -> None:
         state.set_status(TaskStatus.RUNNING)

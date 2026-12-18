@@ -65,7 +65,8 @@ class ToolRegistry:
             call.error_code = ToolErrorCode.INVALID_ARGUMENTS
             return call
 
-        kwargs = args.model_dump()
+        # 缺省可选参数保持 unset：MCP server 的 schema 默认值不能被本地 None 覆盖。
+        kwargs = args.model_dump(exclude_unset=True)
         for field in tool.context_fields:
             if ctx is None:
                 call.error = f"tool '{call.name}' requires execution context ({field})"

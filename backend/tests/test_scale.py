@@ -134,7 +134,10 @@ async def test_stats_incremental_matches_full_scan(tmp_path: Path) -> None:
             (i["task_id"], i["type"], i["seq"])
             for i in sorted(stats["recent"], key=lambda i: i["seq"])
         ] == [
-            (i["task_id"], i["type"], i["seq"]) for i in sorted(recent[:14], key=lambda i: i["seq"])
+            # recent 窗口语义是「最新 14 条」；真流式（AW2-P2-008）后事件总数
+            # 远超 14，全量扫描参考实现必须取尾部而非头部。
+            (i["task_id"], i["type"], i["seq"])
+            for i in sorted(recent[-14:], key=lambda i: i["seq"])
         ]
         states = list(service.states.values())
         assert stats["tokens"] == sum(s.tokens_used for s in states)
@@ -152,6 +155,9 @@ async def test_sse_replay_from_store_beyond_memory(tmp_path: Path) -> None:
     async with app.router.lifespan_context(app), _client(app) as client:
         created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
         tid = created.json()["id"]
+        # agent.stream 仅内存/SSE 广播，不落盘（AW-P2-003）：用实时订阅记录 stream
+        # 序号，落盘等价与回放连续性断言只约束审计事件（瞬态信号允许缺席）。
+        probe = app.state.bus.subscribe(tid)
         await client.post(f"/api/v1/tasks/{tid}/start")
 
         async def _completed() -> bool:
@@ -159,10 +165,17 @@ async def test_sse_replay_from_store_beyond_memory(tmp_path: Path) -> None:
 
         await _wait_for(_completed)
         await app.state.service.runners[tid]
+        stream_seqs: set[int] = set()
+        while not probe.empty():
+            event = probe.get_nowait()
+            if event.type is EventType.AGENT_STREAM:
+                stream_seqs.add(event.seq)
+        app.state.bus.unsubscribe(tid, probe)
+        assert stream_seqs  # 流式任务确实产生过瞬态 stream 事件
 
         async def _persisted() -> bool:
             stored = await app.state.container.event_store.load(tid)
-            return len(stored) == app.state.bus.counters(tid)["events"]
+            return len(stored) == app.state.bus.counters(tid)["events"] - len(stream_seqs)
 
         await _wait_for(_persisted)
         assert len(app.state.bus.history(tid)) == 2  # 内存只留最近 2 条
@@ -172,7 +185,8 @@ async def test_sse_replay_from_store_beyond_memory(tmp_path: Path) -> None:
         ) as response:
             body = "".join([chunk async for chunk in response.aiter_text()])
         ids = [int(line[4:]) for line in body.splitlines() if line.startswith("id: ")]
-        assert ids == list(range(1, ids[-1] + 1))  # 全量回放，无缺口
+        # 审计事件全量回放、无缺口；stream 序号按设计缺席
+        assert ids == [seq for seq in range(1, ids[-1] + 1) if seq not in stream_seqs]
         assert "event: agent.started" in body
         assert "event: task.completed" in body
         assert app.state.bus._subscribers.get(tid, []) == []  # finally 清理
