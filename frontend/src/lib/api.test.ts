@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api } from './api'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api, resetApiKeyPrompt } from './api'
 
 function jsonResponse(data: unknown, status = 200, statusText = 'OK') {
   return {
@@ -15,6 +15,11 @@ function stubFetch(response: unknown) {
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
 }
+
+beforeEach(() => {
+  sessionStorage.clear()
+  resetApiKeyPrompt()
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -110,5 +115,75 @@ describe('api endpoints', () => {
     const fetchMock = stubFetch(jsonResponse(report))
     await expect(api.getReport('t1')).resolves.toEqual(report)
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/tasks/t1/report')
+  })
+})
+
+describe('api key auth (401)', () => {
+  it('prompts once and retries with the entered key', async () => {
+    let calls = 0
+    const fetchMock = vi.fn().mockImplementation(() => {
+      calls += 1
+      return Promise.resolve(
+        sessionStorage.getItem('aw-api-key') === 'secret-key'
+          ? jsonResponse({ ok: true })
+          : jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'),
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const promptMock = vi.fn().mockReturnValue('secret-key')
+    vi.stubGlobal('prompt', promptMock)
+
+    await expect(api.getStats()).resolves.toEqual({ ok: true })
+    expect(promptMock).toHaveBeenCalledTimes(1)
+    expect(calls).toBe(2) // initial 401, then the retry with the key
+  })
+
+  it('discards a wrong key and does not loop the prompt on later requests', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'))
+    vi.stubGlobal('fetch', fetchMock)
+    const promptMock = vi.fn().mockReturnValue('wrong-key')
+    vi.stubGlobal('prompt', promptMock)
+
+    await expect(api.getStats()).rejects.toThrow('API key 错误')
+    expect(promptMock).toHaveBeenCalledTimes(1)
+    expect(sessionStorage.getItem('aw-api-key')).toBeNull()
+
+    // A refetch (e.g. refetchInterval) must fail fast without re-opening the prompt.
+    await expect(api.getStats()).rejects.toThrow('需要 API key')
+    expect(promptMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('reuses the stored key for concurrent requests without re-prompting', async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        sessionStorage.getItem('aw-api-key') === 'secret-key'
+          ? jsonResponse({ ok: true })
+          : jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'),
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const promptMock = vi.fn().mockReturnValue('secret-key')
+    vi.stubGlobal('prompt', promptMock)
+
+    await Promise.all([api.getStats(), api.listTasks()])
+    expect(promptMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the retry button re-prompt after resetApiKeyPrompt()', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ detail: 'invalid or missing API key' }, 401, 'Unauthorized'))
+    vi.stubGlobal('fetch', fetchMock)
+    const promptMock = vi.fn().mockReturnValue('still-wrong')
+    vi.stubGlobal('prompt', promptMock)
+
+    await expect(api.getStats()).rejects.toThrow('API key 错误')
+    expect(promptMock).toHaveBeenCalledTimes(1)
+
+    resetApiKeyPrompt()
+    await expect(api.getStats()).rejects.toThrow('API key 错误')
+    expect(promptMock).toHaveBeenCalledTimes(2)
   })
 })
