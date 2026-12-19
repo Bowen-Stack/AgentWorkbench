@@ -33,6 +33,62 @@ def retention_days(settings: Any = None) -> int:
     return days if days > 0 else 30
 
 
+def _canonical(path: Path) -> Path:
+    """resolve 并剥离 Windows 扩展长度前缀，保证根/子路径比较一致."""
+    resolved = path.resolve()
+    text = str(resolved)
+    if text.startswith("\\\\?\\"):
+        stripped = text[4:]
+        if stripped[:4].upper() == "UNC\\":
+            stripped = "\\\\" + stripped[4:]
+        resolved = Path(stripped)
+    return resolved
+
+
+def remove_task_artifact_dir(artifacts_dir: Path, task_id: str) -> bool:
+    """安全删除单个任务的产物目录：仅允许产物根目录下的 32 位 hex 任务目录."""
+    if not _TASK_DIR_RE.fullmatch(task_id):
+        return False
+    root = _canonical(Path(artifacts_dir))
+    target = _canonical(root / task_id)
+    if target == root or not target.is_relative_to(root):
+        return False
+    if not target.is_dir():
+        return False
+    shutil.rmtree(target, ignore_errors=True)
+    return not target.exists()
+
+
+def purge_orphan_task_dirs(
+    artifacts_dir: Path,
+    known_task_ids: set[str],
+    *,
+    older_than: float | None = None,
+) -> list[Path]:
+    """清理不再对应任何任务记录的孤儿任务产物目录（限 32 位 hex 命名）."""
+    root = Path(artifacts_dir)
+    if not root.is_dir():
+        return []
+    removed: list[Path] = []
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir() or not _TASK_DIR_RE.fullmatch(entry.name):
+            continue
+        if entry.name in known_task_ids:
+            continue
+        if older_than is not None:
+            trace = entry / "trace.jsonl"
+            stamp = trace.stat().st_mtime if trace.is_file() else entry.stat().st_mtime
+            if stamp >= older_than:
+                continue
+        target = _canonical(entry)
+        if not target.is_relative_to(_canonical(root)) or target == _canonical(root):
+            continue
+        shutil.rmtree(target, ignore_errors=True)
+        if not target.exists():
+            removed.append(entry)
+    return removed
+
+
 def purge_expired_traces(
     artifacts_dir: Path, days: int | None = None, now: float | None = None
 ) -> list[Path]:

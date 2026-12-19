@@ -10,8 +10,9 @@ TimedProvider 透明计量每次 LLM 调用延迟/tokens，/stats 暴露明细�
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import re
-import shutil
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -26,11 +27,13 @@ from agent_workbench.agents.coder import Coder
 from agent_workbench.agents.researcher import Researcher
 from agent_workbench.agents.reviewer import Reviewer
 from agent_workbench.agents.supervisor import Supervisor
+from agent_workbench.core.errors import RetryableTaskError
 from agent_workbench.core.loop import Orchestrator
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentEvent,
     AgentPhase,
+    EventType,
     LLMResponse,
     Message,
     QualityStatus,
@@ -44,6 +47,10 @@ from agent_workbench.core.scheduler import Scheduler
 from agent_workbench.core.state import State
 from agent_workbench.llm.provider import LLMProvider
 from agent_workbench.observability.metrics import LLMMetrics
+from agent_workbench.security.retention import (
+    purge_orphan_task_dirs,
+    remove_task_artifact_dir,
+)
 
 if TYPE_CHECKING:
     from agent_workbench.api.container import AppContainer
@@ -53,8 +60,39 @@ logger = structlog.get_logger()
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
-_TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
 _FINALIZE_ATTEMPTS = 3
+_TASK_ID_RE = re.compile(r"[0-9a-f]{32}")
+_TRACE_TAIL_CHUNK = 65536
+
+
+def _trace_max_seq(path: Path) -> int:
+    """从 trace.jsonl 尾部向前读取最大 seq（容忍末尾半行/损坏行）."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            position = fh.tell()
+            buffer = b""
+            while position > 0:
+                size = min(_TRACE_TAIL_CHUNK, position)
+                position -= size
+                fh.seek(position)
+                buffer = fh.read(size) + buffer
+                lines = buffer.splitlines()
+                candidates = lines if position == 0 else lines[1:]
+                for line in reversed(candidates):
+                    if not line.strip():
+                        continue
+                    try:
+                        payload = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    seq = payload.get("seq") if isinstance(payload, dict) else None
+                    if isinstance(seq, int):
+                        return seq
+                buffer = lines[0] if position > 0 and lines else b""
+    except OSError:
+        return 0
+    return 0
 
 
 class TimedProvider(LLMProvider):
@@ -108,6 +146,10 @@ class TaskConflict(Exception):
     """状态冲突（已启动 / 未在运行 / 不可 resume）；路由映射为 409."""
 
 
+class TaskLaunchError(RuntimeError):
+    """任务启动/续跑初始化失败；任务已落 FAILED 并发布结束事件，路由映射为 503."""
+
+
 class TaskService:
     def __init__(self, container: AppContainer) -> None:
         self._c = container
@@ -125,8 +167,10 @@ class TaskService:
         self._task_locks: dict[str, asyncio.Lock] = {}
         # 全局任务并发槽：超出的 runner 在此排队，避免慢模型下无限派生协程拖垮进程
         self._run_slots = asyncio.Semaphore(container.settings.max_concurrent_tasks)
-        # H3：周期 gc 任务句柄（startup 启动，shutdown 取消）
+        # H3：周期 gc 任务句柄（startup 启动，shutdown 取消并等待）
         self._gc_task: asyncio.Task[None] | None = None
+        # runner 结束后由 finalize 落盘后补发的终态事件（排队取消 / 异常逃逸）
+        self._pending_terminal: dict[str, tuple[EventType, dict[str, Any]]] = {}
 
     @property
     def bus(self) -> MessageBus:
@@ -144,9 +188,37 @@ class TaskService:
                 state = await self._resolve_resume_state(loaded)
                 state.phase = AgentPhase.PENDING
             self.states[state.task.id] = state
-        # Counters need the complete event stream; MessageBus retains only the recent window.
-        for task_id, events in (await self._c.event_store.load_all()).items():
-            self.bus.load_history(task_id, events)
+        # AW3-05：上次删除中途失败可能留下孤儿记录，启动时按任务表清理
+        known_task_ids = set(self.states)
+        await self._c.repository.delete_orphan_approvals()
+        orphan_events = await self._c.event_store.delete_orphans(known_task_ids)
+        orphan_checkpoints = await self._c.checkpoint.delete_orphans(known_task_ids)
+        if orphan_events or orphan_checkpoints:
+            logger.info(
+                "startup cleaned orphan records",
+                events=len(orphan_events),
+                checkpoints=len(orphan_checkpoints),
+            )
+        # 启动只加载每任务最近一段事件窗口；累计计数用数据库聚合查询得到
+        per_task, totals, per_task_agents = await self._c.event_store.aggregate_counters()
+        self.bus.load_aggregates(per_task, totals, per_task_agents)
+        history = await self._c.event_store.load_all(limit_per_task=self._c.settings.history_limit)
+        for task_id, events in history.items():
+            self.bus.load_history(
+                task_id,
+                events,
+                counters=per_task.get(task_id),
+                agent_counters=per_task_agents.get(task_id),
+            )
+        # 序号取事件库与 trace.jsonl 两者的最大值，避免崩溃造成的序号错位
+        for task_id, state in self.states.items():
+            self.bus.set_run(task_id, state.task.run)
+            if _TASK_ID_RE.fullmatch(task_id):
+                trace_seq = await asyncio.to_thread(
+                    _trace_max_seq, self._c.settings.artifacts_dir / task_id / "trace.jsonl"
+                )
+                if trace_seq:
+                    self.bus.set_seq(task_id, trace_seq)
         if interrupted:
             logger.info("tasks marked interrupted on startup", task_ids=interrupted)
 
@@ -169,6 +241,10 @@ class TaskService:
         tasks = [s.task for s in states if status is None or s.task.status is status]
         return tasks[offset : offset + limit]
 
+    def is_running(self, task_id: str) -> bool:
+        runner = self.runners.get(task_id)
+        return runner is not None and not runner.done()
+
     def report(self, task_id: str) -> str:
         state = self.get(task_id)
         if state.final_output is None:
@@ -178,6 +254,14 @@ class TaskService:
     def result(self, task_id: str) -> dict[str, Any]:
         """报告 + 评审记录 + 子任务结果（含引用）+ 产物清单一次取回."""
         state = self.get(task_id)
+        artifacts = list(
+            dict.fromkeys(
+                [
+                    *state.artifacts,
+                    *(path for result in state.results for path in result.artifacts),
+                ]
+            )
+        )
         return {
             "task_id": task_id,
             "status": state.task.status.value,
@@ -186,7 +270,7 @@ class TaskService:
             "markdown": state.final_output,
             "review": state.review.model_dump() if state.review is not None else None,
             "results": [r.model_dump() for r in state.results],
-            "artifacts": state.artifacts,
+            "artifacts": artifacts,
         }
 
     def trace(self, task_id: str) -> Path:
@@ -197,30 +281,48 @@ class TaskService:
             raise TaskNotFound("trace not found")
         return path
 
-    async def replay(self, task_id: str, after_seq: int) -> list[AgentEvent]:
+    async def replay(
+        self, task_id: str, after_seq: int, run: int | None = None
+    ) -> list[AgentEvent]:
         """SSE 回放——内存窗口足够走内存，否则读 EventStore（全量来源）.
 
         落库经 writer 协程异步执行，可能滞后于内存；合并两路并按 seq 去重，
-        保证「已发布但尚未落库」的事件不丢。
+        保证「已发布但尚未落库」的事件不丢。`run` 非空时只返回该次运行的事件，
+        客户端可忽略历史中旧运行的终态事件。
         """
         self.get(task_id)
-        retained = self.bus.history(task_id)
+        retained = self.bus.history(task_id, run=run)
         if retained and after_seq >= retained[0].seq - 1:
-            return self.bus.events_after(task_id, after_seq)
+            return self.bus.events_after(task_id, after_seq, run=run)
         events = await self._c.event_store.load_after(task_id, after_seq)
+        if run is not None:
+            events = [e for e in events if e.run == run]
         seen = {e.seq for e in events}
-        events.extend(e for e in self.bus.events_after(task_id, after_seq) if e.seq not in seen)
+        events.extend(
+            e for e in self.bus.events_after(task_id, after_seq, run=run) if e.seq not in seen
+        )
         events.sort(key=lambda e: e.seq)
         return events
 
-    async def delete(self, task_id: str) -> None:
-        """删除终态任务——DB 行（任务/事件/checkpoint）+ 总线内存状态.
+    _DELETABLE_STATUSES = frozenset(
+        {
+            TaskStatus.COMPLETED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+            TaskStatus.INTERRUPTED,
+            TaskStatus.PENDING,
+        }
+    )
 
-        产物目录（trace.jsonl 等审计轨迹）**保留在磁盘**；超期清理由 gc 负责。
+    async def delete(self, task_id: str) -> None:
+        """删除任务——DB 行（任务/事件/checkpoint）+ 产物目录 + 长期记忆 + 内存状态.
+
+        允许删除终态、已中断（确认无活跃 runner）和待启动任务；产物目录只在
+        确认位于产物根目录下时删除，防止路径异常误删。
         """
         state = self.get(task_id)
-        if state.task.status not in TERMINAL_TASK_STATUSES:
-            raise TaskConflict("only terminal tasks can be deleted")
+        if state.task.status not in self._DELETABLE_STATUSES:
+            raise TaskConflict("task is running and cannot be deleted")
         runner = self.runners.get(task_id)
         if runner is not None and not runner.done():
             raise TaskConflict("task is running")
@@ -233,6 +335,8 @@ class TaskService:
         await self._c.repository.delete(task_id)
         await self._c.event_store.delete(task_id)
         await self._c.checkpoint.delete(task_id)
+        await self._c.longterm_memory.forget_task(task_id)
+        await asyncio.to_thread(remove_task_artifact_dir, self._c.settings.artifacts_dir, task_id)
         self._c.gate.cleanup_task(task_id)
         self.bus.forget(task_id)
         self._c.llm_metrics.forget(task_id)
@@ -258,9 +362,19 @@ class TaskService:
             if state.task.updated_at >= cutoff:
                 continue
             await self.delete(task_id)
-            if _TASK_DIR_RE.fullmatch(task_id):
-                shutil.rmtree(self._c.settings.artifacts_dir / task_id, ignore_errors=True)
             removed.append(task_id)
+        # 孤儿产物目录（任务记录已不存在）与过期记忆条目也纳入周期清理
+        orphans = await asyncio.to_thread(
+            purge_orphan_task_dirs,
+            self._c.settings.artifacts_dir,
+            set(self.states),
+            older_than=cutoff.timestamp(),
+        )
+        if orphans:
+            logger.info("periodic gc removed orphan artifact dirs", dirs=[p.name for p in orphans])
+        purged = await self._c.longterm_memory.purge_expired()
+        if purged:
+            logger.info("periodic gc removed expired memory items", count=purged)
         return {"removed": removed, "retention_days": days}
 
     async def readyz(self) -> dict[str, Any]:
@@ -294,19 +408,19 @@ class TaskService:
                 raise TaskConflict("task already started")
             # Own the transition before the first await: a second caller sees RUNNING.
             state.set_status(TaskStatus.RUNNING)
+            state.task.run = self.bus.begin_run(task_id)
             try:
                 await self._c.repository.save(state)
                 structlog.contextvars.bind_contextvars(task_id=task_id)
                 self._launch(state)
             except Exception as exc:
-                state.error = f"launch failed: {type(exc).__name__}: {exc}"
-                state.set_status(TaskStatus.FAILED)
-                try:
-                    await self._c.repository.save(state)
-                except Exception:
-                    logger.exception("launch failure could not be persisted", task_id=task_id)
-                raise
+                await self._fail_launch(state, exc)
+                raise TaskLaunchError(f"task launch failed: {type(exc).__name__}: {exc}") from exc
             return state.task
+
+    def active_task_ids(self) -> frozenset[str]:
+        """当前确有活跃 runner 的任务 id（供审批恢复判断）."""
+        return frozenset(tid for tid in self.runners if self.is_running(tid))
 
     async def resume(self, task_id: str) -> Task:
         """从仓库加载 plan/results，只续跑未完成的子任务."""
@@ -325,28 +439,66 @@ class TaskService:
             runner = self.runners.get(task_id)
             if runner is not None and not runner.done():
                 raise TaskConflict("task is running")
-            if current.task.status is not TaskStatus.INTERRUPTED:
+            if current.task.status is TaskStatus.FAILED:
+                if not current.task.error_retryable:
+                    raise TaskConflict("task failure is not retryable")
+            elif current.task.status is not TaskStatus.INTERRUPTED:
                 raise TaskConflict("task is not interrupted")
+            # 中断任务遗留的待审批项一律作废；续跑由编排循环重新发起审批
+            await self._c.gate.discard_task(task_id)
+            await self._c.repository.delete_approvals_for_task(task_id)
             persisted = await self._c.repository.load(task_id)
             if persisted is None:
                 raise TaskNotFound("task not found")
             state = await self._resolve_resume_state(persisted)
             state.phase = AgentPhase.PENDING
+            state.error = None
+            state.task.error_retryable = False
             try:
                 await self._c.repository.save(state)
-            except Exception:
+            except Exception as exc:
                 state.set_status(TaskStatus.INTERRUPTED)
-                raise
+                raise TaskLaunchError(f"task resume failed: {type(exc).__name__}: {exc}") from exc
             state.set_status(TaskStatus.RUNNING)
-            await self._c.repository.save(state)
+            state.task.run = self.bus.begin_run(task_id)
             self.bus.reopen(task_id)
             self.states[task_id] = state
-            structlog.contextvars.bind_contextvars(task_id=task_id)
-            self._launch(state)
+            try:
+                await self._c.repository.save(state)
+                structlog.contextvars.bind_contextvars(task_id=task_id)
+                self._launch(state)
+            except Exception as exc:
+                await self._fail_launch(state, exc)
+                raise TaskLaunchError(f"task resume failed: {type(exc).__name__}: {exc}") from exc
             return state.task
         finally:
             lock.release()
             self._resuming.discard(task_id)
+
+    async def _fail_launch(self, state: State, exc: Exception) -> None:
+        """启动/续跑初始化失败统一收口：任务落 FAILED、持久化并发布结束事件."""
+        task_id = state.task.id
+        state.error = f"launch failed: {type(exc).__name__}: {exc}"
+        state.task.error_retryable = True
+        state.set_status(TaskStatus.FAILED)
+        try:
+            await self._save_with_retries(state)
+        except Exception:
+            logger.exception("launch failure could not be persisted", task_id=task_id)
+        await self._publish_fallback_terminal(
+            task_id, EventType.TASK_FAILED, {"error": state.error}
+        )
+
+    async def _publish_fallback_terminal(
+        self, task_id: str, event_type: EventType, payload: dict[str, Any]
+    ) -> None:
+        """补发终态事件（仅在尚未发布时）；失败只记录，不影响调用方."""
+        if self.bus.terminal_published(task_id):
+            return
+        try:
+            await self.bus.publish(task_id, event_type, payload=payload)
+        except Exception:
+            logger.exception("failed to publish fallback terminal event", task_id=task_id)
 
     async def _resolve_resume_state(self, persisted: State) -> State:
         """选出恢复用的权威快照。
@@ -368,23 +520,39 @@ class TaskService:
         return snapshot
 
     def cancel(self, task_id: str) -> None:
-        self.get(task_id)
+        state = self.get(task_id)
         runner = self.runners.get(task_id)
         if runner is None or runner.done():
             raise TaskConflict("task not running")
         # L25：标记用户主动取消，_on_runner_done 据此保持 CANCELLED 而非覆盖为 interrupted
+        state._user_cancel_requested = True
         self._user_cancelled.add(task_id)
         runner.cancel()
 
-    def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
-        """审批决策。operator 由服务端认证面推导（），调用方不能自报身份。"""
-        self.get(task_id)
+    async def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
+        """审批决策。operator 由服务端认证面推导，调用方不能自报身份.
+
+        中断任务的待审批项不可再批准：清理残留记录并返回明确冲突，续跑后重新发起。
+        """
+        state = self.get(task_id)
+        if state.task.status is TaskStatus.INTERRUPTED:
+            await self._c.gate.discard_task(task_id)
+            await self._c.repository.delete_approvals_for_task(task_id)
+            raise TaskConflict("task is interrupted; resume it to request approval again")
+        if state.task.status is not TaskStatus.RUNNING:
+            await self._c.gate.discard_task(task_id)
+            await self._c.repository.delete_approvals_for_task(task_id)
+            return False
         operator = "api-key" if self._c.settings.api_key is not None else "local-user"
-        return self._c.gate.decide(task_id, approval_id, approved, operator=operator)
+        ok = self._c.gate.decide(task_id, approval_id, approved, operator=operator)
+        if not ok:
+            # 清理可能残留的持久化行（例如过期/已结束请求）
+            await self._c.repository.delete_approval(approval_id)
+        return ok
 
     async def aclose(self) -> None:
         """关停：取消在跑任务并等待收尾落盘（interrupted 可续跑）."""
-        self.stop_gc()
+        await self.stop_gc()
         for runner in self.runners.values():
             runner.cancel()
         if self.runners:
@@ -403,11 +571,18 @@ class TaskService:
         if self._gc_task is None:
             self._gc_task = asyncio.create_task(self._gc_loop())
 
-    def stop_gc(self) -> None:
+    async def stop_gc(self) -> None:
+        """取消周期 gc 并等待其真正退出，避免关停时残留后台任务."""
         task = self._gc_task
-        if task is not None:
+        self._gc_task = None
+        if task is not None and not task.done():
             task.cancel()
-            self._gc_task = None
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("periodic gc task failed during shutdown")
 
     async def _gc_loop(self) -> None:
         try:
@@ -478,17 +653,21 @@ class TaskService:
         """Scheduler 回调：每个子任务完成即落 checkpoint + 任务仓库."""
         lock = self._task_locks.setdefault(state.task.id, asyncio.Lock())
         async with lock:
+            for path in result.artifacts:
+                if path not in state.artifacts:
+                    state.artifacts.append(path)
             await self._c.checkpoint.save(state)
             await self._c.repository.save(state)
 
     def _on_runner_done(self, task_id: str, runner: asyncio.Task[State]) -> None:
+        terminal: tuple[EventType, dict[str, Any]] | None = None
         if runner.cancelled():
             # L25：用户主动取消 → 保持 CANCELLED（RunContext.cancel 已落态）；
-            # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume。
+            # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume（且不发布
+            # task.cancelled 终态事件，见 RunContext.cancel）。
             state = self.states.get(task_id)
             if task_id not in self._user_cancelled:
-                # 崩溃/关停时 RunContext.guard 可能已把取消落为 CANCELLED，但取消
-                # 来源只有服务层知道：非用户取消必须纠正为 INTERRUPTED（可 resume）。
+                # 非用户取消（关停/内部取消）必须落 INTERRUPTED（可 resume）。
                 # COMPLETED/FAILED 是真实终态，取消收尾不得改写（AW2-P1-002）。
                 if state is not None and state.task.status not in (
                     TaskStatus.COMPLETED,
@@ -498,6 +677,8 @@ class TaskService:
             elif state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
                 # 在并发槽排队阶段就被取消：RunContext.cancel 尚未执行，这里补齐终态
                 state.set_status(TaskStatus.CANCELLED)
+                if not self.bus.terminal_published(task_id):
+                    terminal = (EventType.TASK_CANCELLED, {})
         else:
             exc = runner.exception()
             if exc is not None:
@@ -508,7 +689,14 @@ class TaskService:
                 state = self.states.get(task_id)
                 if state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
                     state.error = f"runner crashed: {type(exc).__name__}: {exc}"
+                    state.task.error_retryable = isinstance(
+                        exc, (RetryableTaskError, ConnectionError, TimeoutError)
+                    )
                     state.set_status(TaskStatus.FAILED)
+                    if not self.bus.terminal_published(task_id):
+                        terminal = (EventType.TASK_FAILED, {"error": state.error})
+        if terminal is not None:
+            self._pending_terminal[task_id] = terminal
         self._user_cancelled.discard(task_id)
         finalize = asyncio.create_task(self._finalize(task_id))
         self._finalizers.add(finalize)
@@ -539,6 +727,10 @@ class TaskService:
         lock = self._task_locks.setdefault(task_id, asyncio.Lock())
         async with lock:
             await self._save_with_retries(state)
+            terminal = self._pending_terminal.pop(task_id, None)
+            if terminal is not None:
+                event_type, payload = terminal
+                await self._publish_fallback_terminal(task_id, event_type, payload)
 
     async def _save_with_retries(self, state: State) -> None:
         """checkpoint + 任务仓库的带重试落库；耗尽重试置 not-ready 并抛出."""
@@ -592,6 +784,11 @@ class TaskService:
             "budget_tokens": settings.budget_tokens,
             "max_steps": settings.max_steps,
             "concurrency": settings.concurrency,
+            # 运行模式标记（不含任何密钥）：前端据此显示模拟/降级提示条
+            "mock_llm": settings.llm_api_key is None and settings.llm_mode != "replay",
+            "browser_mode": settings.browser_mode,
+            "sandbox_mode": settings.sandbox_mode,
+            "approval_timeout_s": settings.approval_timeout_s,
             # LLM 每调用延迟/token 明细 + 成本估算
             "llm": self._c.llm_metrics.summary(),
             "cost_per_1k_tokens": settings.cost_per_1k_tokens,

@@ -36,12 +36,18 @@ class Settings(BaseSettings):
     # H2：流式是否请求 usage。auto = 默认请求，遇兼容端点 400 时去掉重试一次；
     # on = 强制请求；off = 不请求（老端点 token 恒 0，预算门禁失效）。
     llm_stream_usage: Literal["auto", "on", "off"] = "auto"
+    # 单次模型调用（含重试、流式读取全部增量）的总超时（秒）。默认 120s：
+    # 足够长回答/工具调用完成，又能防止流挂起或重试叠加无限等待；超时按模型不可用处理。
+    llm_timeout_s: float = Field(default=120.0, gt=0)
 
     max_steps: int = Field(default=20, ge=1)
     # M11：研究模式的步数上限。研究模式规划 + 全部子任务 + 汇总 + 评审 + 修订
     # 共享同一任务级步数计数，20 步对多 Agent 协作过于紧张（评测代码曾单独放宽到 40）。
     research_max_steps: int = Field(default=40, ge=1)
     budget_tokens: int = Field(default=200_000, gt=0)
+    # 每次在途模型调用的 token 预占估计：并发调用在响应前按此值占额度，
+    # 结算时按真实 usage 多退少补；可配置以匹配不同模型的典型上下文规模。
+    budget_reservation_tokens: int = Field(default=1000, ge=1)
     concurrency: int = Field(default=2, ge=1)
     # 全局同时运行的任务上限：超出的任务在信号量上排队，防止慢模型下无限创建 runner 拖垮进程。
     max_concurrent_tasks: int = Field(default=4, ge=1)
@@ -58,7 +64,7 @@ class Settings(BaseSettings):
     # M11：单条工具结果进入上下文的字符预算。超出部分保留头尾、中间替换为截断说明，
     # 防止大工具结果（沙箱输出/artifact）在低上下文窗口模型（如 8k）上几步就触发 400。
     tool_result_max_chars: int = Field(default=8_000, gt=0)
-    # 滚动上下文压缩阈值：超限（或步数过半）时把早期交换压成确定性 system 摘要。
+    # 滚动上下文压缩阈值：超过字符预算时把早期交换压成确定性 system 摘要。
     context_max_chars: int = Field(default=60_000, gt=1_000)
     browser_mode: Literal["fake", "playwright"] = "fake"
     browser_headless: bool = True
@@ -92,6 +98,8 @@ class Settings(BaseSettings):
     state_db: Path | None = None
     # 总线每任务内存历史上限（EventStore 仍是全量来源）
     history_limit: int = Field(default=500, ge=1)
+    # 总线在内存中保留事件窗口的任务数上限（超出按 LRU 驱逐旧任务窗口）
+    history_max_tasks: int = Field(default=512, ge=1)
     # SSE 订阅队列上限，溢出丢弃最旧事件
     sse_queue_size: int = Field(default=256, ge=1)
     # 终态任务保留天数；service.gc 清理超期的 DB 行与产物目录

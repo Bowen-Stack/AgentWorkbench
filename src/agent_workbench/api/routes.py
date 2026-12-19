@@ -15,9 +15,20 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
-from agent_workbench.api.service import TaskConflict, TaskNotFound, TaskService
+from agent_workbench.api.service import (
+    TaskConflict,
+    TaskLaunchError,
+    TaskNotFound,
+    TaskService,
+)
 from agent_workbench.core.bus import MessageBus
-from agent_workbench.core.models import TERMINAL_EVENT_TYPES, AgentEvent, Task, TaskStatus
+from agent_workbench.core.models import (
+    TERMINAL_EVENT_TYPES,
+    AgentEvent,
+    EventType,
+    Task,
+    TaskStatus,
+)
 from agent_workbench.core.state import State
 from agent_workbench.security.redact import redact_event_payload
 
@@ -44,11 +55,19 @@ def _state_or_404(service: TaskService, task_id: str) -> State:
         raise HTTPException(status_code=404, detail=str(exc)) from None
 
 
-def _sse_event(event: AgentEvent) -> dict[str, str]:
+def _render_sse_event(event: AgentEvent) -> dict[str, str]:
     # SSE 实时通道同样脱敏，避免密钥经 TOOL_CALLED.arguments / AGENT_STREAM.delta
     # 绕过落盘脱敏链明文推送到浏览器（落盘口径见 bus._writer 的 redact_storage_payload）。
     safe = event.model_copy(update={"payload": redact_event_payload(event.payload)})
     return {"event": safe.type.value, "id": str(safe.seq), "data": safe.model_dump_json()}
+
+
+async def _sse_event(event: AgentEvent) -> dict[str, str]:
+    # 审计事件可能携带大工具结果：脱敏与大对象序列化放到线程中执行；
+    # token 级 stream 增量很小，直接渲染避免每 token 一次线程切换。
+    if event.type is EventType.AGENT_STREAM:
+        return _render_sse_event(event)
+    return await asyncio.to_thread(_render_sse_event, event)
 
 
 def register_task_routes(app: FastAPI, service: TaskService) -> None:
@@ -70,7 +89,7 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
 
     @app.delete("/api/v1/tasks/{task_id}")
     async def delete_task(task_id: str) -> dict[str, str]:
-        """仅终态任务可删；DB 行 + 内存状态清除，磁盘产物保留（gc 负责超期清理）."""
+        """终态/中断/待启动任务可删；DB 行、产物目录、长期记忆与内存状态一并清除."""
         try:
             await service.delete(task_id)
         except TaskNotFound as exc:
@@ -87,6 +106,8 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except TaskConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except TaskLaunchError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
 
     @app.post("/api/v1/tasks/{task_id}/resume", response_model=Task)
     async def resume_task(task_id: str) -> Task:
@@ -97,11 +118,16 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except TaskConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except TaskLaunchError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
 
     @app.post("/api/v1/tasks/{task_id}/approve")
     async def approve(task_id: str, body: ApprovalDecision) -> dict[str, str]:
         _state_or_404(service, task_id)
-        ok = service.approve(task_id, body.approvalId, body.decision == "approve")
+        try:
+            ok = await service.approve(task_id, body.approvalId, body.decision == "approve")
+        except TaskConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         if not ok:
             raise HTTPException(status_code=404, detail="no matching pending approval")
         return {"status": "ok"}
@@ -155,12 +181,19 @@ def register_output_routes(app: FastAPI, service: TaskService) -> None:
         )
 
 
-def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -> None:
+def register_event_routes(  # noqa: PLR0915 -- SSE 路由组装集中在一处
+    app: FastAPI, service: TaskService, bus: MessageBus
+) -> None:
     @app.get("/api/v1/tasks/{task_id}/events")
-    async def stream_events(
-        task_id: str, request: Request, after: int | None = None
+    async def stream_events(  # noqa: PLR0915 -- SSE 入口参数与校验集中
+        task_id: str,
+        request: Request,
+        after: int | None = None,
+        run: int | None = None,
     ) -> EventSourceResponse:
         _state_or_404(service, task_id)
+        if run is not None and run < 1:
+            raise HTTPException(status_code=400, detail="run number must be a positive integer")
         last_event_id = request.headers.get("last-event-id")
         if after is not None:
             start_seq = after
@@ -176,25 +209,32 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
         if start_seq < 0:
             raise HTTPException(status_code=400, detail="event sequence must be non-negative")
 
-        async def generator() -> AsyncIterator[dict[str, str]]:
+        async def generator() -> AsyncIterator[dict[str, str]]:  # noqa: PLR0912
             sent = start_seq
             # 订阅放进生成器内部，整个生命周期都在 try/finally 保护下，
             # 任何时点被取消都保证 unsubscribe。
             queue = bus.subscribe(task_id)
             try:
                 # 回放超出内存保留窗口时由服务层读 EventStore
-                replayed = await service.replay(task_id, start_seq)
-                retained = bus.history(task_id)
-                last_seq = retained[-1].seq if retained else None
-                if replayed and (last_seq is None or replayed[-1].seq > last_seq):
-                    last_seq = replayed[-1].seq
+                replayed = await service.replay(task_id, start_seq, run=run)
+                retained = bus.history(task_id, run=run)
+                seqs = [e.seq for e in replayed]
+                if retained:
+                    seqs.append(retained[-1].seq)
+                last_seq = max(seqs) if seqs else None
                 for event in replayed:
-                    yield _sse_event(event)
+                    yield await _sse_event(event)
                     sent = event.seq
-                    # resume 后历史中段可能有旧的终态事件；只有末尾终态才结束回放
+                    # resume 后历史中段可能有旧的终态事件；只有当前运行末尾终态才结束回放
                     if event.type in TERMINAL_EVENT_TYPES and event.seq == last_seq:
                         return
                 if retained and retained[-1].type in TERMINAL_EVENT_TYPES:
+                    return
+                # 中断任务（无活跃 runner）不会再有新事件：回放完历史即关闭流，
+                # 客户端续跑时重新连接。终端任务已由上面的终态事件分支收口。
+                if service.get(
+                    task_id
+                ).task.status is TaskStatus.INTERRUPTED and not service.is_running(task_id):
                     return
                 while True:
                     try:
@@ -202,16 +242,18 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
                     except TimeoutError:
                         yield {"comment": "ping"}
                         continue
+                    if run is not None and event.run != run:
+                        continue
                     if event.seq <= sent:
                         continue
                     # M9：检测序号缺口（慢客户端被丢事件），先从 EventStore 补发缺失区间
                     if event.seq > sent + 1:
-                        missing = await service.replay(task_id, sent)
+                        missing = await service.replay(task_id, sent, run=run)
                         for backfill in missing:
                             if sent < backfill.seq < event.seq:
-                                yield _sse_event(backfill)
+                                yield await _sse_event(backfill)
                                 sent = backfill.seq
-                    yield _sse_event(event)
+                    yield await _sse_event(event)
                     sent = event.seq
                     if event.type in TERMINAL_EVENT_TYPES:
                         return

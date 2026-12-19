@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import (
+    TERMINAL_EVENT_TYPES,
     AgentEvent,
     AgentPhase,
     AgentStats,
@@ -41,6 +43,7 @@ from agent_workbench.core.models import (
 )
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider, research_script
+from agent_workbench.llm.provider import LLMUnavailableError
 from agent_workbench.memory.checkpoint import CheckpointStore
 from agent_workbench.memory.persistence import (
     MIGRATIONS,
@@ -298,21 +301,33 @@ async def test_repository_roundtrip_and_interrupted_marking(tmp_path: Path) -> N
     assert await repo.load("missing") is None
 
 
-async def test_pending_approval_restores_after_process_restart(tmp_path: Path) -> None:
+async def test_pending_approval_restores_only_for_active_tasks(tmp_path: Path) -> None:
+    """AW-07：重启后已中断任务的待审批项不再恢复，残留记录被清理."""
     repo = TaskRepository(tmp_path / "state.db")
-    request = ApprovalRequest(task_id="task", tool_call=ToolCall(name="sandbox.run_python"))
-    await repo.save_approval(request)
+    stale = ApprovalRequest(
+        task_id="interrupted-task", tool_call=ToolCall(name="sandbox.run_python")
+    )
+    active = ApprovalRequest(task_id="active-task", tool_call=ToolCall(name="sandbox.run_python"))
+    await repo.save_approval(stale)
+    await repo.save_approval(active)
 
     bus = MessageBus(tmp_path)
     restored_gate = ApprovalGate(bus, timeout_s=30, store=repo)
-    await restored_gate.restore()
-    pending = restored_gate.pending_request("task")
-    assert pending is not None
-    assert pending.id == request.id
-    assert restored_gate.decide("task", request.id, True, operator="after-restart")
-    entry = restored_gate._pending["task"]
-    assert await entry[1] == "approved"
-    await repo.delete_approval(request.id)
+    await restored_gate.restore()  # 默认无活跃任务：全部视为残留并清理
+    assert restored_gate.pending_request("interrupted-task") is None
+    assert await repo.load_approvals() == []
+    assert restored_gate.decide("interrupted-task", stale.id, True) is False
+
+    # 活跃任务显式恢复后仍可正常决策
+    await repo.save_approval(active)
+    gate2 = ApprovalGate(bus, timeout_s=30, store=repo)
+    await gate2.restore(active_task_ids={"active-task"})
+    pending = gate2.pending_request("active-task")
+    assert pending is not None and pending.id == active.id
+    assert gate2.pending_request("interrupted-task") is None
+    assert gate2.decide("active-task", active.id, True, operator="after-restart")
+    assert await gate2._pending[active.id].future == "approved"
+    await repo.delete_approval(active.id)
     assert await repo.load_approvals() == []
     await repo.aclose()
 
@@ -418,6 +433,30 @@ async def test_repository_redacts_final_output_before_persisting(tmp_path: Path)
     assert "***redacted***" in row[0]
 
 
+async def test_storage_redaction_preserves_digests_commit_urls_and_goal(
+    tmp_path: Path,
+) -> None:
+    """AW3-03：报告与任务目标中的摘要/提交地址不因落盘脱敏而变化."""
+    digest = "ab" * 32
+    commit_url = f"https://github.com/example/repo/commit/{digest}"
+    goal = f"分析提交 {commit_url} 与摘要 {digest}"
+    state = State(task=Task(title="t", goal=goal))
+    state.final_output = f"# 报告\n提交 {commit_url}\n摘要 {digest}"
+    repo = TaskRepository(tmp_path / "repo.db")
+    checkpoint = CheckpointStore(tmp_path / "ck.db")
+    await repo.save(state)
+    await checkpoint.save(state)
+
+    loaded = await repo.load(state.task.id)
+    snapshot = await checkpoint.latest(state.task.id)
+    assert loaded is not None and snapshot is not None
+    assert loaded.task.goal == goal
+    assert loaded.final_output == state.final_output
+    assert snapshot.task.goal == goal
+    assert snapshot.final_output == state.final_output
+    await repo.aclose()
+
+
 async def test_startup_marks_interrupted_and_replays_events(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     repo = TaskRepository(settings.state_db)
@@ -492,7 +531,8 @@ async def test_crash_resume_skips_done_subtasks(tmp_path: Path) -> None:
             "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0}
         ) as response:
             body = "".join([chunk async for chunk in response.aiter_text()])
-        assert "event: task.cancelled" in body
+        # 非用户主动取消（崩溃模拟）不发布 task.cancelled 终态事件
+        assert "event: task.cancelled" not in body
         assert "task.completed" not in body
 
         researcher_before = provider.role_request_count("researcher")
@@ -529,13 +569,142 @@ async def test_crash_resume_skips_done_subtasks(tmp_path: Path) -> None:
         ]
         assert len(researcher_starts) == 1
 
-        # resume 后完整回放：中段旧终态事件不截断，末尾 task.completed 收口
+        # resume 后完整回放：旧运行无终态事件，末尾 task.completed 收口
         async with client.stream(
             "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0}
         ) as response:
             body = "".join([chunk async for chunk in response.aiter_text()])
         assert body.count("event: task.completed") == 1
-        assert "event: task.cancelled" in body
+        assert "event: task.cancelled" not in body
+
+
+async def test_graceful_shutdown_restart_resume_emits_single_current_run_terminal(
+    tmp_path: Path,
+) -> None:
+    """AW3-01：正常停服不发布 task.cancelled；重启续跑后当前运行只有一个末尾终态事件."""
+    settings = _settings(tmp_path)
+    started_event = asyncio.Event()
+
+    class _BlockingProvider(MockProvider):
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            started_event.set()
+            await asyncio.Event().wait()
+            return await super().generate(messages, tools)
+
+        async def generate_stream(self, messages, tools=None, on_chunk=None):  # type: ignore[no-untyped-def]
+            started_event.set()
+            await asyncio.Event().wait()
+            return await super().generate_stream(messages, tools, on_chunk)
+
+    app1 = create_app(settings)
+    app1.state.container.provider_factory = lambda s, m: _BlockingProvider()
+    async with app1.router.lifespan_context(app1), _client(app1) as client:
+        created = await client.post(
+            "/api/v1/tasks", json={"title": "t", "goal": "正常停服续跑", "mode": "run"}
+        )
+        tid = created.json()["id"]
+        assert (await client.post(f"/api/v1/tasks/{tid}/start")).status_code == 200
+        async with asyncio.timeout(5):
+            await started_event.wait()
+        assert app1.state.service.is_running(tid)
+    # 正常关停：只标 interrupted 并持久化，不发布 task.cancelled
+    persisted = await TaskRepository(settings.state_db).load(tid)
+    assert persisted is not None
+    assert persisted.task.status is TaskStatus.INTERRUPTED
+    stored = await EventStore(settings.state_db).load(tid)
+    assert stored
+    assert all(e.type is not EventType.TASK_CANCELLED for e in stored)
+    assert stored[-1].type not in (
+        EventType.TASK_COMPLETED,
+        EventType.TASK_FAILED,
+        EventType.TASK_CANCELLED,
+    )
+
+    app2 = create_app(settings)
+    app2.state.container.provider_factory = lambda s, m: MockProvider(
+        script=[LLMResponse(content="续跑完成", tokens=5)]
+    )
+    async with app2.router.lifespan_context(app2), _client(app2) as client:
+        resumed = await client.post(f"/api/v1/tasks/{tid}/resume")
+        assert resumed.status_code == 200
+        assert resumed.json()["run"] == 2
+
+        async def _completed() -> bool:
+            return app2.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        await app2.state.bus.flush()
+        async with client.stream(
+            "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0, "run": 2}
+        ) as response:
+            body = "".join([chunk async for chunk in response.aiter_text()])
+        events = [
+            AgentEvent.model_validate_json(line[6:])
+            for line in body.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events and all(e.run == 2 for e in events)
+        terminals = [e for e in events if e.type in TERMINAL_EVENT_TYPES]
+        assert [e.type for e in terminals] == [EventType.TASK_COMPLETED]
+        assert events[-1].type is EventType.TASK_COMPLETED
+
+        # 不带 run 过滤的兼容回放也只有一个终态且位于末尾
+        async with client.stream(
+            "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0}
+        ) as response:
+            full_body = "".join([chunk async for chunk in response.aiter_text()])
+        full = [
+            AgentEvent.model_validate_json(line[6:])
+            for line in full_body.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert [e.run for e in full if e.run == 1]
+        assert [e.type for e in full if e.type in TERMINAL_EVENT_TYPES] == [
+            EventType.TASK_COMPLETED
+        ]
+        assert full[-1].type is EventType.TASK_COMPLETED
+
+
+async def test_resume_discards_stale_approval_and_reissues(tmp_path: Path) -> None:
+    """AW-07：中断任务续跑时重新发起审批，旧审批记录不残留."""
+    settings = _settings(tmp_path, approval_timeout_s=5)
+    repo = TaskRepository(settings.state_db)
+    state = State(task=Task(title="t", goal="需要审批", mode="run"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    tid = state.task.id
+    stale = ApprovalRequest(task_id=tid, tool_call=ToolCall(name="builtin.write_report"))
+    await repo.save_approval(stale)
+
+    provider = MockProvider(
+        script=[
+            LLMResponse(
+                tool_calls=[ToolCall(name="builtin.write_report", arguments={"content": "# 报告"})],
+                tokens=10,
+            ),
+            LLMResponse(content="审批后完成", tokens=10),
+        ]
+    )
+    app = create_app(settings)
+    app.state.container.provider_factory = lambda s, m: provider
+    async with app.router.lifespan_context(app), _client(app) as client:
+        assert await repo.load_approvals() == []  # 启动即清理遗留审批
+        assert (await client.post(f"/api/v1/tasks/{tid}/resume")).status_code == 200
+        gate = app.state.gate
+
+        async with asyncio.timeout(5):
+            while gate.pending_request(tid) is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.02)
+        fresh = gate.pending_request(tid)
+        assert fresh is not None and fresh.id != stale.id
+        assert gate.decide(tid, fresh.id, True)
+
+        async def _completed() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        assert await repo.load_approvals() == []
+    await repo.aclose()
 
 
 async def test_http_cancel_then_resume_same_process(tmp_path: Path) -> None:
@@ -592,6 +761,97 @@ async def test_run_mode_resume_after_restart(tmp_path: Path) -> None:
         report = await client.get(f"/api/v1/tasks/{tid}/report")
         assert report.status_code == 200
         assert report.json()["markdown"]
+
+
+async def test_failed_retryable_task_resumes_preserving_completed_subtasks(
+    tmp_path: Path,
+) -> None:
+    """AW3-21：模型临时错误失败的任务可续跑，已完成子任务结果保留且不重跑."""
+    settings = _settings(tmp_path, concurrency=1)
+
+    class _FlakyProvider(MockProvider):
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            role = self._detect_role(messages)
+            if role == "coder":
+                raise LLMUnavailableError("simulated provider outage")
+            return await super().generate(messages, tools)
+
+    app1 = create_app(settings)
+    flaky = _FlakyProvider(by_role=research_script())
+    app1.state.container.provider_factory = lambda s, m: flaky
+    async with app1.router.lifespan_context(app1), _client(app1) as client:
+        created = await client.post(
+            "/api/v1/tasks", json={"title": "t", "goal": "调研趋势", "mode": "research"}
+        )
+        tid = created.json()["id"]
+        await client.post(f"/api/v1/tasks/{tid}/start")
+
+        async def _failed() -> bool:
+            return app1.state.states[tid].task.status is TaskStatus.FAILED
+
+        await _wait_for(_failed)
+        state = app1.state.states[tid]
+        assert "LLMUnavailableError" in (state.error or "")
+        assert state.task.error_retryable is True
+        task_json = (await client.get(f"/api/v1/tasks/{tid}")).json()
+        assert task_json["error_retryable"] is True
+        persisted = await app1.state.container.repository.load(tid)
+        assert persisted is not None
+        assert [r.subtask_id for r in persisted.results] == ["s1"]
+        history = app1.state.bus.history(tid)
+        assert history[-1].type is EventType.TASK_FAILED
+
+    resume_script = research_script()
+    resume_script["supervisor"] = resume_script["supervisor"][1:]  # 计划已在 checkpoint
+    resume_provider = MockProvider(by_role=resume_script)
+    app2 = create_app(settings)
+    app2.state.container.provider_factory = lambda s, m: resume_provider
+    async with app2.router.lifespan_context(app2), _client(app2) as client:
+        resumed = await client.post(f"/api/v1/tasks/{tid}/resume")
+        assert resumed.status_code == 200
+        assert resumed.json()["status"] == "running"
+        assert resumed.json()["error_retryable"] is False
+
+        async def _completed() -> bool:
+            return app2.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        final = app2.state.states[tid]
+        assert {r.subtask_id for r in final.results} == {"s1", "s2"}
+        researcher_calls = [
+            messages
+            for messages, _ in resume_provider.requests
+            if messages and "[role:researcher]" in messages[0].content
+        ]
+        assert researcher_calls == []  # 已完成子任务不重跑
+
+
+async def test_non_retryable_failure_cannot_resume(tmp_path: Path) -> None:
+    """AW3-21：逻辑类失败不可重试，resume 返回 409."""
+    settings = _settings(tmp_path)
+
+    class _BrokenLogicProvider(MockProvider):
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            raise ValueError("invalid model configuration")
+
+        async def generate_stream(self, messages, tools=None, on_chunk=None):  # type: ignore[no-untyped-def]
+            raise ValueError("invalid model configuration")
+
+    app = create_app(settings)
+    app.state.container.provider_factory = lambda s, m: _BrokenLogicProvider()
+    async with app.router.lifespan_context(app), _client(app) as client:
+        created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+        tid = created.json()["id"]
+        await client.post(f"/api/v1/tasks/{tid}/start")
+
+        async def _failed() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.FAILED
+
+        await _wait_for(_failed)
+        assert app.state.states[tid].task.error_retryable is False
+        resp = await client.post(f"/api/v1/tasks/{tid}/resume")
+        assert resp.status_code == 409
+        assert "not retryable" in resp.json()["detail"]
 
 
 async def test_resume_conflicts_and_404(tmp_path: Path) -> None:
@@ -720,6 +980,15 @@ async def test_runner_escaped_exception_falls_to_failed_terminal_state(tmp_path:
 
         await _wait_for(_persisted_failed)
 
+        async def _failed_event() -> bool:
+            history = app.state.bus.history(tid)
+            return bool(history) and history[-1].type is EventType.TASK_FAILED
+
+        await _wait_for(_failed_event)
+        history = app.state.bus.history(tid)
+        assert history[-1].type is EventType.TASK_FAILED
+        assert "runner crashed" in history[-1].payload["error"]
+
 
 # ---- 事件持久化 / 重启回放 / 服务层 parity ----
 
@@ -745,6 +1014,167 @@ async def test_restart_recovers_full_event_counters_beyond_history_limit(
         assert stats["events"] == 25
         assert len(app.state.bus.history(tid)) == 5
         assert app.state.bus.history(tid)[0].seq == 21
+
+
+async def test_startup_loads_recent_events_only_and_aggregates_counters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AW3-04：启动按每任务近期窗口加载，累计计数来自数据库聚合查询."""
+    settings = _settings(tmp_path, history_limit=3)
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    task_ids: list[str] = []
+    for index in range(5):
+        state = State(task=Task(title=f"t{index}", goal="g"))
+        state.set_status(TaskStatus.RUNNING)
+        await repo.save(state)
+        task_ids.append(state.task.id)
+        for seq in range(1, 11):
+            await store.append(
+                AgentEvent(
+                    task_id=state.task.id,
+                    type=EventType.AGENT_STEP,
+                    agent="supervisor",
+                    payload={"tokens": 2},
+                    seq=seq,
+                )
+            )
+    await store.aclose()
+    await repo.aclose()
+
+    loads: list[tuple[int | None, int]] = []
+    original = EventStore.load_all
+
+    async def spy_load_all(
+        self: EventStore, limit_per_task: int | None = None
+    ) -> dict[str, list[AgentEvent]]:
+        result = await original(self, limit_per_task=limit_per_task)
+        loads.append((limit_per_task, sum(len(items) for items in result.values())))
+        return result
+
+    monkeypatch.setattr(EventStore, "load_all", spy_load_all)
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        assert loads == [(3, 15)]
+        for tid in task_ids:
+            history = app.state.bus.history(tid)
+            assert [e.seq for e in history] == [8, 9, 10]
+        stats = (await client.get("/api/v1/stats")).json()
+        assert stats["events"] == 50
+        totals = app.state.bus.totals()
+        assert totals["steps"] == 50
+        assert totals["tokens"] == 100
+        assert app.state.bus.per_agent()["supervisor"]["steps"] == 50
+
+
+async def test_event_table_unique_constraint_migration(tmp_path: Path) -> None:
+    """AW3-05：新库/旧库迁移后 (task_id, seq) 唯一，重复序号插入被拒绝."""
+    db_path = tmp_path / "legacy.db"
+    legacy = MIGRATIONS[:4]  # 尚无唯一约束的旧库
+
+    async def _write_legacy() -> None:
+        async with aiosqlite.connect(db_path) as db:
+            assert await apply_migrations(db) == len(legacy)
+            await db.execute(
+                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("t1", 1, "agent.step", None, "{}", "2026-01-01T00:00:00+00:00", 1),
+            )
+            await db.execute(
+                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("t1", 1, "agent.step", None, "{}", "2026-01-01T00:00:00+00:00", 1),
+            )
+            await db.commit()
+
+    original = MIGRATIONS
+    try:
+        import agent_workbench.memory.persistence as persistence_module  # noqa: PLC0415
+
+        persistence_module.MIGRATIONS = legacy
+        await _write_legacy()
+        persistence_module.MIGRATIONS = original
+        async with aiosqlite.connect(db_path) as db:
+            assert await apply_migrations(db) == len(original)
+            cursor = await db.execute("SELECT COUNT(*) FROM events WHERE task_id = 't1'")
+            row = await cursor.fetchone()
+            assert row is not None and row[0] == 1  # 迁移去重保留一行
+    finally:
+        import agent_workbench.memory.persistence as persistence_module  # noqa: PLC0415
+
+        persistence_module.MIGRATIONS = original
+
+    store = EventStore(db_path)
+    with pytest.raises(sqlite3.IntegrityError):
+        await store.append(AgentEvent(task_id="t1", type=EventType.AGENT_STEP, seq=1))
+    await store.aclose()
+
+
+async def test_startup_seq_uses_max_of_trace_and_database(tmp_path: Path) -> None:
+    """AW3-05：启动序号取 trace.jsonl 与事件库的较大值，避免崩溃后的序号错位."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    state = State(task=Task(title="t", goal="g"))
+    state.set_status(TaskStatus.INTERRUPTED)
+    await repo.save(state)
+    tid = state.task.id
+    await store.append(AgentEvent(task_id=tid, type=EventType.AGENT_STARTED, seq=1))
+    await store.aclose()
+    await repo.aclose()
+    trace_dir = settings.artifacts_dir / tid
+    trace_dir.mkdir(parents=True)
+    trace_lines = [
+        AgentEvent(task_id=tid, type=EventType.AGENT_STEP, seq=seq).model_dump_json()
+        for seq in range(1, 10)
+    ]
+    (trace_dir / "trace.jsonl").write_text("\n".join(trace_lines) + "\n{partial", encoding="utf-8")
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        event = await app.state.bus.publish(tid, EventType.AGENT_STEP)
+        assert event is not None and event.seq == 10
+
+
+async def test_startup_cleans_orphan_db_records_after_failed_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AW3-05：删除任务中途失败留下的孤儿事件/审批/checkpoint 在下次启动清理."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    checkpoint = CheckpointStore(settings.checkpoint_db)
+    state = State(task=Task(title="t", goal="g"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    tid = state.task.id
+    await store.append(AgentEvent(task_id=tid, type=EventType.AGENT_STARTED, seq=1))
+    await checkpoint.save(state)
+    ghost = ApprovalRequest(task_id="ghost-task", tool_call=ToolCall(name="builtin.write_report"))
+    await repo.save_approval(ghost)
+    await repo.aclose()
+    await store.aclose()
+
+    app1 = create_app(settings)
+    async with app1.router.lifespan_context(app1):
+        service = app1.state.service
+
+        async def broken_delete_events(task_id: str) -> None:
+            raise OSError("event delete failed")
+
+        monkeypatch.setattr(service._c.event_store, "delete", broken_delete_events)
+        with pytest.raises(OSError, match="event delete failed"):
+            await service.delete(tid)
+        # 任务行已删但事件/checkpoint 仍残留（模拟中途失败）
+        assert await service._c.repository.load(tid) is None
+        assert await service._c.event_store.load(tid) != []
+        assert await service._c.checkpoint.latest(tid) is not None
+
+    app2 = create_app(settings)
+    async with app2.router.lifespan_context(app2):
+        assert await app2.state.container.event_store.load(tid) == []
+        assert await app2.state.container.checkpoint.latest(tid) is None
+        assert await app2.state.container.repository.load_approvals() == []
 
 
 async def test_concurrent_start_single_runner_same_process(tmp_path: Path) -> None:
@@ -879,34 +1309,97 @@ async def test_service_layer_usable_without_http(tmp_path: Path) -> None:
         await container.shutdown()
 
 
-async def test_superseded_restored_approval_is_removed_from_store(tmp_path: Path) -> None:
-    """重启恢复的 pending 被新请求顶替时，其落库行必须删除，不得永久残留."""
-    repo = TaskRepository(tmp_path / "state.db")
-    state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
-    old = ApprovalRequest(task_id=state.task.id, tool_call=ToolCall(name="sandbox.run_python"))
-    await repo.save_approval(old)
+async def test_restarted_interrupted_approval_is_rejected_and_cleaned(tmp_path: Path) -> None:
+    """AW-07：重启后批准已中断任务的遗留审批 → 409 明确冲突，残留记录清理."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    state = State(task=Task(title="t", goal="g", mode="run"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    request = ApprovalRequest(task_id=state.task.id, tool_call=ToolCall(name="sandbox.run_python"))
+    await repo.save_approval(request)
 
-    bus = MessageBus(tmp_path)
-    await bus.start()
-    try:
-        gate = ApprovalGate(bus, timeout_s=30, store=repo)
-        await gate.restore()
-        assert gate.pending_request(state.task.id) is not None
-        request_task = asyncio.create_task(
-            gate.request(state, ToolCall(name="sandbox.run_python"), "supervisor")
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        tasks = (await client.get("/api/v1/tasks")).json()
+        assert tasks[0]["status"] == "interrupted"
+        assert await repo.load_approvals() == []
+        resp = await client.post(
+            f"/api/v1/tasks/{state.task.id}/approve",
+            json={"approvalId": request.id, "decision": "approve"},
         )
+        assert resp.status_code == 409
+        assert "resume" in resp.json()["detail"]
+        assert await repo.load_approvals() == []
+        assert app.state.gate.pending_requests(state.task.id) == []
+    await repo.aclose()
 
-        async def _new_pending() -> bool:
-            current = gate.pending_request(state.task.id)
-            return current is not None and current.id != old.id
 
-        # restore 已置位事件槽，wait_pending 会立即返回旧请求；等新请求真正顶替
-        await _wait_for(_new_pending)
-        request = gate.pending_request(state.task.id)
-        assert request is not None and request.id != old.id
-        assert gate.decide(state.task.id, request.id, True, operator="resume-user")
-        assert await request_task == "approved"
-        assert await repo.load_approvals() == []  # 旧行随顶替删除，新行随决策删除
+async def test_large_serialization_and_file_io_run_off_event_loop(  # noqa: PLR0915
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AW3-22：任务/checkpoint 大对象序列化放到线程，期间事件循环仍可推进."""
+    import threading  # noqa: PLC0415
+
+    from agent_workbench.memory import checkpoint as checkpoint_module  # noqa: PLC0415
+    from agent_workbench.memory import persistence as persistence_module  # noqa: PLC0415
+
+    repo = TaskRepository(tmp_path / "state.db")
+    checkpoint = CheckpointStore(tmp_path / "ck.db")
+    state = State(task=Task(title="t", goal="g"))
+    state.final_output = "x" * 200_000
+
+    started = threading.Event()
+    release = threading.Event()
+    original_row = persistence_module._serialize_task_row
+
+    def slow_row(value: State) -> tuple[Any, ...]:
+        started.set()
+        release.wait(2)
+        return original_row(value)
+
+    monkeypatch.setattr(persistence_module, "_serialize_task_row", slow_row)
+    save_task = asyncio.create_task(repo.save(state))
+    try:
+        async with asyncio.timeout(2):
+            while not started.is_set():  # noqa: ASYNC110 -- wait for worker thread
+                await asyncio.sleep(0.01)
+            # 序列化线程被阻塞期间，事件循环仍能调度定时任务（未被同步调用卡住）
+            ticks = 0
+
+            async def ticker() -> None:
+                nonlocal ticks
+                for _ in range(3):
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            await ticker()
+            assert ticks == 3
     finally:
-        await bus.stop()
-        await repo.aclose()
+        release.set()
+        await save_task
+    assert await repo.load(state.task.id) is not None
+    await repo.aclose()
+
+    # checkpoint 序列化同样在线程执行
+    started.clear()
+    release.clear()
+    original_ckpt = checkpoint_module._serialize_checkpoint
+
+    def slow_checkpoint(value: State) -> str:
+        started.set()
+        release.wait(2)
+        return original_ckpt(value)
+
+    monkeypatch.setattr(checkpoint_module, "_serialize_checkpoint", slow_checkpoint)
+    ckpt_task = asyncio.create_task(checkpoint.save(state))
+    try:
+        async with asyncio.timeout(2):
+            while not started.is_set():  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.03)
+            assert not ckpt_task.done()
+    finally:
+        release.set()
+        await ckpt_task
+    assert await checkpoint.latest(state.task.id) is not None

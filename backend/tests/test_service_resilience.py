@@ -9,12 +9,15 @@ import pytest
 
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
-from agent_workbench.core.models import TaskStatus
+from agent_workbench.core.models import EventType, Task, TaskStatus
 from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider
 
 
-def _settings(tmp_path: Path) -> Settings:
-    return Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+def _settings(tmp_path: Path, **overrides: object) -> Settings:
+    return Settings(
+        artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None, **overrides
+    )
 
 
 async def test_browser_launch_failure_cleans_each_layer(
@@ -122,6 +125,11 @@ async def test_launch_failure_is_persisted_as_failed(
         assert persisted is not None
         assert persisted.task.status is TaskStatus.FAILED
         assert "provider construction failed" in (persisted.error or "")
+        # AW-05：启动失败也发布结束事件，且总线上终态封口
+        history = service.bus.history(task.id)
+        assert history and history[-1].type is EventType.TASK_FAILED
+        assert "provider construction failed" in history[-1].payload["error"]
+        assert service.bus.terminal_published(task.id)
 
 
 async def test_terminal_state_persisted_before_terminal_event(
@@ -190,3 +198,116 @@ async def test_terminal_commit_failure_marks_not_ready_then_recovers(
         assert service._persistence_healthy is True
         persisted = await service._c.repository.load(task.id)
         assert persisted is not None and persisted.task.status is TaskStatus.COMPLETED
+
+
+async def test_resume_launch_failure_returns_503_and_emits_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AW3-06：续跑初始化失败不卡在 RUNNING；落 FAILED + 结束事件，接口明确报错."""
+    from agent_workbench.memory.persistence import TaskRepository  # noqa: PLC0415
+
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    state = State(task=Task(title="t", goal="g", mode="run"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    tid = state.task.id
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        service = app.state.service
+
+        def broken_stack(mode: str, task_id: str) -> None:
+            raise RuntimeError("provider init failed")
+
+        monkeypatch.setattr(service, "_build_stack", broken_stack)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(f"/api/v1/tasks/{tid}/resume")
+            assert resp.status_code == 503
+            assert "provider init failed" in resp.json()["detail"]
+            assert service.get(tid).task.status is TaskStatus.FAILED
+            history = service.bus.history(tid)
+            assert history and history[-1].type is EventType.TASK_FAILED
+            assert service.bus.terminal_published(tid)
+            assert (await client.get(f"/api/v1/tasks/{tid}")).json()["status"] == "failed"
+            # 任务不再卡在运行中：终态任务可删除
+            assert (await client.delete(f"/api/v1/tasks/{tid}")).status_code == 200
+
+
+async def test_queued_cancel_emits_terminal_event(tmp_path: Path) -> None:
+    """AW-05：并发槽排队阶段被用户取消也要发布 task.cancelled 结束事件."""
+    import asyncio  # noqa: PLC0415
+
+    class _BlockingProvider(MockProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            self.started.set()
+            await asyncio.Event().wait()
+            return await super().generate(messages, tools)
+
+        async def generate_stream(self, messages, tools=None, on_chunk=None):  # type: ignore[no-untyped-def]
+            self.started.set()
+            await asyncio.Event().wait()
+            return await super().generate_stream(messages, tools, on_chunk)
+
+    app = create_app(_settings(tmp_path, max_concurrent_tasks=1))
+    provider = _BlockingProvider()
+    app.state.container.provider_factory = lambda s, m: provider
+    async with app.router.lifespan_context(app):
+        service = app.state.service
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await service.create("t1", "g", "run")
+            await service.start(first.id)
+            async with asyncio.timeout(5):
+                await provider.started.wait()
+
+            second = await service.create("t2", "g", "run")
+            await service.start(second.id)
+            assert service.get(second.id).task.status is TaskStatus.RUNNING
+            assert (await client.post(f"/api/v1/tasks/{second.id}/cancel")).status_code == 202
+
+            async def _done() -> bool:
+                return (
+                    service.get(second.id).task.status is TaskStatus.CANCELLED
+                    and bool(service.bus.history(second.id))
+                    and service.bus.history(second.id)[-1].type is EventType.TASK_CANCELLED
+                )
+
+            async with asyncio.timeout(5):
+                while not await _done():  # noqa: ASYNC110 -- poll real async transition
+                    await asyncio.sleep(0.02)
+            history = service.bus.history(second.id)
+            assert history[-1].type is EventType.TASK_CANCELLED
+            assert service.bus.terminal_published(second.id)
+            await service.bus.flush()
+            assert service._pending_terminal == {}
+            stored = await app.state.container.event_store.load(second.id)
+            assert stored and stored[-1].type is EventType.TASK_CANCELLED
+
+
+async def test_shutdown_awaits_periodic_gc_task(tmp_path: Path) -> None:
+    """AW3-23：关停时取消周期清理任务并等待其退出（包括取消收尾）."""
+    import asyncio  # noqa: PLC0415
+
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app):
+        service = app.state.service
+        cleaned_up = asyncio.Event()
+
+        async def slow_gc() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.02)
+                cleaned_up.set()
+
+        service._gc_task = asyncio.create_task(slow_gc())
+        await asyncio.sleep(0)
+        await service.stop_gc()
+        assert cleaned_up.is_set()
+        assert service._gc_task is None

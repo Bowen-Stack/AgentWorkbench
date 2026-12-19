@@ -15,6 +15,7 @@ from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.loop import Orchestrator
 from agent_workbench.core.models import (
     AgentPhase,
+    ApprovalRequest,
     EventType,
     LLMResponse,
     SubTask,
@@ -297,6 +298,7 @@ async def test_approval_payload_carries_arguments_and_risk(tmp_path: Path) -> No
         required = next(e for e in events if e.type is EventType.APPROVAL_REQUIRED)
         assert required.payload["risk_level"] == "high"
         assert required.payload["arguments"]["code"] == code
+        assert required.payload["timeout_s"] == 5
         decided = next(e for e in events if e.type is EventType.APPROVAL_DECIDED)
         assert decided.payload["decision"] == "approved"
         assert decided.payload["approval_id"] == request.id
@@ -330,7 +332,8 @@ async def test_approval_arguments_redact_secrets(tmp_path: Path) -> None:
         await bus.stop()
 
 
-async def test_approval_gate_single_pending_supersedes(tmp_path: Path) -> None:
+async def test_approval_gate_multiple_pending_are_independent(tmp_path: Path) -> None:
+    """AW-07：同一任务多个待审批项并存，按 approval id 独立决策，后一个不顶替前一个."""
     bus = MessageBus(tmp_path)
     await bus.start()
     try:
@@ -340,11 +343,79 @@ async def test_approval_gate_single_pending_supersedes(tmp_path: Path) -> None:
             gate.request(state, ToolCall(name="builtin.write_report"), "supervisor")
         )
         await gate.wait_pending(state.task.id)
+        first_request = gate.pending_request(state.task.id)
+        assert first_request is not None
         second_call = ToolCall(name="builtin.write_report")
         second = asyncio.create_task(gate.request(state, second_call, "supervisor"))
-        assert await first == "rejected"
-        request = await gate.wait_pending(state.task.id)
-        gate.decide(state.task.id, request.id, True)
-        assert await second == "approved"
+        while len(gate.pending_requests(state.task.id)) < 2:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        second_request = next(
+            r for r in gate.pending_requests(state.task.id) if r.id != first_request.id
+        )
+        # 第一项仍在等待，且未知 id 不会影响任何待审批项
+        assert not first.done()
+        assert gate.decide(state.task.id, "other-approval", True) is False
+        assert gate.decide(state.task.id, first_request.id, True)
+        assert await first == "approved"
+        assert not second.done()  # 旧项决策不影响第二项
+        assert state.phase is AgentPhase.WAITING_APPROVAL
+        assert gate.decide(state.task.id, second_request.id, False)
+        assert await second == "rejected"
+        assert state.phase is AgentPhase.RUNNING
+        decisions = [
+            e.payload for e in bus.history(state.task.id) if e.type is EventType.APPROVAL_DECIDED
+        ]
+        assert {(d["approval_id"], d["decision"]) for d in decisions} == {
+            (first_request.id, "approved"),
+            (second_request.id, "rejected"),
+        }
     finally:
         await bus.stop()
+
+
+async def test_approval_gate_discard_task_cleans_pending_and_store(tmp_path: Path) -> None:
+    """discard/cleanup 清理同任务全部 pending、future 与持久化残留."""
+    from agent_workbench.core.approval import _PendingApproval  # noqa: PLC0415
+
+    class _Store:
+        def __init__(self) -> None:
+            self.rows: list[ApprovalRequest] = []
+            self.deleted: list[str] = []
+
+        async def save_approval(self, request: ApprovalRequest) -> None:
+            self.rows.append(request)
+
+        async def delete_approval(self, approval_id: str) -> None:
+            self.deleted.append(approval_id)
+
+        async def load_approvals(self) -> list[ApprovalRequest]:
+            return list(self.rows)
+
+    bus = MessageBus(tmp_path)
+    store = _Store()
+    gate = ApprovalGate(bus, timeout_s=5, store=store)
+    request = ApprovalRequest(task_id="t1", tool_call=ToolCall(name="edge.echo"))
+    entry = _PendingApproval("t1", request, asyncio.get_running_loop().create_future())
+    gate._pending[request.id] = entry
+    gate._pending_events["t1"] = asyncio.Event()
+    store.rows.append(request)
+    other = ApprovalRequest(task_id="t2", tool_call=ToolCall(name="edge.echo"))
+    store.rows.append(other)
+
+    await gate.discard_task("t1")
+    assert gate.pending_requests("t1") == []
+    assert entry.future.cancelled()
+    assert request.id in store.deleted
+    assert "t1" not in gate._pending_events
+
+    # cleanup_task 对已完成的 future 与未完成 future 都安全
+    done_future = asyncio.get_running_loop().create_future()
+    done_future.set_result("approved")
+    req2 = ApprovalRequest(task_id="t3", tool_call=ToolCall(name="edge.echo"))
+    req3 = ApprovalRequest(task_id="t3", tool_call=ToolCall(name="edge.echo"))
+    gate._pending[req2.id] = _PendingApproval("t3", req2, done_future)
+    pending_future = asyncio.get_running_loop().create_future()
+    gate._pending[req3.id] = _PendingApproval("t3", req3, pending_future)
+    gate.cleanup_task("t3")
+    assert gate.pending_requests("t3") == []
+    assert pending_future.cancelled()

@@ -2,6 +2,9 @@
 
 docker 模式：network none / read-only + tmpfs / 内存与 CPU 上限 / no-new-privileges /
 超时 kill / 任务结束即 remove，任务间零共享。
+错误口径：daemon 连接失败报「Docker sandbox service is unavailable」；基础镜像缺失且
+拉取失败报「Docker sandbox image ... is not available and could not be pulled」，
+两者保留原始异常类型/原因，便于部署时区分网络/镜像问题。
 local 模式（AW_SANDBOX_MODE=local，能力降级声明）：subprocess + 超时杀进程树
 （Windows taskkill /T，POSIX 进程组 killpg）并回收管道，
 无禁网与文件系统隔离——仅用于无 Docker 环境的开发验证。
@@ -17,6 +20,7 @@ import shutil
 import signal
 import sys
 import tarfile
+import threading
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
@@ -34,8 +38,13 @@ _SANDBOX_TMP = "/tmp"  # noqa: S108 -- isolated container mount, not a host temp
 _SANDBOX_SHM = "/dev/shm"  # noqa: S108 -- isolated in-container tmpfs
 _TIMEOUT_EXIT = 124
 _MAX_OUTPUT_FILES = 128
+_CANCEL_CLEANUP_TIMEOUT_S = 15.0
 
 logger = structlog.get_logger()
+
+
+class _SandboxCancelled(Exception):
+    """沙箱执行线程观察到取消信号（由外层协程转换为 CancelledError）."""
 
 
 class RunPythonArgs(BaseModel):
@@ -77,15 +86,35 @@ class SandboxRunPythonTool(Tool):
             raise ValueError(f"invalid task_id (expected 32 hex chars): {task_id!r}")
         workdir = resolve_safe(self._root, f"{task_id}/sandbox")
         workdir.mkdir(parents=True, exist_ok=True)
-        (workdir / "code.py").write_text(code, encoding="utf-8")
+        await asyncio.to_thread((workdir / "code.py").write_text, code, encoding="utf-8")
         if self._mode == "docker":
-            output = await asyncio.to_thread(self._run_docker, workdir)
+            output = await self._run_docker_cancellable(workdir, task_id)
         else:
             output = await self._run_local(workdir)
-        files = sorted(
-            str(p.relative_to(workdir)) for p in workdir.rglob("*") if p.name != "code.py"
+        files = await asyncio.to_thread(
+            lambda: sorted(
+                str(p.relative_to(workdir)) for p in workdir.rglob("*") if p.name != "code.py"
+            )
         )
         return f"{output}\nartifacts({task_id}/sandbox): {files or '(none)'}"
+
+    async def _run_docker_cancellable(self, workdir: Path, task_id: str) -> str:
+        """在线程中执行 docker，同时把取消信号转成取消事件并等待容器/卷清理完成."""
+        cancel_event = threading.Event()
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(None, self._run_docker, workdir, cancel_event, task_id)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            cancel_event.set()
+            # 等执行线程 kill/remove 容器与卷后再向上抛取消，避免留下运行中容器
+            try:
+                await asyncio.wait_for(asyncio.shield(future), timeout=_CANCEL_CLEANUP_TIMEOUT_S)
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001 -- cleanup best-effort
+                logger.warning(
+                    "sandbox cancellation cleanup did not finish in time", task_id=task_id
+                )
+            raise
 
     async def _run_local(self, workdir: Path) -> str:
         # POSIX 用独立进程组，超时可整组 kill；Windows 走 taskkill /T
@@ -180,19 +209,54 @@ class SandboxRunPythonTool(Tool):
                 proc.kill()
             await proc.wait()
 
-    def _run_docker(self, workdir: Path) -> str:
+    def _run_docker(  # noqa: PLR0912, PLR0915 -- docker 生命周期与清理集中在一个事务块
+        self,
+        workdir: Path,
+        cancel_event: threading.Event | None = None,
+        task_id: str = "",
+    ) -> str:
         import docker  # 无官方 stub，由 pyproject [tool.mypy.overrides] ignore_missing_imports 处理
 
-        client = docker.from_env()
+        try:
+            client = docker.from_env()
+        except Exception as exc:
+            raise RuntimeError(
+                "Docker sandbox service is unavailable (cannot connect to Docker daemon): "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        ping = getattr(client, "ping", None)
+        if callable(ping):
+            try:
+                ping()
+            except Exception as exc:
+                with suppress(Exception):
+                    client.close()
+                raise RuntimeError(
+                    "Docker sandbox service is unavailable (cannot connect to Docker daemon): "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
         container = None
         volume = None
         exit_code: int | None = None
         logs = ""
+        watcher_done = threading.Event()
+        watcher: threading.Thread | None = None
         try:
             try:
                 client.images.get(self._image)
             except docker.errors.ImageNotFound:
-                client.images.pull(self._image)
+                try:
+                    client.images.pull(self._image)
+                except Exception as pull_exc:
+                    raise RuntimeError(
+                        f"Docker sandbox image '{self._image}' is not available locally "
+                        f"and could not be pulled: {type(pull_exc).__name__}: {pull_exc}"
+                    ) from pull_exc
+            except docker.errors.DockerException as exc:
+                raise RuntimeError(
+                    "Docker sandbox service is unavailable (cannot connect to Docker daemon): "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
             # Per-task anonymous-style volume: no host bind path is exposed to the daemon,
             # and the root filesystem can stay read-only.
             volume_name = f"aw-sandbox-{uuid4().hex}"
@@ -211,13 +275,23 @@ class SandboxRunPythonTool(Tool):
                 cap_drop=["ALL"],
                 security_opt=["no-new-privileges"],
                 ipc_mode="private",
+                labels={"aw.sandbox.managed": "true", "aw.task_id": task_id},
                 ulimits=[
                     {"name": "nofile", "soft": 1024, "hard": 4096},
                     {"name": "nproc", "soft": 128, "hard": 256},
                 ],
             )
             container.start()
+            if cancel_event is not None:
+                watcher = threading.Thread(
+                    target=_watch_cancel, args=(container, cancel_event, watcher_done), daemon=True
+                )
+                watcher.start()
+            if cancel_event is not None and cancel_event.is_set():
+                raise _SandboxCancelled()
             container.put_archive(_SANDBOX_TMP, _code_archive(workdir / "code.py"))
+            if cancel_event is not None and cancel_event.is_set():
+                raise _SandboxCancelled()
             result = container.exec_run(
                 ["timeout", str(self._timeout_s), "python", f"{_SANDBOX_TMP}/code.py"],
                 demux=True,
@@ -226,15 +300,29 @@ class SandboxRunPythonTool(Tool):
             stdout = result.output[0] or b""
             stderr = result.output[1] or b""
             logs = (stdout + stderr).decode(errors="replace")
+            if cancel_event is not None and cancel_event.is_set():
+                raise _SandboxCancelled()
             if exit_code == _TIMEOUT_EXIT:
                 raise TimeoutError(f"sandbox exceeded {self._timeout_s}s")
             _copy_sandbox_output(container, workdir)
-        except docker.errors.DockerException as exc:
+        except _SandboxCancelled:
+            raise
+        except docker.errors.ImageNotFound as exc:
             raise RuntimeError(
-                "Docker sandbox is unavailable; refusing to fall back to unsandboxed execution"
+                f"Docker sandbox image '{self._image}' is not available: {exc}"
+            ) from exc
+        except docker.errors.DockerException as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _SandboxCancelled() from exc
+            raise RuntimeError(
+                "Docker sandbox service is unavailable (Docker daemon or sandbox API error); "
+                f"refusing to fall back to unsandboxed execution: {type(exc).__name__}: {exc}"
             ) from exc
         finally:
             active_error = sys.exc_info()[1]
+            watcher_done.set()
+            if watcher is not None:
+                watcher.join(timeout=2)
             cleanup_errors: list[Exception] = []
             close = cast("Callable[[], object] | None", getattr(client, "close", None))
             cleanups: list[Callable[[], object]] = [
@@ -254,6 +342,17 @@ class SandboxRunPythonTool(Tool):
                 else:
                     raise RuntimeError(f"sandbox cleanup failed: {detail}") from cleanup_errors[0]
         return f"exit={exit_code} (docker: network=none, read-only)\n{logs[:6000]}"
+
+
+def _watch_cancel(container: Any, cancel_event: threading.Event, done: threading.Event) -> None:
+    """后台线程：观测到取消信号时尽力 kill 容器，让阻塞的 exec_run 尽快返回."""
+    while not done.wait(0.05):
+        if cancel_event.is_set():
+            try:
+                container.kill()
+            except Exception:
+                logger.debug("sandbox kill on cancel failed", exc_info=True)
+            return
 
 
 def _code_archive(code_path: Path) -> bytes:

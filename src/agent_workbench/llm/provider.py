@@ -9,12 +9,13 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
+from agent_workbench.core.errors import RetryableTaskError
 from agent_workbench.core.models import LLMResponse, Message, StreamChunk, ToolCall
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
-class LLMUnavailableError(Exception):
+class LLMUnavailableError(RetryableTaskError):
     """端点连接/超时/限流重试耗尽；编排边界据此落终态."""
 
 

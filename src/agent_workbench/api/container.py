@@ -69,6 +69,7 @@ class AppContainer:
             settings.artifacts_dir,
             event_sink=self.event_store,
             history_limit=settings.history_limit,
+            history_max_tasks=settings.history_max_tasks,
             subscriber_queue_size=settings.sse_queue_size,
             enricher=self._enrich_step_event,
         )
@@ -120,7 +121,8 @@ class AppContainer:
     async def startup(self) -> None:
         await self.service.load_persisted()
         await self.bus.start()
-        await self.gate.restore()
+        # 只有仍有活跃 runner 的任务才恢复待审批项；中断任务的残留审批直接清理
+        await self.gate.restore(active_task_ids=self.service.active_task_ids())
         # H1：连接配置的 MCP server，工具注册进 registry（allowed_roles 显式授权）
         if self.settings.mcp_servers.strip():
             servers = parse_mcp_servers(self.settings.mcp_servers)
@@ -134,7 +136,6 @@ class AppContainer:
         self.service.start_gc()
 
     async def shutdown(self) -> None:
-        self.service.stop_gc()
         await self.service.aclose()
         await self.bus.stop()
         # H1：关闭 MCP client 连接（含 stdio 子进程终止）

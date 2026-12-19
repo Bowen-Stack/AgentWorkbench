@@ -280,3 +280,23 @@ async def test_writer_survives_sink_failure(tmp_path: Path) -> None:
         assert len(trace.read_text(encoding="utf-8").splitlines()) == 2  # sink 失败不拖累 trace
     finally:
         await bus.stop()
+
+
+async def test_history_window_tasks_are_bounded_with_lru_eviction(tmp_path: Path) -> None:
+    """AW3-04：内存事件窗口任务数有上限，超出按 LRU 驱逐（回放仍走 EventStore）."""
+    bus = MessageBus(tmp_path, history_limit=2, history_max_tasks=2)
+    await bus.start()
+    try:
+        for task_id in ("t1", "t2", "t3"):
+            await bus.publish(task_id, EventType.AGENT_STEP, payload={"tokens": 1})
+            await bus.publish(task_id, EventType.AGENT_STEP, payload={"tokens": 1})
+        assert list(bus._history) == ["t2", "t3"]
+        assert bus.history("t1") == []
+        # 驱逐只影响窗口展示；累计计数仍然完整
+        assert bus.counters("t1")["events"] == 2
+        assert bus.totals()["events"] == 6
+        event = await bus.publish("t1", EventType.AGENT_STEP)
+        assert event is not None and event.seq == 3
+        assert list(bus._history) == ["t3", "t1"]
+    finally:
+        await bus.stop()

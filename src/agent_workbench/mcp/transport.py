@@ -26,6 +26,7 @@ import asyncio
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from contextlib import suppress
 from typing import Any
 
 import httpx
@@ -34,6 +35,58 @@ import structlog
 from agent_workbench.mcp.rpc import Notification, Request, Response, decode, encode
 
 _logger = structlog.get_logger()
+
+# MCP stdio 单行读取上限：从默认 64KiB 提高到 4MiB，避免大工具结果直接断连；
+# 超过上限的行由 _BoundedLineReader 丢弃并继续读取下一行，不中断连接。
+_STDIO_LINE_LIMIT = 4 * 1024 * 1024
+_STDIO_READ_CHUNK = 65_536
+
+
+class _BoundedLineReader:
+    """按行读取 StreamReader，超长行丢弃后继续，不抛 LimitOverrunError 断连."""
+
+    def __init__(self, stream: asyncio.StreamReader, max_bytes: int) -> None:
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._buffer = bytearray()
+        self._discarding = False
+
+    async def __call__(self) -> bytes:
+        while True:
+            if not self._discarding:
+                newline = self._buffer.find(b"\n")
+                if newline != -1:
+                    line = bytes(self._buffer[: newline + 1])
+                    del self._buffer[: newline + 1]
+                    if len(line) > self._max_bytes:
+                        _logger.warning(
+                            "mcp stdio line exceeded limit; discarded",
+                            limit=self._max_bytes,
+                        )
+                        continue
+                    return line
+                if len(self._buffer) > self._max_bytes:
+                    _logger.warning(
+                        "mcp stdio line exceeded limit; discarding until newline",
+                        limit=self._max_bytes,
+                    )
+                    self._buffer.clear()
+                    self._discarding = True
+            chunk = await self._stream.read(_STDIO_READ_CHUNK)
+            if not chunk:
+                if self._discarding:
+                    return b""
+                line = bytes(self._buffer)
+                self._buffer.clear()
+                return line
+            self._buffer.extend(chunk)
+            if self._discarding:
+                newline = self._buffer.find(b"\n")
+                if newline == -1:
+                    self._buffer.clear()
+                else:
+                    del self._buffer[: newline + 1]
+                    self._discarding = False
 
 
 class TransportError(Exception):
@@ -104,6 +157,13 @@ class StdioTransport(Transport):
                 except TimeoutError:
                     # 超时不退出——可能只是暂时没有数据
                     continue
+                except (ValueError, asyncio.LimitOverrunError) as exc:
+                    # 注入的 readline 或底层实现报告超长行：丢弃并继续，不断开连接
+                    _logger.warning(
+                        "mcp stdio overlong line discarded",
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                    continue
                 except Exception as exc:  # noqa: BLE001 -- wake waiters with the cause
                     self._reader_exit_reason = f"{type(exc).__name__}"
                     _logger.warning("mcp stdio reader failed", error=f"{type(exc).__name__}: {exc}")
@@ -164,8 +224,14 @@ class StdioTransport(Transport):
         await self._write_and_drain(payload.encode("utf-8"))
 
     async def close(self) -> None:
-        """M5：终止子进程——先关 stdin，等宽限期，再 kill 并回收."""
+        """M5：取消并回收后台 reader，再终止子进程（先关 stdin，等宽限期，再 kill）."""
         self._closed = True
+        reader = self._reader_task
+        self._reader_task = None
+        if reader is not None and not reader.done():
+            reader.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await reader
         if self._proc is None or self._proc.returncode is not None:
             return
         if self._proc.stdin is not None:
@@ -223,6 +289,7 @@ async def stdio_transport(command: list[str]) -> StdioTransport:
         # M5：stderr 不再 PIPE（否则 server 大量输出会写满管道挂死），直接丢弃
         stderr=asyncio.subprocess.DEVNULL,
         env=minimal_subprocess_env(),
+        limit=max(_STDIO_LINE_LIMIT, 65_536),
     )
     if proc.stdout is None or proc.stdin is None:
         await proc.wait()
@@ -235,7 +302,7 @@ async def stdio_transport(command: list[str]) -> StdioTransport:
         stdin.write(data)
 
     return StdioTransport(
-        readline=stdout.readline,
+        readline=_BoundedLineReader(stdout, _STDIO_LINE_LIMIT),
         write=_write,
         proc=proc,
         drain=stdin.drain,

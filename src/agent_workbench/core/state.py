@@ -84,6 +84,9 @@ class State(BaseModel):
     _account_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
     _reserved_steps: int = PrivateAttr(default=0)
     _reserved_tokens: int = PrivateAttr(default=0)
+    # 用户在服务层显式调用 cancel 时置位；RunContext 据此区分用户取消（发布终态事件）
+    # 与非用户取消（关停/内部取消 → 只标记 interrupted，不发布 task.cancelled）。
+    _user_cancel_requested: bool = PrivateAttr(default=False)
 
     def set_status(self, status: TaskStatus) -> None:
         self.task.status = status

@@ -178,3 +178,125 @@ async def test_approval_timeout_reject_skips_call(tmp_path: Path) -> None:
         assert len(failed) == 1
     finally:
         await bus.stop()
+
+
+class _SlowStream:
+    """可控流：yield 若干文本后挂起，并记录 close() 是否被调用."""
+
+    def __init__(self, *, hang_after_first: bool = True, fail_after_first: bool = False) -> None:
+        self.hang_after_first = hang_after_first
+        self.fail_after_first = fail_after_first
+        self.closed = False
+        self._sent = 0
+
+    def __aiter__(self):  # type: ignore[no-untyped-def]
+        return self
+
+    async def __anext__(self):  # type: ignore[no-untyped-def]
+        import asyncio  # noqa: PLC0415
+
+        if self._sent == 0:
+            self._sent = 1
+            delta = types.SimpleNamespace(content="x", tool_calls=None)
+            return types.SimpleNamespace(usage=None, choices=[types.SimpleNamespace(delta=delta)])
+        if self.fail_after_first:
+            raise RuntimeError("stream broke")
+        await asyncio.Event().wait()
+        raise StopAsyncIteration
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_openai_total_timeout_maps_to_llm_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio  # noqa: PLC0415
+
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE, timeout_s=0.05)
+
+    async def hang(kwargs):  # type: ignore[no-untyped-def]
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(provider, "_create", hang)
+    with pytest.raises(LLMUnavailableError, match="timed out"):
+        await provider.generate([])
+
+
+async def test_openai_stream_closes_on_callback_error_and_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio  # noqa: PLC0415
+
+    provider = OpenAICompatibleProvider(api_key="k", model="m", base_url=BASE)
+    stream = _SlowStream(fail_after_first=True)
+
+    async def return_stream(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return stream
+
+    monkeypatch.setattr(provider, "_create_with_stream_fallback", return_stream)
+    with pytest.raises(RuntimeError, match="stream broke"):
+        await provider.generate_stream([])
+    assert stream.closed is True
+
+    hanging = _SlowStream()
+    provider._timeout_s = 0.05
+
+    async def return_hanging(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return hanging
+
+    monkeypatch.setattr(provider, "_create_with_stream_fallback", return_hanging)
+    with pytest.raises(LLMUnavailableError, match="timed out"):
+        await provider.generate_stream([])
+    assert hanging.closed is True
+
+    cancelled_stream = _SlowStream()
+    provider._timeout_s = 30.0
+
+    async def return_cancelled(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return cancelled_stream
+
+    monkeypatch.setattr(provider, "_create_with_stream_fallback", return_cancelled)
+    task = asyncio.create_task(provider.generate_stream([]))
+    for _ in range(100):
+        if cancelled_stream._sent:
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cancelled_stream.closed is True
+
+
+async def test_anthropic_total_timeout_and_stream_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio  # noqa: PLC0415
+
+    from agent_workbench.llm.anthropic import AnthropicProvider  # noqa: PLC0415
+
+    provider = AnthropicProvider(api_key="k", model="m", base_url=BASE, timeout_s=0.05)
+
+    async def hang(payload):  # type: ignore[no-untyped-def]
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(provider, "_post", hang)
+    with pytest.raises(LLMUnavailableError, match="timed out"):
+        await provider.generate([])
+
+    closed = asyncio.Event()
+
+    async def slow_events(payload):  # type: ignore[no-untyped-def]
+        try:
+            yield {
+                "type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": "a"},
+            }
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(provider, "_iter_stream_events", slow_events)
+    with pytest.raises(LLMUnavailableError, match="timed out"):
+        await provider.generate_stream([])
+    assert closed.is_set()

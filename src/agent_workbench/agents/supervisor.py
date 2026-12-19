@@ -135,14 +135,24 @@ class Supervisor:
         return await ctx.guard(body)
 
     async def _finish_completion(self, state: State, draft: str) -> None:
-        """complete 后的保存/记忆收尾作为整体 shield，取消不得打断持久化."""
+        """complete 后的保存/记忆收尾作为整体 shield，取消不得打断持久化.
+
+        保存与记忆写入分别捕获并记录完整异常：完成状态已不可逆，收尾失败不能
+        把任务改回失败，但也不能静默吞掉（日志含堆栈，供运维/重试排查）。
+        """
         try:
             await self._save(state)
+        except Exception:
+            logger.exception(
+                "post-complete save failed, finalize will retry", task_id=state.task.id
+            )
+        try:
             await self._persist_memory(state, draft)
-        except Exception:  # noqa: BLE001 -- completion remains authoritative; finalize retries.
-            logger.warning(
-                "post-complete save/memory failed, will retry in finalize",
+        except Exception:
+            logger.exception(
+                "post-complete memory persistence failed",
                 task_id=state.task.id,
+                error_type="memory_write",
             )
 
     async def _begin_running(self, state: State) -> None:

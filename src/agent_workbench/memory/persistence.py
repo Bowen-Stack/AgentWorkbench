@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +20,7 @@ from typing import Any
 import aiosqlite
 from pydantic import TypeAdapter
 
+from agent_workbench.core.bus import COUNTER_KEYS
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentEvent,
@@ -87,13 +88,28 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX idx_approvals_task ON approvals (task_id);
     """,
+    # v4：运行编号（事件与任务）与失败可重试标记。
+    # 旧事件/旧任务没有该字段时按第 1 次运行、不可重试处理（显式默认值回填）。
+    """
+    ALTER TABLE events ADD COLUMN run INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE tasks ADD COLUMN run INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE tasks ADD COLUMN error_retryable INTEGER NOT NULL DEFAULT 0;
+    """,
+    # v5：事件 (task_id, seq) 唯一约束；迁移前先清理历史重复行（保留最早写入）。
+    """
+    DELETE FROM events WHERE rowid NOT IN (
+        SELECT MIN(rowid) FROM events GROUP BY task_id, seq
+    );
+    CREATE UNIQUE INDEX idx_events_task_seq_unique ON events (task_id, seq);
+    """,
 )
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
 
 _TASK_SELECT = (
     "SELECT id, title, goal, mode, status, quality_status, created_at, updated_at, "
-    "final_output, error, plan_json, results_json, review_json, agent_stats_json FROM tasks"
+    "final_output, error, plan_json, results_json, review_json, agent_stats_json, "
+    "run, error_retryable FROM tasks"
 )
 
 
@@ -203,47 +219,71 @@ class _Store:
         return True
 
 
+def _serialize_task_row(state: State) -> tuple[Any, ...]:
+    """脱敏 + JSON 序列化任务行（在线程中执行，避免大对象阻塞事件循环）."""
+    task = state.task
+    # final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
+    # （与事件落盘同口径 redact_storage_payload，不截断）。
+    final_output = redact_storage_payload(state.final_output)
+    error = redact_storage_payload(state.error)
+    plan_json = (
+        redact_storage_payload(state.plan.model_dump(mode="json"))
+        if state.plan is not None
+        else None
+    )
+    results_json = redact_storage_payload([r.model_dump(mode="json") for r in state.results])
+    review_json = (
+        redact_storage_payload(state.review.model_dump(mode="json"))
+        if state.review is not None
+        else None
+    )
+    return (
+        task.id,
+        task.title,
+        task.goal,
+        task.mode,
+        task.status.value,
+        task.quality_status.value,
+        task.created_at.isoformat(),
+        task.updated_at.isoformat(),
+        final_output,
+        error,
+        json.dumps(plan_json) if plan_json is not None else None,
+        json.dumps(results_json) if results_json else None,
+        json.dumps(review_json) if review_json is not None else None,
+        _STATS_ADAPTER.dump_json(state.agent_stats).decode(),
+        task.run,
+        int(task.error_retryable),
+    )
+
+
+def _events_from_rows(rows: Iterable[sqlite3.Row]) -> list[AgentEvent]:
+    return [_event_from_row(row) for row in rows]
+
+
+def _states_from_rows(rows: Iterable[sqlite3.Row]) -> list[State]:
+    return [_state_from_row(row) for row in rows]
+
+
+def _group_events(rows: Iterable[sqlite3.Row]) -> dict[str, list[AgentEvent]]:
+    grouped: dict[str, list[AgentEvent]] = {}
+    for row in rows:
+        grouped.setdefault(row[0], []).append(_event_from_row(row))
+    return grouped
+
+
 class TaskRepository(_Store):
     """任务表：创建 / 启动 / 子任务完成 / 终态时写入，重启后加载并标记 interrupted."""
 
     async def save(self, state: State) -> None:
-        task = state.task
-        # final_output/plan/results/review 可能含模型复述的密钥，落盘前脱敏
-        # （与事件落盘同口径 redact_storage_payload，不截断）。
-        final_output = redact_storage_payload(state.final_output)
-        error = redact_storage_payload(state.error)
-        plan_json = (
-            redact_storage_payload(state.plan.model_dump(mode="json"))
-            if state.plan is not None
-            else None
-        )
-        results_json = redact_storage_payload([r.model_dump(mode="json") for r in state.results])
-        review_json = (
-            redact_storage_payload(state.review.model_dump(mode="json"))
-            if state.review is not None
-            else None
-        )
+        row = await asyncio.to_thread(_serialize_task_row, state)
         async with self._connect() as db:
             await db.execute(
                 "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, quality_status, "
                 "created_at, updated_at, final_output, error, plan_json, results_json, "
-                "review_json, agent_stats_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    task.id,
-                    task.title,
-                    task.goal,
-                    task.mode,
-                    task.status.value,
-                    task.quality_status.value,
-                    task.created_at.isoformat(),
-                    task.updated_at.isoformat(),
-                    final_output,
-                    error,
-                    json.dumps(plan_json) if plan_json is not None else None,
-                    json.dumps(results_json) if results_json else None,
-                    json.dumps(review_json) if review_json is not None else None,
-                    _STATS_ADAPTER.dump_json(state.agent_stats).decode(),
-                ),
+                "review_json, agent_stats_json, run, error_retryable) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                row,
             )
             await db.commit()
 
@@ -251,13 +291,15 @@ class TaskRepository(_Store):
         async with self._connect() as db:
             cursor = await db.execute(_TASK_SELECT + " WHERE id = ?", (task_id,))
             row = await cursor.fetchone()
-        return _state_from_row(row) if row else None
+        if row is None:
+            return None
+        return await asyncio.to_thread(_state_from_row, row)
 
     async def load_all(self) -> list[State]:
         async with self._connect() as db:
             cursor = await db.execute(_TASK_SELECT + " ORDER BY created_at")
             rows = await cursor.fetchall()
-        return [_state_from_row(row) for row in rows]
+        return await asyncio.to_thread(_states_from_rows, rows)
 
     async def mark_interrupted(self) -> list[str]:
         """启动时把未到终态的任务标记为 interrupted，返回受影响的任务 id."""
@@ -279,15 +321,20 @@ class TaskRepository(_Store):
         return ids
 
     async def save_approval(self, request: ApprovalRequest) -> None:
-        payload = redact_storage_payload(request.model_dump(mode="json"))
+        request_json = await asyncio.to_thread(
+            lambda: json.dumps(redact_storage_payload(request.model_dump(mode="json")))
+        )
         await self._write(
             "INSERT OR REPLACE INTO approvals (id, task_id, request_json, created_at) "
             "VALUES (?, ?, ?, ?)",
-            (request.id, request.task_id, json.dumps(payload), request.created_at.isoformat()),
+            (request.id, request.task_id, request_json, request.created_at.isoformat()),
         )
 
     async def delete_approval(self, approval_id: str) -> None:
         await self._write("DELETE FROM approvals WHERE id = ?", (approval_id,))
+
+    async def delete_approvals_for_task(self, task_id: str) -> None:
+        await self._write("DELETE FROM approvals WHERE task_id = ?", (task_id,))
 
     async def load_approvals(self) -> list[ApprovalRequest]:
         async with self._connect() as db:
@@ -302,6 +349,16 @@ class TaskRepository(_Store):
             await db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             await db.commit()
 
+    async def delete_orphan_approvals(self) -> int:
+        """启动清理：删除任务表中已不存在的任务审批残留行，返回删除条数."""
+        async with self._write_lock:
+            conn = await self._write_connection()
+            cursor = await conn.execute(
+                "DELETE FROM approvals WHERE task_id NOT IN (SELECT id FROM tasks)"
+            )
+            await conn.commit()
+            return cursor.rowcount
+
 
 def _state_from_row(row: sqlite3.Row) -> State:
     task = Task(
@@ -313,6 +370,8 @@ def _state_from_row(row: sqlite3.Row) -> State:
         quality_status=QualityStatus(row[5]),
         created_at=datetime.fromisoformat(row[6]),
         updated_at=datetime.fromisoformat(row[7]),
+        run=row[14],
+        error_retryable=bool(row[15]),
     )
     stats = _STATS_ADAPTER.validate_json(row[13]) if row[13] else {}
     return State(
@@ -328,21 +387,38 @@ def _state_from_row(row: sqlite3.Row) -> State:
     )
 
 
+def _serialize_events(events: list[AgentEvent]) -> list[tuple[Any, ...]]:
+    return [
+        (
+            event.task_id,
+            event.seq,
+            event.type.value,
+            event.agent,
+            json.dumps(event.payload, ensure_ascii=False),
+            event.ts.isoformat(),
+            event.run,
+        )
+        for event in events
+    ]
+
+
 class EventStore(_Store):
     """事件表：由 MessageBus writer 串行追加；启动时整体加载回总线做 SSE 回放."""
 
     async def append(self, event: AgentEvent) -> None:
         # M2：复用长连接 + 串行锁，避免每条事件新建连接/跑迁移
+        payload_json = await asyncio.to_thread(json.dumps, event.payload, ensure_ascii=False)
         await self._write(
-            "INSERT INTO events (task_id, seq, type, agent, payload_json, ts) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 event.task_id,
                 event.seq,
                 event.type.value,
                 event.agent,
-                json.dumps(event.payload, ensure_ascii=False),
+                payload_json,
                 event.ts.isoformat(),
+                event.run,
             ),
         )
 
@@ -350,22 +426,12 @@ class EventStore(_Store):
         """M2：批量落库——单次连接 + executemany + 单次提交，降低每条事件的 I/O 放大."""
         if not events:
             return
-        rows = [
-            (
-                event.task_id,
-                event.seq,
-                event.type.value,
-                event.agent,
-                json.dumps(event.payload, ensure_ascii=False),
-                event.ts.isoformat(),
-            )
-            for event in events
-        ]
+        rows = await asyncio.to_thread(_serialize_events, events)
         async with self._write_lock:
             conn = await self._write_connection()
             await conn.executemany(
-                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
             await conn.commit()
@@ -373,23 +439,23 @@ class EventStore(_Store):
     async def load(self, task_id: str) -> list[AgentEvent]:
         async with self._connect() as db:
             cursor = await db.execute(
-                "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
+                "SELECT task_id, seq, type, agent, payload_json, ts, run FROM events "
                 "WHERE task_id = ? ORDER BY seq",
                 (task_id,),
             )
             rows = await cursor.fetchall()
-        return [_event_from_row(row) for row in rows]
+        return await asyncio.to_thread(_events_from_rows, rows)
 
     async def load_after(self, task_id: str, seq: int) -> list[AgentEvent]:
         """SSE 回放超出内存保留窗口时，按 (task_id, seq) 索引读全量事件."""
         async with self._connect() as db:
             cursor = await db.execute(
-                "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
+                "SELECT task_id, seq, type, agent, payload_json, ts, run FROM events "
                 "WHERE task_id = ? AND seq > ? ORDER BY seq",
                 (task_id, seq),
             )
             rows = await cursor.fetchall()
-        return [_event_from_row(row) for row in rows]
+        return await asyncio.to_thread(_events_from_rows, rows)
 
     async def load_all(self, limit_per_task: int | None = None) -> dict[str, list[AgentEvent]]:
         """加载全部任务的事件；limit_per_task 给定则每任务只取最近 N 条.
@@ -399,13 +465,14 @@ class EventStore(_Store):
         最近 N 条即可，seq 续接取的是这批里的最大 seq（即全局最大）。
         """
         query = (
-            "SELECT task_id, seq, type, agent, payload_json, ts FROM events ORDER BY task_id, seq"
+            "SELECT task_id, seq, type, agent, payload_json, ts, run "
+            "FROM events ORDER BY task_id, seq"
         )
         params: tuple[Any, ...] = ()
         if limit_per_task is not None:
             # 每任务最近 N 条：窗口函数按 task 分区取 seq 最大的 N 条
             query = (
-                "SELECT task_id, seq, type, agent, payload_json, ts FROM ("
+                "SELECT task_id, seq, type, agent, payload_json, ts, run FROM ("
                 "  SELECT *, ROW_NUMBER() OVER ("
                 "    PARTITION BY task_id ORDER BY seq DESC"
                 "  ) AS rn FROM events"
@@ -415,16 +482,73 @@ class EventStore(_Store):
         async with self._connect() as db:
             cursor = await db.execute(query, params)
             rows = await cursor.fetchall()
-        grouped: dict[str, list[AgentEvent]] = {}
-        for row in rows:
-            grouped.setdefault(row[0], []).append(_event_from_row(row))
-        return grouped
+        return await asyncio.to_thread(_group_events, rows)
 
     async def delete(self, task_id: str) -> None:
         """删除任务的全部事件行."""
         async with self._connect() as db:
             await db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             await db.commit()
+
+    async def delete_orphans(self, known_task_ids: set[str]) -> list[str]:
+        """启动清理：删除任务表中已不存在任务的事件行，返回被清理的任务 id."""
+        async with self._connect() as db:
+            cursor = await db.execute("SELECT DISTINCT task_id FROM events")
+            ids = [row[0] for row in await cursor.fetchall()]
+            orphans = [task_id for task_id in ids if task_id not in known_task_ids]
+            if orphans:
+                await db.executemany(
+                    "DELETE FROM events WHERE task_id = ?", [(task_id,) for task_id in orphans]
+                )
+                await db.commit()
+        return orphans
+
+    async def aggregate_counters(
+        self,
+    ) -> tuple[
+        dict[str, dict[str, int]],
+        dict[str, int],
+        dict[str, dict[str, dict[str, int]]],
+    ]:
+        """数据库聚合查询得到每任务/全局事件计数与按 agent 统计（启动不读全量事件）."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT task_id, COUNT(*), "
+                "SUM(CASE WHEN type = 'tool.called' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'injection.blocked' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'egress.blocked' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'approval.required' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'agent.step' THEN 1 ELSE 0 END), "
+                "COALESCE(SUM(CASE WHEN type = 'agent.step' THEN "
+                "CASE WHEN json_type(payload_json, '$.tokens') = 'integer' "
+                "THEN json_extract(payload_json, '$.tokens') ELSE 0 END ELSE 0 END), 0) "
+                "FROM events GROUP BY task_id"
+            )
+            rows = await cursor.fetchall()
+            cursor = await db.execute(
+                "SELECT task_id, agent, "
+                "SUM(CASE WHEN type = 'agent.step' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'tool.called' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'agent.completed' THEN 1 ELSE 0 END) "
+                "FROM events WHERE agent IS NOT NULL GROUP BY task_id, agent"
+            )
+            agent_rows = await cursor.fetchall()
+        per_task: dict[str, dict[str, int]] = {}
+        totals = dict.fromkeys(COUNTER_KEYS, 0)
+        for row in rows:
+            values = [int(value or 0) for value in row[1:]]
+            counters = dict(zip(COUNTER_KEYS, values, strict=True))
+            per_task[row[0]] = counters
+            for key, value in counters.items():
+                totals[key] += value
+        per_agent: dict[str, dict[str, dict[str, int]]] = {}
+        for task_id, agent, steps, tools, done in agent_rows:
+            per_agent.setdefault(task_id, {})[agent] = {
+                "steps": int(steps or 0),
+                "tools": int(tools or 0),
+                "done": int(done or 0),
+            }
+        return per_task, totals, per_agent
 
 
 def _event_from_row(row: sqlite3.Row) -> AgentEvent:
@@ -435,4 +559,5 @@ def _event_from_row(row: sqlite3.Row) -> AgentEvent:
         agent=row[3],
         payload=json.loads(row[4]),
         ts=datetime.fromisoformat(row[5]),
+        run=row[6],
     )

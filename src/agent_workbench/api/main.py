@@ -143,6 +143,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_event_routes(app, service, container.bus)
     register_admin_routes(app, service)
 
+    @app.get("/api/{path:path}", include_in_schema=False)
+    async def api_not_found(path: str) -> JSONResponse:
+        """未知 /api/* GET 返回 JSON 404，而不是落到 SPA 的 index.html."""
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+
     dist_candidates = [
         Path(__file__).resolve().parents[3] / "frontend" / "dist",
         Path.cwd() / "frontend" / "dist",
