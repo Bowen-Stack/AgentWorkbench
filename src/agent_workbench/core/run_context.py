@@ -236,6 +236,7 @@ class RunContext:
             return await self.fail(str(exc))
         except Exception as exc:
             logger.exception("run failed", task_id=self.state.task.id)
+            retryable = isinstance(exc, (RetryableTaskError, ConnectionError, TimeoutError))
             return await self.fail(
-                f"{type(exc).__name__}: {exc}", retryable=isinstance(exc, RetryableTaskError)
+                f"{type(exc).__name__}: {exc}", retryable=retryable
             )

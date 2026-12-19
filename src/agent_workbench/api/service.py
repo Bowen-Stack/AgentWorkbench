@@ -27,6 +27,7 @@ from agent_workbench.agents.coder import Coder
 from agent_workbench.agents.researcher import Researcher
 from agent_workbench.agents.reviewer import Reviewer
 from agent_workbench.agents.supervisor import Supervisor
+from agent_workbench.core.errors import RetryableTaskError
 from agent_workbench.core.loop import Orchestrator
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
@@ -446,7 +447,10 @@ class TaskService:
             runner = self.runners.get(task_id)
             if runner is not None and not runner.done():
                 raise TaskConflict("task is running")
-            if current.task.status is not TaskStatus.INTERRUPTED:
+            if current.task.status is TaskStatus.FAILED:
+                if not current.task.error_retryable:
+                    raise TaskConflict("task failure is not retryable")
+            elif current.task.status is not TaskStatus.INTERRUPTED:
                 raise TaskConflict("task is not interrupted")
             # 中断任务遗留的待审批项一律作废；续跑由编排循环重新发起审批
             await self._c.gate.discard_task(task_id)
@@ -456,6 +460,8 @@ class TaskService:
                 raise TaskNotFound("task not found")
             state = await self._resolve_resume_state(persisted)
             state.phase = AgentPhase.PENDING
+            state.error = None
+            state.task.error_retryable = False
             try:
                 await self._c.repository.save(state)
             except Exception as exc:
@@ -695,7 +701,9 @@ class TaskService:
                 state = self.states.get(task_id)
                 if state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
                     state.error = f"runner crashed: {type(exc).__name__}: {exc}"
-                    state.task.error_retryable = False
+                    state.task.error_retryable = isinstance(
+                        exc, (RetryableTaskError, ConnectionError, TimeoutError)
+                    )
                     state.set_status(TaskStatus.FAILED)
                     if not self.bus.terminal_published(task_id):
                         terminal = (EventType.TASK_FAILED, {"error": state.error})

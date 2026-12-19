@@ -43,6 +43,7 @@ from agent_workbench.core.models import (
 )
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider, research_script
+from agent_workbench.llm.provider import LLMUnavailableError
 from agent_workbench.memory.checkpoint import CheckpointStore
 from agent_workbench.memory.persistence import (
     MIGRATIONS,
@@ -761,6 +762,97 @@ async def test_run_mode_resume_after_restart(tmp_path: Path) -> None:
         report = await client.get(f"/api/v1/tasks/{tid}/report")
         assert report.status_code == 200
         assert report.json()["markdown"]
+
+
+async def test_failed_retryable_task_resumes_preserving_completed_subtasks(
+    tmp_path: Path,
+) -> None:
+    """AW3-21：模型临时错误失败的任务可续跑，已完成子任务结果保留且不重跑."""
+    settings = _settings(tmp_path, concurrency=1)
+
+    class _FlakyProvider(MockProvider):
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            role = self._detect_role(messages)
+            if role == "coder":
+                raise LLMUnavailableError("simulated provider outage")
+            return await super().generate(messages, tools)
+
+    app1 = create_app(settings)
+    flaky = _FlakyProvider(by_role=research_script())
+    app1.state.container.provider_factory = lambda s, m: flaky
+    async with app1.router.lifespan_context(app1), _client(app1) as client:
+        created = await client.post(
+            "/api/v1/tasks", json={"title": "t", "goal": "调研趋势", "mode": "research"}
+        )
+        tid = created.json()["id"]
+        await client.post(f"/api/v1/tasks/{tid}/start")
+
+        async def _failed() -> bool:
+            return app1.state.states[tid].task.status is TaskStatus.FAILED
+
+        await _wait_for(_failed)
+        state = app1.state.states[tid]
+        assert "LLMUnavailableError" in (state.error or "")
+        assert state.task.error_retryable is True
+        task_json = (await client.get(f"/api/v1/tasks/{tid}")).json()
+        assert task_json["error_retryable"] is True
+        persisted = await app1.state.container.repository.load(tid)
+        assert persisted is not None
+        assert [r.subtask_id for r in persisted.results] == ["s1"]
+        history = app1.state.bus.history(tid)
+        assert history[-1].type is EventType.TASK_FAILED
+
+    resume_script = research_script()
+    resume_script["supervisor"] = resume_script["supervisor"][1:]  # 计划已在 checkpoint
+    resume_provider = MockProvider(by_role=resume_script)
+    app2 = create_app(settings)
+    app2.state.container.provider_factory = lambda s, m: resume_provider
+    async with app2.router.lifespan_context(app2), _client(app2) as client:
+        resumed = await client.post(f"/api/v1/tasks/{tid}/resume")
+        assert resumed.status_code == 200
+        assert resumed.json()["status"] == "running"
+        assert resumed.json()["error_retryable"] is False
+
+        async def _completed() -> bool:
+            return app2.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        final = app2.state.states[tid]
+        assert {r.subtask_id for r in final.results} == {"s1", "s2"}
+        researcher_calls = [
+            messages
+            for messages, _ in resume_provider.requests
+            if messages and "[role:researcher]" in messages[0].content
+        ]
+        assert researcher_calls == []  # 已完成子任务不重跑
+
+
+async def test_non_retryable_failure_cannot_resume(tmp_path: Path) -> None:
+    """AW3-21：逻辑类失败不可重试，resume 返回 409."""
+    settings = _settings(tmp_path)
+
+    class _BrokenLogicProvider(MockProvider):
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            raise ValueError("invalid model configuration")
+
+        async def generate_stream(self, messages, tools=None, on_chunk=None):  # type: ignore[no-untyped-def]
+            raise ValueError("invalid model configuration")
+
+    app = create_app(settings)
+    app.state.container.provider_factory = lambda s, m: _BrokenLogicProvider()
+    async with app.router.lifespan_context(app), _client(app) as client:
+        created = await client.post("/api/v1/tasks", json={"title": "t", "goal": "g"})
+        tid = created.json()["id"]
+        await client.post(f"/api/v1/tasks/{tid}/start")
+
+        async def _failed() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.FAILED
+
+        await _wait_for(_failed)
+        assert app.state.states[tid].task.error_retryable is False
+        resp = await client.post(f"/api/v1/tasks/{tid}/resume")
+        assert resp.status_code == 409
+        assert "not retryable" in resp.json()["detail"]
 
 
 async def test_resume_conflicts_and_404(tmp_path: Path) -> None:
