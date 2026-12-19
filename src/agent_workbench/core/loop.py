@@ -199,12 +199,12 @@ class AgentRunner:
         await RunContext(state, self._bus, self._settings).account(response, agent)
 
     def _compress_messages(self, state: State, messages: list[Message]) -> None:
-        """上下文超预算时保首尾、摘要中间；摘要是确定性摘录，不额外调用 LLM."""
+        """上下文超预算时保首尾、摘要中间；摘要是确定性摘录，不额外调用 LLM.
+
+        只按实际字符预算触发：步数过半不再单独触发压缩（避免每步反复压缩短上下文）。
+        """
         total_chars = sum(len(message.content) for message in messages)
-        half_steps = state.steps >= max(1, self._max_steps // 2)
-        if len(messages) < _COMPACT_MIN_MESSAGES or (
-            total_chars <= self._settings.context_max_chars and not half_steps
-        ):
+        if len(messages) < _COMPACT_MIN_MESSAGES or total_chars <= self._settings.context_max_chars:
             return
         tail_start = len(messages) - _COMPACT_TAIL_MESSAGES
         # tool 结果必须与产生它的 assistant 一起保留，避免制造孤儿 tool_call_id：

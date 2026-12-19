@@ -398,7 +398,7 @@ def test_compaction_handles_empty_middle_and_many_excerpts(tmp_path: Path) -> No
     gate = ApprovalGate(bus, settings.approval_timeout_s)
     runner = AgentRunner(MockProvider(script=[]), _registry(), bus, settings, gate, "supervisor")
     state = _state(tmp_path)
-    state.steps = 100  # half_steps 为真，绕开 chars 阈值直接触发压缩
+    state.steps = 100  # AW3-25：步数过半不再单独触发压缩
 
     short = [
         Message(role="system", content="s"),
@@ -412,11 +412,11 @@ def test_compaction_handles_empty_middle_and_many_excerpts(tmp_path: Path) -> No
     assert len(short) >= _COMPACT_MIN_MESSAGES
     runner._COMPACT_TAIL_MESSAGES = 5  # type: ignore[attr-defined]
     runner._compress_messages(state, short)
-    assert len(short) == 7  # 中段为空，压缩直接返回
+    assert len(short) == 7  # 总字符未超阈值，即使步数过半也不压缩
 
     runner._COMPACT_TAIL_MESSAGES = 4  # type: ignore[attr-defined]
     long = [Message(role="system", content="s"), Message(role="user", content="u")]
-    long.extend(Message(role="assistant", content=f"m{i}") for i in range(20))
+    long.extend(Message(role="assistant", content=f"m{i}" + "x" * 100) for i in range(20))
     long.extend(Message(role="tool", content=f"tail{i}") for i in range(4))
     runner._compress_messages(state, long)
     summary = next(m.content for m in long if m.role == "system" and "compaction" in m.content)

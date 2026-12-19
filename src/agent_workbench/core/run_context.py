@@ -59,6 +59,7 @@ class RunContext:
         # 本上下文是否持有一笔未结算预留：reviewer/supervisor 直接 account（无 reserve），
         # 不得误释放并发 worker 的预留，否则步数门禁会少算在途调用。
         self._holds_reservation = False
+        self._reserved_token_amount = 0
 
     async def _commit_status(self, status: TaskStatus) -> None:
         """状态落库（终态/中断共用）；落库耗尽重试只告警，finalizer 仍会兜底重试.
@@ -101,19 +102,28 @@ class RunContext:
         await self._bus.publish(self.state.task.id, EventType.AGENT_STARTED, agent=self._role)
 
     async def reserve(self, agent: str, max_steps: int | None = None) -> None:
-        """生成前原子预留一步，避免并发 worker 同时通过 steps 检查."""
+        """生成前原子预留一步，避免并发 worker 同时通过 steps 检查.
+
+        真实 token 只有响应后才知道：按 budget_reservation_tokens 估算预占
+        （不超过剩余预算），结算时按实际 usage 多退少补，防止并发调用合计超支。
+        """
         limit = max_steps if max_steps is not None else self._settings.max_steps
         async with self.state._account_lock:
             if self.state.steps + self.state._reserved_steps >= limit:
                 raise MaxStepsError("max steps reached")
-            if self.state.tokens_used + self.state._reserved_tokens >= self._settings.budget_tokens:
-                projected = self.state.tokens_used + self.state._reserved_tokens
-                await self._publish_budget_exceeded(agent, projected)
+            budget = self._settings.budget_tokens
+            used = self.state.tokens_used
+            reserved = self.state._reserved_tokens
+            if used + reserved >= budget:
+                await self._publish_budget_exceeded(agent, used + reserved)
                 raise BudgetExceededError("token budget exceeded")
+            estimate = max(
+                1, min(self._settings.budget_reservation_tokens, budget - used - reserved)
+            )
             self.state._reserved_steps += 1
-            # 真实 token 只有响应后才知道；先占最小单位，结算时按实际 usage 判超支。
-            self.state._reserved_tokens += 1
+            self.state._reserved_tokens += estimate
             self._holds_reservation = True
+            self._reserved_token_amount = estimate
 
     async def release(self) -> None:
         """生成异常时释放未结算预留，不能让失败调用永久消耗步数."""
@@ -126,7 +136,10 @@ class RunContext:
         self._holds_reservation = False
         if self.state._reserved_steps > 0:
             self.state._reserved_steps -= 1
-            self.state._reserved_tokens = max(0, self.state._reserved_tokens - 1)
+        amount = self._reserved_token_amount
+        self._reserved_token_amount = 0
+        if amount:
+            self.state._reserved_tokens = max(0, self.state._reserved_tokens - amount)
 
     async def _publish_budget_exceeded(self, agent: str, projected: int) -> None:
         await self._bus.publish(

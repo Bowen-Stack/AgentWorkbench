@@ -453,6 +453,25 @@ async def test_scheduler_accepts_dependency_completed_in_prior_run(tmp_path: Pat
     assert [r.subtask_id for r in state.results] == ["s1", "s2"]
 
 
+class _FatalSignal(BaseException):
+    pass
+
+
+class _FatalWorker(WorkerAgent):
+    role = "researcher"
+
+    async def run_subtask(self, state: State, subtask: SubTask) -> Result:
+        raise _FatalSignal("fatal")
+
+
+async def test_scheduler_unwraps_base_exception_group(tmp_path: Path) -> None:
+    """AW3-25：TaskGroup 抛 BaseExceptionGroup 时解包出原始 BaseException."""
+    scheduler = _scheduler_stack(tmp_path, {"researcher": _FatalWorker}, concurrency=1)
+    subtasks = [SubTask(id="s1", kind="research", description="d", assignee="researcher")]
+    with pytest.raises(_FatalSignal, match="fatal"):
+        await scheduler.execute(State(task=Task(title="t", goal="g")), subtasks)
+
+
 async def test_longterm_memory_injected_into_planning_view(tmp_path: Path) -> None:
     """相关历史记忆在规划前注入 supervisor 视图（且不干扰 role 路由）."""
     memory = LongTermMemory(tmp_path / "mem.db")

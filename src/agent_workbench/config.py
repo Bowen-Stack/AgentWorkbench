@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # 共享同一任务级步数计数，20 步对多 Agent 协作过于紧张（评测代码曾单独放宽到 40）。
     research_max_steps: int = Field(default=40, ge=1)
     budget_tokens: int = Field(default=200_000, gt=0)
+    # 每次在途模型调用的 token 预占估计：并发调用在响应前按此值占额度，
+    # 结算时按真实 usage 多退少补；可配置以匹配不同模型的典型上下文规模。
+    budget_reservation_tokens: int = Field(default=1000, ge=1)
     concurrency: int = Field(default=2, ge=1)
     # 全局同时运行的任务上限：超出的任务在信号量上排队，防止慢模型下无限创建 runner 拖垮进程。
     max_concurrent_tasks: int = Field(default=4, ge=1)
@@ -61,7 +64,7 @@ class Settings(BaseSettings):
     # M11：单条工具结果进入上下文的字符预算。超出部分保留头尾、中间替换为截断说明，
     # 防止大工具结果（沙箱输出/artifact）在低上下文窗口模型（如 8k）上几步就触发 400。
     tool_result_max_chars: int = Field(default=8_000, gt=0)
-    # 滚动上下文压缩阈值：超限（或步数过半）时把早期交换压成确定性 system 摘要。
+    # 滚动上下文压缩阈值：超过字符预算时把早期交换压成确定性 system 摘要。
     context_max_chars: int = Field(default=60_000, gt=1_000)
     browser_mode: Literal["fake", "playwright"] = "fake"
     browser_headless: bool = True

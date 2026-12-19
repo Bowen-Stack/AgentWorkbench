@@ -20,7 +20,7 @@ from agent_workbench.core.models import (
     TaskStatus,
     ToolCall,
 )
-from agent_workbench.core.run_context import MaxStepsError, RunContext
+from agent_workbench.core.run_context import BudgetExceededError, MaxStepsError, RunContext
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider
 from agent_workbench.tools import default_registry
@@ -395,5 +395,29 @@ async def test_account_without_reserve_does_not_steal_worker_reservation(tmp_pat
             await other.reserve("coder", 2)  # 1 已用 + 1 在途 = 上限
         await worker.release()
         assert state._reserved_steps == 0
+    finally:
+        await bus.stop()
+
+
+async def test_concurrent_budget_reservation_uses_estimate(tmp_path: Path) -> None:
+    """AW3-25：在途调用按估算 token 预占，并发合计不超出预算."""
+    settings = _settings(tmp_path, budget_tokens=1500, budget_reservation_tokens=1000, max_steps=5)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    state = State(task=Task(title="t", goal="g"))
+    first = RunContext(state, bus, settings)
+    second = RunContext(state, bus, settings)
+    third = RunContext(state, bus, settings)
+    try:
+        await first.reserve("researcher")
+        assert state._reserved_tokens == 1000  # 不是只占 1 token
+        await second.reserve("coder")
+        assert state._reserved_tokens == 1500  # 第二笔按剩余预算预占
+        with pytest.raises(BudgetExceededError):
+            await third.reserve("reviewer")
+        await first.release()
+        assert state._reserved_tokens == 500
+        await third.reserve("reviewer")
+        assert state._reserved_tokens == 1500
     finally:
         await bus.stop()
