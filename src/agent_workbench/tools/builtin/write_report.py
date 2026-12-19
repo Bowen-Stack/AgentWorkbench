@@ -35,9 +35,7 @@ class WriteReportTool(Tool):
     async def run(  # type: ignore[override]
         self, content: str, task_id: str, filename: str = "report.md"
     ) -> str:
-        return await asyncio.to_thread(
-            _write_report, self._root, task_id, content, filename
-        )
+        return await asyncio.to_thread(_write_report, self._root, task_id, content, filename)
 
 
 def _write_report(root: Path, task_id: str, content: str, filename: str) -> str:

@@ -198,9 +198,7 @@ class _SlowStream:
         if self._sent == 0:
             self._sent = 1
             delta = types.SimpleNamespace(content="x", tool_calls=None)
-            return types.SimpleNamespace(
-                usage=None, choices=[types.SimpleNamespace(delta=delta)]
-            )
+            return types.SimpleNamespace(usage=None, choices=[types.SimpleNamespace(delta=delta)])
         if self.fail_after_first:
             raise RuntimeError("stream broke")
         await asyncio.Event().wait()

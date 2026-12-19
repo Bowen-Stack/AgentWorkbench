@@ -315,9 +315,7 @@ def _stream_events(client: httpx.Client, task_id: str, run: int | None = None) -
     final_output = None
     exit_code = 0
     params = {"run": run} if run is not None else None
-    with client.stream(
-        "GET", f"/api/v1/tasks/{task_id}/events", params=params
-    ) as response:
+    with client.stream("GET", f"/api/v1/tasks/{task_id}/events", params=params) as response:
         event_type, data_lines = "", []
         for line in response.iter_lines():
             if line.startswith("event:"):

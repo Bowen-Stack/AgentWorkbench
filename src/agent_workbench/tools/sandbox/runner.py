@@ -102,19 +102,15 @@ class SandboxRunPythonTool(Tool):
         """在线程中执行 docker，同时把取消信号转成取消事件并等待容器/卷清理完成."""
         cancel_event = threading.Event()
         loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(
-            None, self._run_docker, workdir, cancel_event, task_id
-        )
+        future = loop.run_in_executor(None, self._run_docker, workdir, cancel_event, task_id)
         try:
             return await asyncio.shield(future)
         except asyncio.CancelledError:
             cancel_event.set()
             # 等执行线程 kill/remove 容器与卷后再向上抛取消，避免留下运行中容器
             try:
-                await asyncio.wait_for(
-                    asyncio.shield(future), timeout=_CANCEL_CLEANUP_TIMEOUT_S
-                )
-            except (Exception, asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(future), timeout=_CANCEL_CLEANUP_TIMEOUT_S)
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001 -- cleanup best-effort
                 logger.warning(
                     "sandbox cancellation cleanup did not finish in time", task_id=task_id
                 )
@@ -213,7 +209,7 @@ class SandboxRunPythonTool(Tool):
                 proc.kill()
             await proc.wait()
 
-    def _run_docker(
+    def _run_docker(  # noqa: PLR0912, PLR0915 -- docker 生命周期与清理集中在一个事务块
         self,
         workdir: Path,
         cancel_event: threading.Event | None = None,
@@ -223,7 +219,7 @@ class SandboxRunPythonTool(Tool):
 
         try:
             client = docker.from_env()
-        except Exception as exc:  # noqa: BLE001 -- docker 客户端初始化失败即服务不可用
+        except Exception as exc:
             raise RuntimeError(
                 "Docker sandbox service is unavailable (cannot connect to Docker daemon): "
                 f"{type(exc).__name__}: {exc}"
@@ -232,7 +228,7 @@ class SandboxRunPythonTool(Tool):
         if callable(ping):
             try:
                 ping()
-            except Exception as exc:  # noqa: BLE001 -- 连接 daemon 失败归类为服务不可用
+            except Exception as exc:
                 with suppress(Exception):
                     client.close()
                 raise RuntimeError(
@@ -251,7 +247,7 @@ class SandboxRunPythonTool(Tool):
             except docker.errors.ImageNotFound:
                 try:
                     client.images.pull(self._image)
-                except Exception as pull_exc:  # noqa: BLE001 -- 拉取失败单独归类为镜像不可用
+                except Exception as pull_exc:
                     raise RuntimeError(
                         f"Docker sandbox image '{self._image}' is not available locally "
                         f"and could not be pulled: {type(pull_exc).__name__}: {pull_exc}"
@@ -354,7 +350,7 @@ def _watch_cancel(container: Any, cancel_event: threading.Event, done: threading
         if cancel_event.is_set():
             try:
                 container.kill()
-            except Exception:  # noqa: BLE001 -- 清理路径：kill 失败由 finally remove 兜底
+            except Exception:
                 logger.debug("sandbox kill on cancel failed", exc_info=True)
             return
 

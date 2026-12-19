@@ -55,9 +55,7 @@ class SecurityHeadersMiddleware:
                     b"referrer-policy",
                     b"permissions-policy",
                 }
-                headers = [
-                    (name, value) for name, value in headers if name.lower() not in managed
-                ]
+                headers = [(name, value) for name, value in headers if name.lower() not in managed]
                 headers.extend(
                     [
                         (b"content-security-policy", policy.encode("ascii")),

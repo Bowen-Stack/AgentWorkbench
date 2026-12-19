@@ -332,7 +332,6 @@ async def test_gc_cleans_orphan_dirs_and_expired_memory(tmp_path: Path) -> None:
     """定期清理：孤儿产物目录（超保留期）与过期记忆条目一并移除."""
     import sqlite3  # noqa: PLC0415
 
-    from agent_workbench.core.models import utcnow as _utcnow  # noqa: PLC0415
     from agent_workbench.memory.longterm import MemoryItem  # noqa: PLC0415
 
     container = AppContainer(_settings(tmp_path, retention_days=30))

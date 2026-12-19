@@ -11,6 +11,7 @@ error_code=egress_blocked）。
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -116,9 +117,7 @@ def is_secret_key(key: object) -> bool:
         return True
     if any(part in _SECRET_KEY_WORDS for part in parts):
         return True
-    return any(
-        first + second in _SECRET_KEY_WORDS for first, second in zip(parts, parts[1:])
-    )
+    return any(first + second in _SECRET_KEY_WORDS for first, second in itertools.pairwise(parts))
 
 
 def _mask_text_secrets(text: str) -> str:

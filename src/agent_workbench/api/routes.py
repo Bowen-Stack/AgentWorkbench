@@ -181,9 +181,11 @@ def register_output_routes(app: FastAPI, service: TaskService) -> None:
         )
 
 
-def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -> None:
+def register_event_routes(  # noqa: PLR0915 -- SSE 路由组装集中在一处
+    app: FastAPI, service: TaskService, bus: MessageBus
+) -> None:
     @app.get("/api/v1/tasks/{task_id}/events")
-    async def stream_events(
+    async def stream_events(  # noqa: PLR0915 -- SSE 入口参数与校验集中
         task_id: str,
         request: Request,
         after: int | None = None,
@@ -207,7 +209,7 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
         if start_seq < 0:
             raise HTTPException(status_code=400, detail="event sequence must be non-negative")
 
-        async def generator() -> AsyncIterator[dict[str, str]]:
+        async def generator() -> AsyncIterator[dict[str, str]]:  # noqa: PLR0912
             sent = start_seq
             # 订阅放进生成器内部，整个生命周期都在 try/finally 保护下，
             # 任何时点被取消都保证 unsubscribe。
@@ -230,10 +232,9 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
                     return
                 # 中断任务（无活跃 runner）不会再有新事件：回放完历史即关闭流，
                 # 客户端续跑时重新连接。终端任务已由上面的终态事件分支收口。
-                if (
-                    service.get(task_id).task.status is TaskStatus.INTERRUPTED
-                    and not service.is_running(task_id)
-                ):
+                if service.get(
+                    task_id
+                ).task.status is TaskStatus.INTERRUPTED and not service.is_running(task_id):
                     return
                 while True:
                     try:

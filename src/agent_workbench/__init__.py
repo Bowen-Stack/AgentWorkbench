@@ -11,9 +11,7 @@ def _resolve_version() -> str:
     """优先读取源码树 pyproject.toml（开发/worktree 场景），否则用安装元数据."""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     try:
-        match = re.search(
-            r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8")
-        )
+        match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"))
         if match:
             return match.group(1)
     except OSError:

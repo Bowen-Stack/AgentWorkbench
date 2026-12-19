@@ -9,8 +9,7 @@ import pytest
 
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
-from agent_workbench.core.models import EventType, TaskStatus
-from agent_workbench.core.models import Task
+from agent_workbench.core.models import EventType, Task, TaskStatus
 from agent_workbench.core.state import State
 from agent_workbench.llm.mock import MockProvider
 

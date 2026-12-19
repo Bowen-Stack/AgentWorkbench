@@ -112,8 +112,6 @@ def _list_artifacts(root: Path, target: Path) -> str:
     if not target.is_dir():
         return "(empty)"
     entries = sorted(
-        str(p.relative_to(root))
-        for p in target.rglob("*")
-        if p.is_file() and not _is_internal(p)
+        str(p.relative_to(root)) for p in target.rglob("*") if p.is_file() and not _is_internal(p)
     )
     return "\n".join(entries) if entries else "(empty)"

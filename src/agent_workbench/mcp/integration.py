@@ -31,7 +31,6 @@ from agent_workbench.mcp.client import CallToolResult, MCPClient, ToolDefinition
 from agent_workbench.mcp.tool import MCPToolCallable, create_mcp_tool
 from agent_workbench.mcp.transport import Transport, http_transport, stdio_transport
 
-
 logger = structlog.get_logger()
 
 
@@ -129,5 +128,5 @@ async def close_mcp_clients(clients: list[MCPClient]) -> None:
     for client in clients:
         try:
             await client.close()
-        except Exception:  # noqa: BLE001 -- 关停清理：继续关闭其余连接
+        except Exception:
             logger.exception("failed to close MCP client")

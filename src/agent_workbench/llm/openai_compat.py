@@ -145,7 +145,7 @@ async def _close_stream(stream: Any) -> None:
 
 
 class OpenAICompatibleProvider(LLMProvider):
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 -- provider 构造参数与配置一一对应
         self,
         api_key: str,
         model: str,
@@ -198,9 +198,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 with span("llm.generate", model=self._model, protocol=self._protocol):
                     completion = await self._create(kwargs)
         except TimeoutError as exc:
-            raise LLMUnavailableError(
-                f"LLM call timed out after {self._timeout_s}s"
-            ) from exc
+            raise LLMUnavailableError(f"LLM call timed out after {self._timeout_s}s") from exc
         choice = completion.choices[0].message
         tokens = completion.usage.total_tokens if completion.usage else 0
         return _to_response(choice, tokens, self._protocol, wire_to_internal)
@@ -266,9 +264,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 if on_chunk is not None:
                     await on_chunk(StreamChunk(done=True, tokens=total_tokens))
         except TimeoutError as exc:
-            raise LLMUnavailableError(
-                f"LLM call timed out after {self._timeout_s}s"
-            ) from exc
+            raise LLMUnavailableError(f"LLM call timed out after {self._timeout_s}s") from exc
 
         content = "".join(content_parts) or None
         tool_calls = _tool_calls_from_buf(tool_call_buf, tool_call_order, wire_to_internal)

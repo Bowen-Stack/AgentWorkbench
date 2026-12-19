@@ -304,7 +304,9 @@ async def test_repository_roundtrip_and_interrupted_marking(tmp_path: Path) -> N
 async def test_pending_approval_restores_only_for_active_tasks(tmp_path: Path) -> None:
     """AW-07：重启后已中断任务的待审批项不再恢复，残留记录被清理."""
     repo = TaskRepository(tmp_path / "state.db")
-    stale = ApprovalRequest(task_id="interrupted-task", tool_call=ToolCall(name="sandbox.run_python"))
+    stale = ApprovalRequest(
+        task_id="interrupted-task", tool_call=ToolCall(name="sandbox.run_python")
+    )
     active = ApprovalRequest(task_id="active-task", tool_call=ToolCall(name="sandbox.run_python"))
     await repo.save_approval(stale)
     await repo.save_approval(active)
@@ -677,11 +679,7 @@ async def test_resume_discards_stale_approval_and_reissues(tmp_path: Path) -> No
     provider = MockProvider(
         script=[
             LLMResponse(
-                tool_calls=[
-                    ToolCall(
-                        name="builtin.write_report", arguments={"content": "# 报告"}
-                    )
-                ],
+                tool_calls=[ToolCall(name="builtin.write_report", arguments={"content": "# 报告"})],
                 tokens=10,
             ),
             LLMResponse(content="审批后完成", tokens=10),
@@ -1129,9 +1127,7 @@ async def test_startup_seq_uses_max_of_trace_and_database(tmp_path: Path) -> Non
         AgentEvent(task_id=tid, type=EventType.AGENT_STEP, seq=seq).model_dump_json()
         for seq in range(1, 10)
     ]
-    (trace_dir / "trace.jsonl").write_text(
-        "\n".join(trace_lines) + "\n{partial", encoding="utf-8"
-    )
+    (trace_dir / "trace.jsonl").write_text("\n".join(trace_lines) + "\n{partial", encoding="utf-8")
 
     app = create_app(settings)
     async with app.router.lifespan_context(app):
@@ -1337,7 +1333,7 @@ async def test_restarted_interrupted_approval_is_rejected_and_cleaned(tmp_path: 
         assert app.state.gate.pending_requests(state.task.id) == []
 
 
-async def test_large_serialization_and_file_io_run_off_event_loop(
+async def test_large_serialization_and_file_io_run_off_event_loop(  # noqa: PLR0915
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """AW3-22：任务/checkpoint 大对象序列化放到线程，期间事件循环仍可推进."""

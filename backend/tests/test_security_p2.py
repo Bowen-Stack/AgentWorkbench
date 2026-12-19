@@ -246,3 +246,112 @@ def test_redaction_key_variants_and_goal_exemption() -> None:
     assert out["access-key"] == "***redacted***"
     assert out["tokens_used"] == 3
     assert redact_storage_payload("password=hunter2") == "password=***redacted***"
+
+
+def test_security_middleware_edge_paths() -> None:
+    """覆盖非 HTTP scope、非法 content-length、分块超限、限流窗口/桶清理分支."""
+    import asyncio  # noqa: PLC0415
+
+    from agent_workbench.security.http import (  # noqa: PLC0415
+        BodySizeLimitMiddleware,
+        RateLimitMiddleware,
+    )
+
+    async def _exercise() -> None:
+        called: list[str] = []
+
+        async def downstream(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+            called.append(scope["type"])
+            if scope["type"] == "http":
+                message = await receive()
+                called.append(message["type"])
+
+        headers_mw = SecurityHeadersMiddleware(downstream)
+        await headers_mw({"type": "websocket"}, None, None)  # type: ignore[arg-type]
+        assert called == ["websocket"]
+
+        body_mw = BodySizeLimitMiddleware(downstream, max_bytes=4)
+        messages = iter(
+            [
+                {"type": "http.request", "body": b"abc"},
+                {"type": "http.request", "body": b"def"},
+            ]
+        )
+
+        async def receive() -> dict[str, object]:
+            return next(messages)
+
+        sent: list[dict[str, object]] = []
+
+        async def send(message: dict[str, object]) -> None:
+            sent.append(message)
+
+        # 非法 content-length 交由下游；分块累计超限返回 http.disconnect
+        scope = {"type": "http", "headers": [(b"content-length", b"abc")]}
+        await body_mw(scope, receive, send)  # type: ignore[arg-type]
+        assert "http.request" in called
+        scope_chunked = {"type": "http", "headers": []}
+        messages = iter(
+            [
+                {"type": "http.request", "body": b"abc"},
+                {"type": "http.request", "body": b"def"},
+            ]
+        )
+
+        async def receive_chunked() -> dict[str, object]:
+            return next(messages)
+
+        downstream_results: list[object] = []
+
+        async def downstream_capture(scope, receive, send) -> None:  # type: ignore[no-untyped-def]
+            downstream_results.append(await receive())
+            downstream_results.append(await receive())
+
+        body_mw2 = BodySizeLimitMiddleware(downstream_capture, max_bytes=4)
+        await body_mw2(scope_chunked, receive_chunked, send)  # type: ignore[arg-type]
+        assert downstream_results[-1] == {"type": "http.disconnect"}
+
+        # 非 HTTP scope 直接透传
+        await body_mw({"type": "lifespan"}, None, None)  # type: ignore[arg-type]
+
+        # 限流：窗口重置 + 桶表超上限清理
+        rate = RateLimitMiddleware(downstream, max_requests=1, window_s=60)
+        assert rate._hit("1.2.3.4", 100.0) == (True, 0)
+        assert rate._hit("1.2.3.4", 101.0)[0] is False
+        assert rate._hit("1.2.3.4", 200.0) == (True, 0)  # 新窗口重置
+        for index in range(1100):
+            rate._hit(f"client-{index}", 300.0)
+        # 新窗口触发桶表清理：过期桶被移除，只剩新请求
+        assert rate._hit("new-client", 10_000.0) == (True, 0)
+        assert len(rate._buckets) == 1
+
+    asyncio.run(_exercise())
+
+
+def test_retention_helpers_edge_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """保留策略工具：非法 id、缺失根目录、新鲜孤儿目录、无效天数、Windows 前缀."""
+    from agent_workbench.security import retention  # noqa: PLC0415
+
+    assert retention_days(type("S", (), {"retention_days": "bad"})()) == 30
+    assert retention.remove_task_artifact_dir(tmp_path, "not-a-task") is False
+    assert retention.purge_orphan_task_dirs(tmp_path / "missing", set()) == []
+    assert retention.purge_expired_traces(tmp_path) == []
+
+    fresh_orphan = tmp_path / ("a" * 32)
+    fresh_orphan.mkdir()
+    (fresh_orphan / "trace.jsonl").write_text("{}\n", encoding="utf-8")
+    current = time.time()
+    assert retention.purge_orphan_task_dirs(tmp_path, set(), older_than=current - 30 * 86_400) == []
+    assert fresh_orphan.exists()
+
+    real_resolve = Path.resolve
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        resolved = real_resolve(self, strict)
+        if self.name in {"win-dir", "win-root"}:
+            return Path("\\\\?\\" + str(resolved))
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    assert str(retention._canonical(Path("win-dir"))).startswith("C:")
+    assert retention._canonical(Path("win-root")).name == "win-root"

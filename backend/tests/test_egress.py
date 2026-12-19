@@ -155,6 +155,23 @@ def test_mask_secrets_json_text_and_hyphenated_keys() -> None:
 
 def test_mask_secrets_preserves_digests_and_commit_urls() -> None:
     """AW3-03：64 位十六进制摘要与提交地址不应被替换为占位符."""
-    commit_url = f"https://github.com/example/repo/commit/SHA256_DIGEST"
+    commit_url = "https://github.com/example/repo/commit/SHA256_DIGEST"
     text = f"commit {commit_url} digest {SHA256_DIGEST}"
     assert mask_secrets(text) == text
+
+
+def test_mask_secrets_edge_cases() -> None:
+    """覆盖低非字母比例 base64、空键名、非法 JSON 回退与多行 JSON 输出."""
+    import json  # noqa: PLC0415
+
+    from agent_workbench.security.egress import is_secret_key  # noqa: PLC0415
+
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    low_nonalpha = (alphabet * 30)[:1100]
+    assert mask_secrets(low_nonalpha) == low_nonalpha
+    assert is_secret_key("---") is False
+    assert mask_secrets("{not valid json") == "{not valid json"
+    multiline = '{\n  "password": "hunter2",\n  "note": "ok"\n}'
+    redacted = mask_secrets(multiline)
+    assert "\n  " in redacted
+    assert json.loads(redacted)["password"] == "***redacted***"

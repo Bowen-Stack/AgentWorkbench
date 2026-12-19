@@ -142,13 +142,13 @@ class Supervisor:
         """
         try:
             await self._save(state)
-        except Exception:  # noqa: BLE001 -- completion remains authoritative; finalize retries.
+        except Exception:
             logger.exception(
                 "post-complete save failed, finalize will retry", task_id=state.task.id
             )
         try:
             await self._persist_memory(state, draft)
-        except Exception:  # noqa: BLE001 -- memory failure must not undo completion
+        except Exception:
             logger.exception(
                 "post-complete memory persistence failed",
                 task_id=state.task.id,

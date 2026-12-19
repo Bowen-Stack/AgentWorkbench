@@ -202,9 +202,7 @@ class TaskService:
         # 启动只加载每任务最近一段事件窗口；累计计数用数据库聚合查询得到
         per_task, totals, per_task_agents = await self._c.event_store.aggregate_counters()
         self.bus.load_aggregates(per_task, totals, per_task_agents)
-        history = await self._c.event_store.load_all(
-            limit_per_task=self._c.settings.history_limit
-        )
+        history = await self._c.event_store.load_all(limit_per_task=self._c.settings.history_limit)
         for task_id, events in history.items():
             self.bus.load_history(
                 task_id,
@@ -301,9 +299,7 @@ class TaskService:
             events = [e for e in events if e.run == run]
         seen = {e.seq for e in events}
         events.extend(
-            e
-            for e in self.bus.events_after(task_id, after_seq, run=run)
-            if e.seq not in seen
+            e for e in self.bus.events_after(task_id, after_seq, run=run) if e.seq not in seen
         )
         events.sort(key=lambda e: e.seq)
         return events
@@ -340,9 +336,7 @@ class TaskService:
         await self._c.event_store.delete(task_id)
         await self._c.checkpoint.delete(task_id)
         await self._c.longterm_memory.forget_task(task_id)
-        await asyncio.to_thread(
-            remove_task_artifact_dir, self._c.settings.artifacts_dir, task_id
-        )
+        await asyncio.to_thread(remove_task_artifact_dir, self._c.settings.artifacts_dir, task_id)
         self._c.gate.cleanup_task(task_id)
         self.bus.forget(task_id)
         self._c.llm_metrics.forget(task_id)
@@ -421,9 +415,7 @@ class TaskService:
                 self._launch(state)
             except Exception as exc:
                 await self._fail_launch(state, exc)
-                raise TaskLaunchError(
-                    f"task launch failed: {type(exc).__name__}: {exc}"
-                ) from exc
+                raise TaskLaunchError(f"task launch failed: {type(exc).__name__}: {exc}") from exc
             return state.task
 
     def active_task_ids(self) -> frozenset[str]:
@@ -466,9 +458,7 @@ class TaskService:
                 await self._c.repository.save(state)
             except Exception as exc:
                 state.set_status(TaskStatus.INTERRUPTED)
-                raise TaskLaunchError(
-                    f"task resume failed: {type(exc).__name__}: {exc}"
-                ) from exc
+                raise TaskLaunchError(f"task resume failed: {type(exc).__name__}: {exc}") from exc
             state.set_status(TaskStatus.RUNNING)
             state.task.run = self.bus.begin_run(task_id)
             self.bus.reopen(task_id)
@@ -479,9 +469,7 @@ class TaskService:
                 self._launch(state)
             except Exception as exc:
                 await self._fail_launch(state, exc)
-                raise TaskLaunchError(
-                    f"task resume failed: {type(exc).__name__}: {exc}"
-                ) from exc
+                raise TaskLaunchError(f"task resume failed: {type(exc).__name__}: {exc}") from exc
             return state.task
         finally:
             lock.release()
@@ -593,7 +581,7 @@ class TaskService:
                 await task
             except asyncio.CancelledError:
                 pass
-            except Exception:  # noqa: BLE001 -- 关停清理不应掩盖主流程
+            except Exception:
                 logger.exception("periodic gc task failed during shutdown")
 
     async def _gc_loop(self) -> None:

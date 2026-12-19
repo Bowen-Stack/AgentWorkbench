@@ -35,13 +35,7 @@ def redact_payload(value: Any) -> Any:
     """
     if isinstance(value, dict):
         return {
-            k: (
-                v
-                if _is_exempt_key(k)
-                else _REDACTED
-                if is_secret_key(k)
-                else redact_payload(v)
-            )
+            k: (v if _is_exempt_key(k) else _REDACTED if is_secret_key(k) else redact_payload(v))
             for k, v in value.items()
         }
     if isinstance(value, list):

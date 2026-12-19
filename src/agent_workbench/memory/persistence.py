@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -257,15 +257,15 @@ def _serialize_task_row(state: State) -> tuple[Any, ...]:
     )
 
 
-def _events_from_rows(rows: list[sqlite3.Row]) -> list[AgentEvent]:
+def _events_from_rows(rows: Iterable[sqlite3.Row]) -> list[AgentEvent]:
     return [_event_from_row(row) for row in rows]
 
 
-def _states_from_rows(rows: list[sqlite3.Row]) -> list[State]:
+def _states_from_rows(rows: Iterable[sqlite3.Row]) -> list[State]:
     return [_state_from_row(row) for row in rows]
 
 
-def _group_events(rows: list[sqlite3.Row]) -> dict[str, list[AgentEvent]]:
+def _group_events(rows: Iterable[sqlite3.Row]) -> dict[str, list[AgentEvent]]:
     grouped: dict[str, list[AgentEvent]] = {}
     for row in rows:
         grouped.setdefault(row[0], []).append(_event_from_row(row))
@@ -407,9 +407,7 @@ class EventStore(_Store):
 
     async def append(self, event: AgentEvent) -> None:
         # M2：复用长连接 + 串行锁，避免每条事件新建连接/跑迁移
-        payload_json = await asyncio.to_thread(
-            json.dumps, event.payload, ensure_ascii=False
-        )
+        payload_json = await asyncio.to_thread(json.dumps, event.payload, ensure_ascii=False)
         await self._write(
             "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -467,7 +465,8 @@ class EventStore(_Store):
         最近 N 条即可，seq 续接取的是这批里的最大 seq（即全局最大）。
         """
         query = (
-            "SELECT task_id, seq, type, agent, payload_json, ts, run FROM events ORDER BY task_id, seq"
+            "SELECT task_id, seq, type, agent, payload_json, ts, run "
+            "FROM events ORDER BY task_id, seq"
         )
         params: tuple[Any, ...] = ()
         if limit_per_task is not None:

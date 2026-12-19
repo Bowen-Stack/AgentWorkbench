@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from typing import Any, Literal
 
@@ -254,9 +254,7 @@ class AnthropicProvider(LLMProvider):
                 with span("llm.anthropic.generate", model=self._model):
                     response = await self._post(payload)
         except TimeoutError as exc:
-            raise LLMUnavailableError(
-                f"LLM call timed out after {self._timeout_s}s"
-            ) from exc
+            raise LLMUnavailableError(f"LLM call timed out after {self._timeout_s}s") from exc
         if response.status_code >= _HTTP_ERROR_MIN:
             raise LLMUnavailableError(f"anthropic {response.status_code}: {response.text[:200]}")
         data = response.json()
@@ -307,9 +305,7 @@ class AnthropicProvider(LLMProvider):
                 if on_chunk is not None:
                     await on_chunk(StreamChunk(done=True, tokens=total_tokens))
         except TimeoutError as exc:
-            raise LLMUnavailableError(
-                f"LLM call timed out after {self._timeout_s}s"
-            ) from exc
+            raise LLMUnavailableError(f"LLM call timed out after {self._timeout_s}s") from exc
 
         content = "".join(text_parts) or None
         wire_to_internal = self._wire_map(tools)
@@ -346,7 +342,9 @@ class AnthropicProvider(LLMProvider):
             tool_calls = calls
         return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)
 
-    async def _iter_stream_events(self, payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    async def _iter_stream_events(
+        self, payload: dict[str, Any]
+    ) -> AsyncGenerator[dict[str, Any], None]:
         """发起流式请求并逐条产出 SSE JSON 事件（供 generate_stream 消费）.
 
         M4：流式只在收到第一个事件之前重试（已有输出后重试会重复输出），

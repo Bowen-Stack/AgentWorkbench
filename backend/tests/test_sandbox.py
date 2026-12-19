@@ -323,7 +323,7 @@ async def test_docker_sandbox_distinguishes_daemon_and_image_errors(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(docker, "from_env", lambda: PingFailClient())
+    monkeypatch.setattr(docker, "from_env", PingFailClient)
     with pytest.raises(RuntimeError, match="cannot connect to Docker daemon"):
         await tool.run(task_id="e" * 32, code="print(1)")
 
@@ -345,6 +345,6 @@ async def test_docker_sandbox_distinguishes_daemon_and_image_errors(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(docker, "from_env", lambda: MissingImageClient())
-    with pytest.raises(RuntimeError, match="image .* could not be pulled"):
+    monkeypatch.setattr(docker, "from_env", MissingImageClient)
+    with pytest.raises(RuntimeError, match=r"image .* could not be pulled"):
         await tool.run(task_id="e" * 32, code="print(1)")
