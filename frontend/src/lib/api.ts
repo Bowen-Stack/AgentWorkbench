@@ -1,4 +1,4 @@
-import type { ApprovalDecision, Stats, Task, TaskCreate } from './types'
+import type { ApprovalDecision, Stats, Task, TaskCreate, TaskResult } from './types'
 
 /** FastAPI `detail` may be a string, a 422 validation array, or an object . */
 export function parseErrorDetail(detail: unknown, fallback: string): string {
@@ -120,6 +120,28 @@ async function retryWithKey<T>(path: string, init?: RequestInit): Promise<T> {
   )
 }
 
+async function requestText(path: string): Promise<string> {
+  const load = () => fetch(path, { headers: { ...apiKeyHeaders() } })
+  let response = await load()
+  if (response.status === 401) {
+    const key = getApiKey() || promptForApiKey()
+    if (!key) throw new ApiError('需要 API key（未提供）', 401)
+    response = await load()
+    if (response.status === 401) {
+      setApiKey('')
+      throw new ApiError('API key 错误：请核对启动脚本打印的 AW_API_KEY（awb- 开头）', 401)
+    }
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: unknown }
+    throw new ApiError(
+      parseErrorDetail(body.detail, `${response.status} ${response.statusText}`),
+      response.status,
+    )
+  }
+  return response.text()
+}
+
 export const api = {
   // L30：列表支持 limit/offset 分页，避免一次性拉全量
   listTasks: (params?: { limit?: number; offset?: number }) => {
@@ -146,4 +168,6 @@ export const api = {
     }),
   getReport: (id: string) =>
     request<{ task_id: string; markdown: string }>(`/api/v1/tasks/${id}/report`),
+  getResult: (id: string) => request<TaskResult>(`/api/v1/tasks/${id}/result`),
+  getTraceText: (id: string) => requestText(`/api/v1/tasks/${id}/trace`),
 }

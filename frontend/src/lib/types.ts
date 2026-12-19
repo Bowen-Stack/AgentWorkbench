@@ -90,6 +90,39 @@ export interface RuntimeMode {
   [key: string]: unknown
 }
 
+export interface Citation {
+  url: string
+  excerpt?: string
+  verified?: boolean | null
+  selector?: string | null
+}
+
+export interface ResultItem {
+  subtask_id: string
+  agent: string
+  summary: string
+  content: string
+  citations?: Citation[]
+  artifacts?: string[]
+}
+
+export interface ReviewRecord {
+  rounds: number
+  approved: boolean
+  comments: string
+}
+
+/** GET /api/v1/tasks/{id}/result */
+export interface TaskResult {
+  task_id: string
+  status: TaskStatus
+  quality_status: QualityStatus
+  markdown: string | null
+  review: ReviewRecord | null
+  results: ResultItem[]
+  artifacts: string[]
+}
+
 export interface Stats {
   tasks: number
   completed: number
@@ -133,4 +166,11 @@ export function isTerminal(type: string): boolean {
 
 export function isTerminalStatus(status: TaskStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled'
+}
+
+export const QUALITY_LABEL: Record<QualityStatus, string> = {
+  not_evaluated: '未评估',
+  passed: '评审通过',
+  failed: '评审未通过',
+  needs_human_review: '待人工复核',
 }
