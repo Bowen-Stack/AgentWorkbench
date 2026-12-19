@@ -1,4 +1,4 @@
-import { animate } from 'framer-motion'
+import { animate, useReducedMotion } from 'framer-motion'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 const EXPO = [0.16, 1, 0.3, 1] as const
@@ -40,11 +40,17 @@ export function CountUp({
   style?: CSSProperties
 }) {
   const [display, setDisplay] = useState(value)
+  // AW3-17: honor the OS reduced-motion setting instead of animating numbers.
+  const reduceMotion = useReducedMotion()
   // Transition from the last shown value, not from 0: live telemetry refetches
   // every 2s and a reset-to-zero sweep makes running numbers unreadable.
   const fromRef = useRef(value)
 
   useEffect(() => {
+    if (reduceMotion) {
+      fromRef.current = value
+      return
+    }
     const controls = animate(fromRef.current, value, {
       duration,
       ease: EXPO,
@@ -54,9 +60,10 @@ export function CountUp({
       },
     })
     return () => controls.stop()
-  }, [value, duration])
+  }, [value, duration, reduceMotion])
 
-  const formatted = display.toLocaleString(undefined, {
+  const shown = reduceMotion ? value : display
+  const formatted = shown.toLocaleString(undefined, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })

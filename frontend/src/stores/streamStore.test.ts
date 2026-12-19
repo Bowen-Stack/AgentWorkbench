@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AgentEvent } from '../lib/types'
-import { useStreamStore } from './streamStore'
+import { MAX_STREAM_EVENTS, useStreamStore } from './streamStore'
 
 function event(seq: number, type = 'agent.step'): AgentEvent {
   return {
@@ -62,6 +62,15 @@ describe('streamStore.append', () => {
   it('does not flag terminal for non-terminal events', () => {
     state().append([event(1, 'agent.completed')])
     expect(state().terminal).toBe(false)
+  })
+
+  it('caps the retained list so long runs do not grow memory or copy cost', () => {
+    const batch = Array.from({ length: MAX_STREAM_EVENTS + 500 }, (_, i) => event(i + 1))
+    state().append(batch)
+    expect(state().events).toHaveLength(MAX_STREAM_EVENTS)
+    expect(state().events[0].seq).toBe(501)
+    expect(state().events[state().events.length - 1].seq).toBe(MAX_STREAM_EVENTS + 500)
+    expect(state().lastSeq).toBe(MAX_STREAM_EVENTS + 500)
   })
 })
 

@@ -4,6 +4,12 @@ import { isTerminal } from '../lib/types'
 
 export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
+/**
+ * AW3-12: bound the in-memory event list so a long-running task cannot make
+ * every append copy an ever-growing array. The UI only shows a recent window.
+ */
+export const MAX_STREAM_EVENTS = 2000
+
 interface StreamState {
   connection: ConnectionState
   events: AgentEvent[]
@@ -44,9 +50,11 @@ export const useStreamStore = create<StreamState>((set) => ({
         return e.seq > prev + 1
       })
       const events = [...state.events, ...fresh]
+      const capped =
+        events.length > MAX_STREAM_EVENTS ? events.slice(events.length - MAX_STREAM_EVENTS) : events
       const lastSeq = fresh[fresh.length - 1].seq
       return {
-        events,
+        events: capped,
         lastSeq,
         gap: state.gap || hasGap,
         terminal: state.terminal || fresh.some((e) => isTerminal(e.type)),
