@@ -9,15 +9,18 @@ import { useStreamStore } from '../stores/streamStore'
  * spec-compliant SSE consumption (see lib/sse.ts). Parse failures are
  * logged and skipped instead of killing the stream; connection errors are
  * surfaced through streamStore.error and retried with exponential backoff;
- * the reader is cancelled once a terminal event arrives.
+ * the reader is cancelled once a terminal event arrives. Events parsed from
+ * one chunk are flushed to the store as a batch, and auth/not-found responses
+ * stop the retry loop instead of hammering the endpoint.
  */
-export function useSSE(taskId: string | undefined): void {
+export function useSSE(taskId: string | undefined, enabled = true): void {
   const reset = useStreamStore((s) => s.reset)
   const reconnectCounter = useStreamStore((s) => s.reconnectCounter)
 
   useEffect(() => {
     if (!taskId) return
     reset()
+    if (!enabled) return
     const controller = new AbortController()
     let cancelled = false
     let attempt = 0
@@ -38,6 +41,11 @@ export function useSSE(taskId: string | undefined): void {
           headers,
           signal: controller.signal,
         })
+        if (response.status === 401 || response.status === 404) {
+          store.setError(`SSE ${response.status}`)
+          store.setConnection('closed')
+          return
+        }
         if (!response.ok || !response.body) throw new Error(`SSE ${response.status}`)
         useStreamStore.getState().setConnection('open')
         useStreamStore.getState().setError(null)
@@ -46,6 +54,14 @@ export function useSSE(taskId: string | undefined): void {
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let terminalSeen = false
+        const pending: AgentEvent[] = []
+        let scheduled = false
+        const flushPending = (): void => {
+          scheduled = false
+          if (pending.length === 0) return
+          const batch = pending.splice(0, pending.length)
+          useStreamStore.getState().append(batch)
+        }
         const parser = new SSEParser((message) => {
           let event: AgentEvent
           try {
@@ -54,8 +70,12 @@ export function useSSE(taskId: string | undefined): void {
             console.warn('SSE: skipping unparseable event', error)
             return
           }
-          useStreamStore.getState().append([event])
+          pending.push(event)
           if (isTerminal(event.type)) terminalSeen = true
+          if (!scheduled) {
+            scheduled = true
+            queueMicrotask(flushPending)
+          }
         })
         for (;;) {
           const { done, value } = await reader.read()
@@ -63,12 +83,14 @@ export function useSSE(taskId: string | undefined): void {
           parser.feed(decoder.decode(value, { stream: true }))
           if (parser.retryMs !== undefined) retryBaseMs = parser.retryMs
           if (terminalSeen) {
+            flushPending()
             await reader.cancel()
             useStreamStore.getState().setConnection('closed')
             return
           }
         }
         parser.finish()
+        flushPending()
         if (terminalSeen) {
           useStreamStore.getState().setConnection('closed')
           return
@@ -97,5 +119,5 @@ export function useSSE(taskId: string | undefined): void {
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [taskId, reset, reconnectCounter])
+  }, [taskId, reset, reconnectCounter, enabled])
 }

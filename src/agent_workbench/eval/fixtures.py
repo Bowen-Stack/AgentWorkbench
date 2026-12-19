@@ -20,7 +20,9 @@ def serve_pages(pages: dict[str, str]) -> Iterator[str]:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            body = by_path.get(self.path)
+            # Lookup ignores query strings: models sometimes append tracking or
+            # cache-busting parameters to fixture URLs (AW-N2).
+            body = by_path.get(urlparse(self.path).path)
             if body is None:
                 self.send_error(404)
                 return

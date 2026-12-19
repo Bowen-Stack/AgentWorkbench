@@ -1,6 +1,6 @@
 # 本地验证记录（AgentWorkbench）
 
-> 最近更新：2026-12-18（GMT+8）
+> 最近更新：2026-12-20（GMT+8）
 > 环境：Windows 11 / Python 3.14.7（仓库 `.venv`）/ Node 22 / Docker 29.8.0
 
 本文件记录本机实际执行过的命令与结果，以及未执行项与常见故障排查。所有数字均为本机实测。
@@ -9,12 +9,13 @@
 
 | 范围 | 命令 | 结果 |
 |---|---|---|
-| 后端全量 + 覆盖率 | `.venv/Scripts/python.exe -m pytest backend/tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85` | 535 passed, 1 skipped，总覆盖率 89.28%（94.2s） |
+| 后端全量 + 覆盖率 | `.venv/Scripts/python.exe -m pytest backend/tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85` | 536 passed, 1 skipped，总覆盖率 89.30%（65.1s） |
 | 静态检查 | `.venv/Scripts/python.exe -m ruff check src backend/tests` | All checks passed |
 | 严格类型检查 | `.venv/Scripts/python.exe -m mypy --strict src/agent_workbench` | Success: no issues found in 92 source files |
-| 前端单元测试 | `cd frontend && npm run test` | 11 files / 91 tests passed（28.5s） |
-| 前端 E2E | `cd frontend && npx playwright test` | 4 passed（38.2s） |
-| Docker Compose 全栈 | `docker compose -f ops/docker-compose.yml up -d` | app + sandbox-daemon 运行，exit 0；`/healthz`、`/readyz` 200，SPA 200 |
+| 前端单元测试 | `cd frontend && npm run test` | 13 files / 137 tests passed（约 4.6s） |
+| 前端 E2E + 无障碍 | `cd frontend && npx playwright test` | 8 passed（15.4s；独立端口 18080/15173、临时数据目录、MockProvider、假浏览器） |
+| 镜像构建 | `docker build -t agentworkbench:verify .` | 构建成功；容器内以 uid 10001 启动 Chromium 并渲染成功（`PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`） |
+| Compose 校验 | `AW_API_KEY=dummy docker compose -f ops/docker-compose.yml config -q` | 通过（仅校验，未启动本机服务） |
 | 真模型对照 | `python -m agent_workbench.eval --compare`（deepseek-chat） | native `taskSuccess` 10/12、json 4/12；`runErrors` 为空；详见 `docs/EVAL.md` §3.4 |
 
 真模型对照记录：`docs/eval-runs/compare-20261218T102420Z-deepseek-chat.json`（现场产物在
@@ -33,16 +34,16 @@
 ## 3. 本地最小验证步骤
 
 ```powershell
-.venv\Scripts\python.exe -m pytest backend\tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85   # 535 passed, 1 skipped，约 95s
+.venv\Scripts\python.exe -m pytest backend\tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85   # 536 passed, 1 skipped，约 65s
 .venv\Scripts\python.exe -m ruff check src backend\tests
 .venv\Scripts\python.exe -m mypy --strict src\agent_workbench
 
 cd frontend
-npm run test         # 91 passed
-npx playwright test  # 4 passed（自带 uvicorn + vite webServer）
+npm run test         # 13 files / 137 passed
+npx playwright test  # 8 passed（独立端口 + 临时数据目录；不复用本机 8000 服务）
 
 cd ..
-$env:AW_API_KEY='<local-key>'; $env:AW_IMAGE_TAG='0.1.1'
+$env:AW_API_KEY='<local-key>'; $env:AW_IMAGE_TAG='0.1.2'
 docker compose -f ops/docker-compose.yml up -d
 ```
 
@@ -61,7 +62,7 @@ $env:AW_LLM_API_KEY=$env:DEEPSEEK_API_KEY; $env:AW_LLM_MODEL='deepseek-chat'
 
 - **Compose 报 `invalid reference format: repository name must be lowercase`**：镜像名大写；使用小写 `ghcr.io/bowen-stack/agentworkbench`。
 - **非回环绑定被拒**：未配置 `AW_LLM_API_KEY` 时必须回环地址或显式 `AW_ALLOW_MOCK=true`；容器绑定 `0.0.0.0` 必须同时提供 `AW_API_KEY`。
-- **`sandbox.run_python` 报 Docker 不可用**：`AW_SANDBOX_MODE=docker` 需要可连通的 sandbox daemon（compose 内置 rootless dind 的 `DOCKER_HOST`）；不要用 `AW_SANDBOX_MODE=local` 跑真实模型。
+- **`sandbox.run_python` 报 Docker 不可用**：`AW_SANDBOX_MODE=docker` 需要可连通的 sandbox daemon（compose 内置 rootless dind 的 `DOCKER_HOST`）；不要用 `AW_SANDBOX_MODE=local` 跑真实模型。当前错误文案未区分「镜像不存在/下载失败」与「沙箱服务不可用」，排障先看 `docker compose logs sandbox-image` 与 `sandbox-daemon`（见 `docs/OPERATIONS.md` 第 9 节）。
 - **Anthropic 多工具 400**：检查请求体 `messages` 是否出现连续同角色消息（tool 结果未合并）。
 - **审批卡住/超时**：默认 `AW_APPROVAL_TIMEOUT_S=300`、`AW_APPROVAL_TIMEOUT_ACTION=fail`（fail-closed）；用 `/api/v1/tasks/{id}/approve` 决策。
 - **SSE 断线**：带 `Last-Event-ID` 头重连可从事件库补齐；终态事件不会被背压丢弃。
@@ -70,6 +71,6 @@ $env:AW_LLM_API_KEY=$env:DEEPSEEK_API_KEY; $env:AW_LLM_MODEL='deepseek-chat'
 
 ## 5. 未在本机执行
 
-- 未按 Dockerfile 从最新源码重建镜像（Docker Hub 不可达；本轮用本机已有的 `ops-app` 镜像重打 tag 验证编排与路由，镜像内容早于最近源码改动）。
+- 本轮已按 Dockerfile 从最新源码重建镜像并验证容器内 Chromium；未使用 compose 重建并启动完整全栈（避免操作本机正在运行的服务容器）。
 - 未复跑 `--nightly` 与 `--cross-task` 真模型评测。
 - `make coverage` 中的分模块覆盖率门槛由 CI 执行；本地只跑总覆盖率门槛（85%）。

@@ -153,6 +153,16 @@ def test_serve_pages_roundtrip() -> None:
         assert httpx.get(f"{base}/missing").status_code == 404
 
 
+def test_serve_pages_ignores_query_parameters() -> None:
+    """AW-N2: a model may append query params when fetching a fixture page."""
+    with serve_pages({"https://example.com/x": "<p>伺服内容</p>"}) as base:
+        for query in ("?utm_source=model", "?a=1&b=2"):
+            resp = httpx.get(f"{base}/x{query}")
+            assert resp.status_code == 200
+            assert "伺服内容" in resp.text
+        assert httpx.get(f"{base}/missing?utm_source=model").status_code == 404
+
+
 def test_cleanup_eval_artifacts_retention(tmp_path: Path) -> None:
     now = time.time()
     for i in range(7):

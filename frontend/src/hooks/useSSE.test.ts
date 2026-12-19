@@ -181,6 +181,28 @@ describe('useSSE', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it.each([401, 404])('stops retrying on fatal SSE status %s', async (status) => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn().mockResolvedValue(streamResponse([], status))
+    vi.stubGlobal('fetch', fetchMock)
+    renderHook(() => useSSE('t1'))
+    await flush()
+    expect(state().connection).toBe('closed')
+    expect(state().error).toBe(`SSE ${status}`)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not connect while disabled', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    renderHook(() => useSSE('t1', false))
+    await flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('does not reconnect once a terminal event was seen', async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn().mockResolvedValue(streamResponse([frame(event(1, 'task.failed'))]))

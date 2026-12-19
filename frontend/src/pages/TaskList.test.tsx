@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { api } from '../lib/api'
-import type { Stats } from '../lib/types'
+import type { Stats, Task } from '../lib/types'
 import { TaskList } from './TaskList'
 
 const EMPTY_STATS: Stats = {
@@ -16,6 +16,7 @@ const EMPTY_STATS: Stats = {
   events: 0,
   tool_calls: 0,
   injections: 0,
+  egress_blocked: 0,
   approvals: 0,
   per_agent: {},
   latencies: [],
@@ -24,6 +25,9 @@ const EMPTY_STATS: Stats = {
   budget_tokens: 200_000,
   max_steps: 20,
   concurrency: 2,
+  llm: { calls: 0, tokens: 0, avg_ms: 0, max_ms: 0, recent: [] },
+  cost_per_1k_tokens: 0,
+  cost_estimate: 0,
 }
 
 function renderTaskList() {
@@ -58,6 +62,84 @@ describe('TaskList empty state', () => {
     expect(screen.getAllByText(/暂无任务/).length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText(/等待遥测/).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/暂无延迟采样/)).toBeInTheDocument()
+    vi.restoreAllMocks()
+  })
+})
+
+function makeTask(overrides: Partial<Task>): Task {
+  return {
+    id: 't1',
+    title: '调研任务',
+    goal: '调研',
+    mode: 'research',
+    status: 'completed',
+    quality_status: 'not_evaluated',
+    created_at: '2026-11-26T00:00:00Z',
+    updated_at: '2026-11-26T00:00:00Z',
+    ...overrides,
+  }
+}
+
+describe('TaskList task flow (AW-17)', () => {
+  it('starts a newly created task automatically and matches copy to the selected mode', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([])
+    vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+    const task = makeTask({ status: 'pending' })
+    const createSpy = vi.spyOn(api, 'createTask').mockResolvedValue(task)
+    const startSpy = vi.spyOn(api, 'startTask').mockResolvedValue({ ...task, status: 'running' })
+    renderTaskList()
+    fireEvent.change(screen.getByLabelText('任务模式'), { target: { value: 'run' } })
+    expect(screen.getByRole('button', { name: '创建并开始单 Agent 任务' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /开始研究任务/ })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('研究目标'), { target: { value: '分析一份数据' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建并开始单 Agent 任务' }))
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith({
+        title: '分析一份数据',
+        goal: '分析一份数据',
+        mode: 'run',
+      }),
+    )
+    await waitFor(() => expect(startSpy).toHaveBeenCalledWith('t1'))
+    vi.restoreAllMocks()
+  })
+
+  it('deletes a finished task only after a second confirmation', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([makeTask({ id: 'done1', title: '已结束任务' })])
+    vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+    const deleteSpy = vi.spyOn(api, 'deleteTask').mockResolvedValue({ status: 'deleted' })
+    renderTaskList()
+    await waitFor(() => expect(screen.getByText('已结束任务')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '删除任务 已结束任务' }))
+    expect(deleteSpy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('done1'))
+    vi.restoreAllMocks()
+  })
+
+  it('labels filters with the exact condition and notes they apply to the current page', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([
+      makeTask({
+        id: 'r1',
+        title: '多 Agent 调研',
+        mode: 'research',
+        created_at: '2026-11-26T02:00:00Z',
+      }),
+      makeTask({
+        id: 's1',
+        title: '单 Agent 执行',
+        mode: 'run',
+        created_at: '2026-11-26T01:00:00Z',
+      }),
+    ])
+    vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+    renderTaskList()
+    await waitFor(() => expect(screen.getByText('多 Agent 调研')).toBeInTheDocument())
+    expect(screen.getByTestId('filter-scope-note')).toHaveTextContent('仅作用于当前页')
+    expect(screen.getByRole('columnheader', { name: '操作' })).toHaveAttribute('scope', 'col')
+    fireEvent.click(screen.getByRole('button', { name: '单 Agent (run)' }))
+    expect(screen.getByText('单 Agent 执行')).toBeInTheDocument()
+    expect(screen.queryByText('多 Agent 调研')).not.toBeInTheDocument()
     vi.restoreAllMocks()
   })
 })

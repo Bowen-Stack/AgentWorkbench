@@ -7,7 +7,7 @@
 
 ## 1. 定位与目标
 
-端到端多 Agent 研究工作台：自研编排循环，多 Agent 协作完成调研、浏览器操作、代码执行与报告生成。
+多 Agent 研究与评测平台：自研编排循环，内置角色（Supervisor / Researcher / Coder / Reviewer）协作完成调研、浏览器操作、代码执行与报告生成与评测。产品定位为单实例部署、单用户口径，不支持用户自定义 Agent，没有多用户体系。
 
 - §1.1 单进程模型：唯一常驻业务进程是 FastAPI（`src/agent_workbench/api/main.py`），编排核心只活在这里。
 - §1.2 离线优先：未配置 LLM 时全链路走 MockProvider，可确定性跑通与回放。
@@ -20,7 +20,7 @@
 
 | 包 | 范围 | 用途 |
 |---|---|---|
-| openai | >=1.40,<2 | OpenAI 兼容端点适配 |
+| openai | >=1.40,<4 | OpenAI 兼容端点适配 |
 | pydantic / pydantic-settings | >=2.7,<3 / >=2.3,<3 | 协议模型与配置校验 |
 | fastapi / uvicorn / sse-starlette | >=0.111,<1 / >=0.30,<1 / >=2.1,<3 | HTTP + SSE |
 | beautifulsoup4 / lxml | >=4.12,<5 / >=5.2,<7 | HTML 净化真解析器（SEC-12） |
@@ -29,15 +29,16 @@
 | aiosqlite | >=0.20,<1 | checkpoint / 任务仓库 |
 | playwright（extra `browser`） | >=1.45,<2 | 只读无头浏览器 |
 | docker（extra `sandbox`） | >=7,<8 | 禁网沙箱 |
-| opentelemetry-api/sdk/otlp-http（extra `otel`） | >=1.25,<2 | 可选追踪与 OTLP 导出 |
-| dev（含上界） | pytest<10 / pytest-asyncio<2 / pytest-cov<8 / respx<1 / ruff<1 / mypy<3 / import-linter<3 | 测试与门禁 |
+| opentelemetry-api/sdk/otlp-proto-http（extra `otel`） | >=1.25,<2 | 可选追踪与 OTLP 导出 |
+| langgraph（extra `compare`） | >=1.0,<2 | LangGraph 对照评测 |
+| dev（含上界） | pytest>=8.2,<10 / pytest-asyncio>=0.23,<2 / pytest-cov>=5,<8 / respx>=0.21,<1 / ruff>=0.5,<1 / mypy>=2.4,<3 / import-linter>=2,<3 | 测试与门禁 |
 
 **可复现性（DEP-02）**：`uv.lock` 为唯一解析来源；CI 与镜像用 `uv export --frozen` 导出安装。
 **按需安装（DEP-03）**：`pip install -e ".[dev]"` 含全部 extras；最小安装仅核心依赖，
 启动时按配置检查缺失并提示 `pip install 'agent-workbench[browser|sandbox|otel]'`。
 
-前端：React 18 + Vite 8 + Tailwind 3 + TanStack Query 5 + Zustand 4 + react-router-dom 7 +
-recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已作为死依赖清除）。
+前端：React 18 + TypeScript + Vite 8 + Tailwind CSS 4 + TanStack Query 5 + Zustand 5 +
+react-router-dom 7 + recharts 3 + framer-motion 14 + react-markdown 10（three/@react-three/fiber 与 @xyflow/react 已作为死依赖清除）。
 测试：Vitest + Testing Library + Playwright e2e + axe 无障碍扫描。
 
 ## 5. 编排核心
@@ -80,7 +81,7 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 
 - §9 六层防线 L1–L6 与威胁模型：见 SECURITY.md。
 - §9.2 关键实现：L2 只读浏览器 + 统一 URL 策略（`src/agent_workbench/security/url_policy.py`，P0 SEC-01/02：
-  http/https only、DNS 后拒内网/保留地址、CDP Fetch 逐请求拦截含重定向链）；
+  http/https only、DNS 后拒内网/保留地址、出网端口白名单，浏览器请求统一经仅本机监听的固定出口代理 PinnedEgressProxy，代理重新校验并把连接固定到已校验数字 IP，覆盖重定向与子资源）；
   L3 fail-closed 审批（`src/agent_workbench/core/approval.py`，载荷带脱敏参数与真实风险等级，P0 SEC-04）；
   L6 每任务沙箱（`src/agent_workbench/tools/sandbox/runner.py`，task_id 32 位十六进制校验，P0 SEC-03）。
 - §9.3 安全回归：INJ-01~05 离线用例（`backend/tests/test_security.py` 等）；INJ-06 属 SEC-10（P1）。
@@ -109,7 +110,7 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 
 - local 沙箱模式无禁网与文件系统隔离，仅用于无 Docker 的开发验证；配置真实 LLM key 时默认拒绝
   （P0 SEC-07，`AW_ALLOW_INSECURE_SANDBOX=true` 显式豁免）。
-- 出网检测是启发式，存在误报（SEC-11，P2）；HTML 净化依赖正则，存在绕过（SEC-12，P2）。
+- 出网检测是启发式且只识别密钥形态与高熵字符串，存在误报/漏报，不做 PII 掩码（SEC-11）；HTML 净化使用 `bs4 + lxml` 解析器（SEC-12 已关闭）。
 - Docker 调用在 `asyncio.to_thread` 中，取消协程不会中断线程内调用（跑到自身超时为止）。
 - 交互式浏览、DAG 画布：**未实现**，属 P3 决策（FUNC-12）。
 - token 级流式输出：已实现 `generate_stream` + `agent.stream` 事件（ADR-0014，2026-11-28）。
@@ -117,7 +118,7 @@ recharts 3 + framer-motion 11（three/@react-three/fiber 与 @xyflow/react 已�
 ## 附录 A · 环境变量
 
 完整表与默认值见 OPERATIONS.md 第 4 节（唯一权威来源）；`AW_` 前缀，pydantic-settings 校验，
-env 文件加载顺序 `ops/env/local.env` → `.env`，空值视为未设置，未知变量拒绝启动（P0 FUNC-06/REL-05）。
+env 文件加载顺序 OS 环境变量 > `.env` > `ops/env/local.env`（后者优先级更高），空值视为未设置，未知变量拒绝启动（P0 FUNC-06/REL-05）。
 
 ## 附录 C · 章节对照表
 

@@ -1,12 +1,12 @@
 import { useMemo } from 'react'
 import { AGENT_COLORS } from '../lib/agents'
+import type { TaskMode } from '../lib/types'
 
 /**
- * The signature move: the multi-agent pipeline drawn as a transit network.
- * Stations are the value chain (规划→采集→执行→评审→定稿); each segment is
- * the line of the agent doing the work; interchanges are handoffs. Lines bend
- * only at 45/90°. On TaskDetail a train dot rides the path driven by real SSE
- * progress; on the home overview it is a static, always-true mechanism map.
+ * The signature move: the pipeline drawn as a transit network.
+ * Research mode shows the multi-agent value chain (规划→采集→执行→评审→定稿);
+ * single-agent `run` mode has no reviewer/coder phases, so it uses a three-stop
+ * line (目标→工具循环→回答) instead of faking the five research stages.
  */
 
 interface Station {
@@ -16,22 +16,6 @@ interface Station {
   labelDy: number
 }
 
-const STATIONS: Station[] = [
-  { x: 70, y: 200, label: '规划', labelDy: 34 },
-  { x: 210, y: 200, label: '采集', labelDy: 34 },
-  { x: 320, y: 90, label: '执行', labelDy: -16 },
-  { x: 470, y: 90, label: '评审', labelDy: -16 },
-  { x: 580, y: 200, label: '定稿', labelDy: 34 },
-]
-
-/** Segment line ink = the agent responsible for the work toward the next station. */
-const SEGMENT_COLORS = [
-  AGENT_COLORS.researcher,
-  AGENT_COLORS.coder,
-  AGENT_COLORS.reviewer,
-  AGENT_COLORS.supervisor,
-]
-
 interface Segment {
   d: string
   color: string
@@ -40,14 +24,39 @@ interface Segment {
   to: Station
 }
 
-function buildSegments(): Segment[] {
+const RESEARCH_STATIONS: Station[] = [
+  { x: 70, y: 200, label: '规划', labelDy: 34 },
+  { x: 210, y: 200, label: '采集', labelDy: 34 },
+  { x: 320, y: 90, label: '执行', labelDy: -16 },
+  { x: 470, y: 90, label: '评审', labelDy: -16 },
+  { x: 580, y: 200, label: '定稿', labelDy: 34 },
+]
+
+const RUN_STATIONS: Station[] = [
+  { x: 90, y: 190, label: '目标', labelDy: 34 },
+  { x: 325, y: 115, label: '工具循环', labelDy: -16 },
+  { x: 560, y: 190, label: '回答', labelDy: 34 },
+]
+
+/** Segment line ink = the agent responsible for the work toward the next station. */
+const RESEARCH_COLORS = [
+  AGENT_COLORS.researcher,
+  AGENT_COLORS.coder,
+  AGENT_COLORS.reviewer,
+  AGENT_COLORS.supervisor,
+]
+const RUN_COLORS = ['#5B93FF', AGENT_COLORS.supervisor]
+
+const ENDPOINT_INDEXES = new Set([0, 4])
+
+function buildSegments(stations: Station[], colors: string[]): Segment[] {
   const segs: Segment[] = []
-  for (let i = 0; i < STATIONS.length - 1; i++) {
-    const from = STATIONS[i]
-    const to = STATIONS[i + 1]
+  for (let i = 0; i < stations.length - 1; i++) {
+    const from = stations[i]
+    const to = stations[i + 1]
     segs.push({
       d: `M ${from.x} ${from.y} L ${to.x} ${to.y}`,
-      color: SEGMENT_COLORS[i],
+      color: colors[i % colors.length],
       length: Math.hypot(to.x - from.x, to.y - from.y),
       from,
       to,
@@ -57,6 +66,7 @@ function buildSegments(): Segment[] {
 }
 
 function pointAt(segments: Segment[], t: number): { x: number; y: number } {
+  if (segments.length === 0) return { x: 0, y: 0 }
   const total = segments.reduce((sum, s) => sum + s.length, 0)
   let dist = Math.max(0, Math.min(1, t)) * total
   for (const s of segments) {
@@ -74,43 +84,57 @@ export function TransitDiagram({
   progress = 0,
   running = false,
   showTrain = false,
+  mode = 'research',
   className = '',
 }: {
   progress?: number
   running?: boolean
   showTrain?: boolean
+  mode?: TaskMode
   className?: string
 }) {
-  const segments = useMemo(() => buildSegments(), [])
+  const isRun = mode === 'run'
+  const stations = isRun ? RUN_STATIONS : RESEARCH_STATIONS
+  const colors = isRun ? RUN_COLORS : RESEARCH_COLORS
+  const segments = useMemo(
+    () =>
+      buildSegments(isRun ? RUN_STATIONS : RESEARCH_STATIONS, isRun ? RUN_COLORS : RESEARCH_COLORS),
+    [isRun],
+  )
   const train = useMemo(() => pointAt(segments, progress), [segments, progress])
   const trainColor =
-    SEGMENT_COLORS[
-      Math.min(SEGMENT_COLORS.length - 1, Math.floor(progress * SEGMENT_COLORS.length))
-    ]
+    colors[Math.min(colors.length - 1, Math.floor(progress * colors.length))] ?? colors[0]
 
   return (
     <svg
       viewBox="0 0 650 260"
       className={`transit-map ${className}`}
       role="img"
-      aria-label="多 Agent 行车图：规划、采集、执行、评审、定稿五站，四条线路在换乘站交接"
+      aria-label={
+        isRun
+          ? '单 Agent 行车图：目标、工具循环、回答三站'
+          : '多 Agent 行车图：规划、采集、执行、评审、定稿五站，四条线路在换乘站交接'
+      }
     >
       {segments.map((s, i) => (
         <path key={i} className="line" d={s.d} stroke={s.color} />
       ))}
-      {STATIONS.map((s, i) => (
-        <g key={s.label}>
-          <circle
-            className={i === 0 || i === STATIONS.length - 1 ? 'station' : 'interchange'}
-            cx={s.x}
-            cy={s.y}
-            r={i === 0 || i === STATIONS.length - 1 ? 7 : 9}
-          />
-          <text className="station-label" x={s.x} y={s.y + s.labelDy} textAnchor="middle">
-            {s.label}
-          </text>
-        </g>
-      ))}
+      {stations.map((s, i) => {
+        const endpoint = isRun ? i === 0 || i === stations.length - 1 : ENDPOINT_INDEXES.has(i)
+        return (
+          <g key={s.label}>
+            <circle
+              className={endpoint ? 'station' : 'interchange'}
+              cx={s.x}
+              cy={s.y}
+              r={endpoint ? 7 : 9}
+            />
+            <text className="station-label" x={s.x} y={s.y + s.labelDy} textAnchor="middle">
+              {s.label}
+            </text>
+          </g>
+        )
+      })}
       {showTrain && (
         <g
           style={{

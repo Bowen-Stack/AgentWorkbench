@@ -29,6 +29,17 @@ RUN python -m pip install --no-cache-dir --upgrade pip setuptools \
     && uv export --frozen --no-hashes --all-extras -o requirements.lock \
     && pip install --no-cache-dir -r requirements.lock \
     && pip install --no-cache-dir . --no-deps
+# 真实浏览器（生产默认 AW_BROWSER_MODE=playwright）：安装 Chromium 及其系统依赖。
+# Playwright CLI 自带的 Node 驱动需要 libatomic1（slim 基础镜像未包含），
+# 先安装它，再由 `playwright install --with-deps` 安装其余系统库与 Chromium。
+# 浏览器下载与 apt 安装需要构建期联网；路径固定到 /ms-playwright 并对非 root 用户可读。
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN python -m playwright install --with-deps chromium \
+    && chmod -R a+rX /ms-playwright \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=frontend /fe/dist ./frontend/dist
 # L22：以非 root 用户运行（容器内建用户 + 数据目录写入权限）。
 # 必须显式创建 /app/artifacts 并 chown：docker-compose 把命名卷挂到该路径，

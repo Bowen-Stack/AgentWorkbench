@@ -205,3 +205,108 @@ describe('token streaming (P3 §4)', () => {
     expect(screen.getByText('第二段')).toBeInTheDocument()
   })
 })
+
+describe('event presentation (AW-13 / AW3-12)', () => {
+  it('shows Chinese event labels and keeps the raw event name as a tooltip', () => {
+    const events = [
+      {
+        id: 'e1',
+        task_id: 't1',
+        type: 'agent.step',
+        agent: 'researcher',
+        seq: 1,
+        ts: '2026-11-26T00:00:00Z',
+        payload: { step: 1, content: '检索完成' },
+      },
+    ]
+    render(<EventStream taskId="t1" events={events} />)
+    const label = screen.getByText('模型思考')
+    expect(label).toBeInTheDocument()
+    expect(label.closest('[title="agent.step"]')).not.toBeNull()
+  })
+
+  it('shows failure reasons and token budget overrun details', () => {
+    const events: AgentEvent[] = [
+      {
+        id: 'e1',
+        task_id: 't1',
+        type: 'budget.exceeded',
+        agent: 'supervisor',
+        seq: 1,
+        ts: '2026-11-26T00:00:00Z',
+        payload: { tokens_used: 15000, budget_tokens: 10000 },
+      },
+      {
+        id: 'e2',
+        task_id: 't1',
+        type: 'agent.failed',
+        agent: 'coder',
+        seq: 2,
+        ts: '2026-11-26T00:00:01Z',
+        payload: { error: 'sandbox crashed' },
+      },
+      {
+        id: 'e3',
+        task_id: 't1',
+        type: 'task.failed',
+        agent: null,
+        seq: 3,
+        ts: '2026-11-26T00:00:02Z',
+        payload: { error: 'budget exceeded' },
+      },
+    ]
+    render(<EventStream taskId="t1" events={events} />)
+    expect(screen.getByText(/预算超限 · 已用 15000 \/ 上限 10000 tokens/)).toBeInTheDocument()
+    expect(screen.getByText(/执行失败 · sandbox crashed/)).toBeInTheDocument()
+    expect(screen.getByText(/任务失败 · budget exceeded/)).toBeInTheDocument()
+  })
+
+  it('keeps the accumulated streaming text visible after older events leave the window', () => {
+    const events: AgentEvent[] = Array.from({ length: 250 }, (_, i) => ({
+      id: `s${i + 1}`,
+      task_id: 't1',
+      type: 'agent.stream',
+      agent: 'supervisor',
+      seq: i + 1,
+      ts: '2026-11-26T00:00:00Z',
+      payload: { delta: 'x' },
+    }))
+    render(<EventStream taskId="t1" events={events} />)
+    expect(screen.getByText('x'.repeat(250))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /显示更早/ })).toBeInTheDocument()
+  })
+
+  it('pauses auto-scroll when the user scrolls up and offers a back-to-latest button', () => {
+    const events: AgentEvent[] = Array.from({ length: 5 }, (_, i) => ({
+      id: `e${i + 1}`,
+      task_id: 't1',
+      type: 'agent.step',
+      agent: 'researcher',
+      seq: i + 1,
+      ts: '2026-11-26T00:00:00Z',
+      payload: { step: i + 1, content: `msg-${i + 1}` },
+    }))
+    render(<EventStream taskId="t1" events={events} />)
+    const stream = screen.getByTestId('event-stream')
+    Object.defineProperty(stream, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(stream, 'clientHeight', { value: 200, configurable: true })
+    stream.scrollTop = 100
+    fireEvent.scroll(stream)
+    const button = screen.getByRole('button', { name: /回到最新/ })
+    expect(button).toBeInTheDocument()
+    fireEvent.click(button)
+    expect(stream.scrollTop).toBe(1000)
+    expect(screen.queryByRole('button', { name: /回到最新/ })).not.toBeInTheDocument()
+  })
+
+  it('supports keyboard access on the approval card (Escape cancels the armed state)', () => {
+    render(<EventStream taskId="t1" events={[approvalEvent()]} />)
+    const region = screen.getByRole('region', { name: /待审批操作/ })
+    expect(region).toHaveAttribute('id', 'approval-a1')
+    fireEvent.click(screen.getByRole('button', { name: '批准' }))
+    expect(screen.getByRole('button', { name: '确认批准' })).toBeInTheDocument()
+    fireEvent.keyDown(region, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: '批准' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '确认批准' })).not.toBeInTheDocument()
+  })
+})
