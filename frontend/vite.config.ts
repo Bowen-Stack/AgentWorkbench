@@ -44,7 +44,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        // e2e passes AW_PROXY_TARGET so it never depends on a developer's :8000.
+        target: process.env.AW_PROXY_TARGET ?? 'http://127.0.0.1:8000',
         changeOrigin: true,
       },
     },

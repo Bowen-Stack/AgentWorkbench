@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
@@ -15,6 +16,48 @@ const venvPython = path.join(
 // CI installs the backend into the runner's Python (no .venv); fall back to PATH python.
 const backendPython = existsSync(venvPython) ? venvPython : 'python'
 
+// AW3-11: e2e must never reuse a developer's :8000 backend or read its local env.
+// Use dedicated ports, a throwaway working/data directory, scripted mock model and
+// the fake browser so the run is hermetic and deterministic.
+const backendPort = Number(process.env.AW_E2E_BACKEND_PORT ?? 18080)
+const frontendPort = Number(process.env.AW_E2E_FRONTEND_PORT ?? 15173)
+const dataDir = mkdtempSync(path.join(os.tmpdir(), 'aw-e2e-'))
+const cleanup = (): void => {
+  try {
+    rmSync(dataDir, { recursive: true, force: true })
+  } catch {
+    /* server may still hold a file handle on Windows; temp dir is disposable */
+  }
+}
+process.once('exit', cleanup)
+process.once('SIGINT', cleanup)
+process.once('SIGTERM', cleanup)
+
+// Prefer this worktree's source over an editable install pointing at another checkout.
+const pythonPath = [path.join(repoRoot, 'src'), process.env.PYTHONPATH]
+  .filter(Boolean)
+  .join(path.delimiter)
+
+const backendEnv: Record<string, string> = {
+  PYTHONPATH: pythonPath,
+  AW_API_HOST: '127.0.0.1',
+  AW_API_PORT: String(backendPort),
+  AW_API_KEY: '',
+  AW_LLM_API_KEY: '',
+  AW_LLM_BASE_URL: '',
+  AW_LLM_MODEL: '',
+  AW_LLM_PROVIDER: 'openai',
+  AW_LLM_MODE: 'live',
+  AW_ALLOW_MOCK: 'true',
+  AW_BROWSER_MODE: 'fake',
+  AW_SANDBOX_MODE: 'local',
+  AW_ALLOW_INSECURE_SANDBOX: 'true',
+  AW_ARTIFACTS_DIR: path.join(dataDir, 'artifacts'),
+  AW_CHECKPOINT_DB: path.join(dataDir, 'artifacts', 'checkpoints.db'),
+  AW_STATE_DB: path.join(dataDir, 'artifacts', 'workbench.db'),
+  AW_LOG_LEVEL: 'WARNING',
+}
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 90_000,
@@ -22,24 +65,28 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   use: {
-    baseURL: 'http://localhost:5173',
+    baseURL: `http://127.0.0.1:${frontendPort}`,
     trace: 'on-first-retry',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      command: `"${backendPython}" -m uvicorn --factory agent_workbench.api.main:create_app --port 8000`,
-      cwd: repoRoot,
-      port: 8000,
-      reuseExistingServer: true,
+      command: `"${backendPython}" -m uvicorn --factory agent_workbench.api.main:create_app --host 127.0.0.1 --port ${backendPort}`,
+      cwd: dataDir,
+      port: backendPort,
+      reuseExistingServer: false,
       timeout: 120_000,
+      env: backendEnv,
     },
     {
-      command: 'npm run dev',
+      command: `npm run dev -- --host 127.0.0.1 --port ${frontendPort} --strictPort`,
       cwd: frontendDir,
-      port: 5173,
-      reuseExistingServer: true,
+      port: frontendPort,
+      reuseExistingServer: false,
       timeout: 120_000,
+      env: {
+        AW_PROXY_TARGET: `http://127.0.0.1:${backendPort}`,
+      },
     },
   ],
 })
