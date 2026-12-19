@@ -429,6 +429,30 @@ async def test_repository_redacts_final_output_before_persisting(tmp_path: Path)
     assert "***redacted***" in row[0]
 
 
+async def test_storage_redaction_preserves_digests_commit_urls_and_goal(
+    tmp_path: Path,
+) -> None:
+    """AW3-03：报告与任务目标中的摘要/提交地址不因落盘脱敏而变化."""
+    digest = "ab" * 32
+    commit_url = f"https://github.com/example/repo/commit/{digest}"
+    goal = f"分析提交 {commit_url} 与摘要 {digest}"
+    state = State(task=Task(title="t", goal=goal))
+    state.final_output = f"# 报告\n提交 {commit_url}\n摘要 {digest}"
+    repo = TaskRepository(tmp_path / "repo.db")
+    checkpoint = CheckpointStore(tmp_path / "ck.db")
+    await repo.save(state)
+    await checkpoint.save(state)
+
+    loaded = await repo.load(state.task.id)
+    snapshot = await checkpoint.latest(state.task.id)
+    assert loaded is not None and snapshot is not None
+    assert loaded.task.goal == goal
+    assert loaded.final_output == state.final_output
+    assert snapshot.task.goal == goal
+    assert snapshot.final_output == state.final_output
+    await repo.aclose()
+
+
 async def test_startup_marks_interrupted_and_replays_events(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     repo = TaskRepository(settings.state_db)
