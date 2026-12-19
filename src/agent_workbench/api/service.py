@@ -796,6 +796,11 @@ class TaskService:
             "budget_tokens": settings.budget_tokens,
             "max_steps": settings.max_steps,
             "concurrency": settings.concurrency,
+            # 运行模式标记（不含任何密钥）：前端据此显示模拟/降级提示条
+            "mock_llm": settings.llm_api_key is None and settings.llm_mode != "replay",
+            "browser_mode": settings.browser_mode,
+            "sandbox_mode": settings.sandbox_mode,
+            "approval_timeout_s": settings.approval_timeout_s,
             # LLM 每调用延迟/token 明细 + 成本估算
             "llm": self._c.llm_metrics.summary(),
             "cost_per_1k_tokens": settings.cost_per_1k_tokens,

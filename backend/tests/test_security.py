@@ -297,6 +297,7 @@ async def test_approval_payload_carries_arguments_and_risk(tmp_path: Path) -> No
         required = next(e for e in events if e.type is EventType.APPROVAL_REQUIRED)
         assert required.payload["risk_level"] == "high"
         assert required.payload["arguments"]["code"] == code
+        assert required.payload["timeout_s"] == 5
         decided = next(e for e in events if e.type is EventType.APPROVAL_DECIDED)
         assert decided.payload["decision"] == "approved"
         assert decided.payload["approval_id"] == request.id

@@ -53,10 +53,12 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_LLM_MODE | live | live\|record\|replay | 轨迹录制/离线回放 |
 | AW_LLM_REPLAY_FILE | artifacts/llm_replay.jsonl | 路径 | record/replay 轨迹文件 |
 | AW_LLM_STREAM_USAGE | auto | auto\|on\|off | 流式 usage 请求策略 |
+| AW_LLM_TIMEOUT_S | 120 | >0 | 单次模型调用总超时（含重试与流式读取），超时按模型不可用处理 |
 | AW_TOOL_PROTOCOL | native | native\|json | 工具调用双通道 |
 | AW_MAX_STEPS | 20 | ≥1 | 单 runner 步数上限 |
 | AW_RESEARCH_MAX_STEPS | 40 | ≥1 | 研究模式共享步数上限 |
 | AW_BUDGET_TOKENS | 200000 | >0 | token 预算 |
+| AW_BUDGET_RESERVATION_TOKENS | 1000 | ≥1 | 在途模型调用 token 预占估计（不超过剩余预算，结算多退少补） |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_MAX_CONCURRENT_TASKS | 4 | ≥1 | 全局同时运行的任务上限，超出在信号量上排队 |
 | AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复的单 IP 每分钟上限，超出 429 + Retry-After |
@@ -65,7 +67,7 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
 | AW_REPLAN_MAX_ROUNDS | 0 | 0–3 | 规划失败→受限重规划次数上限；0=关闭。评审未通过时带评审意见重规划，已完成子任务 id 语义锁定，轮次进 checkpoint |
 | AW_TOOL_RESULT_MAX_CHARS | 8000 | >0 | 单条工具结果进入上下文的字符预算 |
-| AW_CONTEXT_MAX_CHARS | 60000 | >1000 | 滚动上下文压缩阈值：历史总字符超限（或步数过半）时保首尾、摘要中间 |
+| AW_CONTEXT_MAX_CHARS | 60000 | >1000 | 滚动上下文压缩阈值：历史总字符超限时保首尾、摘要中间 |
 | AW_BROWSER_MODE | fake | fake\|playwright | 浏览器实现 |
 | AW_BROWSER_HEADLESS | true | bool | 无头 |
 | AW_BROWSER_MAX_CONTENT_CHARS | 20000 | >0 | 抓取正文截断 |
@@ -82,6 +84,7 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_CHECKPOINT_DB | artifacts/checkpoints.db | 路径 | checkpoint 数据库 |
 | AW_STATE_DB | artifacts/workbench.db | 路径 | 任务/事件持久化库（WAL + schema 版本） |
 | AW_HISTORY_LIMIT | 500 | ≥1 | 总线每任务内存历史窗口 |
+| AW_HISTORY_MAX_TASKS | 512 | ≥1 | 总线保留事件窗口的任务数上限（超出按 LRU 驱逐，回放走 EventStore） |
 | AW_SSE_QUEUE_SIZE | 256 | ≥1 | SSE 订阅队列上限，溢出丢最旧 |
 | AW_RETENTION_DAYS | 30 | ≥1 | 终态任务与产物保留天数（gc 清理） |
 | AW_MEMORY_MAX_ITEMS | 500 | ≥1 | 长期记忆单命名空间条数上限，超出淘汰最旧 |

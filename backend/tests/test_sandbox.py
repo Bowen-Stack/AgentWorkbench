@@ -301,3 +301,50 @@ async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
     assert (tmp_path / ("d" * 32) / "sandbox" / "out.txt").read_text(encoding="utf-8") == (
         "sandbox-artifact"
     )
+
+
+async def test_docker_sandbox_distinguishes_daemon_and_image_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补充需求：连接不上 Docker 与镜像缺失/下载失败给出不同明确错误."""
+    tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=5)
+
+    def no_daemon(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise docker.errors.DockerException("Error while fetching server API version")
+
+    monkeypatch.setattr(docker, "from_env", no_daemon)
+    with pytest.raises(RuntimeError, match="service is unavailable"):
+        await tool.run(task_id="e" * 32, code="print(1)")
+
+    class PingFailClient:
+        def ping(self) -> None:
+            raise docker.errors.DockerException("connection refused")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(docker, "from_env", lambda: PingFailClient())
+    with pytest.raises(RuntimeError, match="cannot connect to Docker daemon"):
+        await tool.run(task_id="e" * 32, code="print(1)")
+
+    class MissingImageClient:
+        class Images:
+            @staticmethod
+            def get(image: str) -> None:
+                raise docker.errors.ImageNotFound("not found")
+
+            @staticmethod
+            def pull(image: str) -> None:
+                raise docker.errors.APIError("pull failed: network unreachable")
+
+        images = Images()
+
+        def ping(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(docker, "from_env", lambda: MissingImageClient())
+    with pytest.raises(RuntimeError, match="image .* could not be pulled"):
+        await tool.run(task_id="e" * 32, code="print(1)")

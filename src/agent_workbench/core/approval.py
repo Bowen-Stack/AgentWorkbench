@@ -119,6 +119,8 @@ class ApprovalGate:
                 "name": call.name,
                 "risk_level": call.risk_level,
                 "arguments": _redact(call.arguments),
+                # 审批超时秒数，前端据此显示准确倒计时
+                "timeout_s": self._timeout_s,
             },
         )
 

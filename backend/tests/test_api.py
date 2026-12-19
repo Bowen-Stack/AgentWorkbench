@@ -72,6 +72,12 @@ async def test_task_lifecycle_and_sse_replay(tmp_path: Path) -> None:
             assert stats["tool_calls"] >= 1
             assert stats["per_agent"]["supervisor"]["steps"] >= 1
             assert stats["budget_tokens"] > 0
+            # 运行模式标记（供前端模拟模式提示条；不含密钥）
+            assert stats["mock_llm"] is True
+            assert stats["browser_mode"] == "fake"
+            assert stats["sandbox_mode"] == "docker"
+            assert stats["approval_timeout_s"] == 300
+            assert "api_key" not in stats and "llm_api_key" not in stats
 
 
 async def test_oversized_goal_rejected(tmp_path: Path) -> None:

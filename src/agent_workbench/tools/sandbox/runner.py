@@ -2,6 +2,9 @@
 
 docker 模式：network none / read-only + tmpfs / 内存与 CPU 上限 / no-new-privileges /
 超时 kill / 任务结束即 remove，任务间零共享。
+错误口径：daemon 连接失败报「Docker sandbox service is unavailable」；基础镜像缺失且
+拉取失败报「Docker sandbox image ... is not available and could not be pulled」，
+两者保留原始异常类型/原因，便于部署时区分网络/镜像问题。
 local 模式（AW_SANDBOX_MODE=local，能力降级声明）：subprocess + 超时杀进程树
 （Windows taskkill /T，POSIX 进程组 killpg）并回收管道，
 无禁网与文件系统隔离——仅用于无 Docker 环境的开发验证。
@@ -218,7 +221,24 @@ class SandboxRunPythonTool(Tool):
     ) -> str:
         import docker  # 无官方 stub，由 pyproject [tool.mypy.overrides] ignore_missing_imports 处理
 
-        client = docker.from_env()
+        try:
+            client = docker.from_env()
+        except Exception as exc:  # noqa: BLE001 -- docker 客户端初始化失败即服务不可用
+            raise RuntimeError(
+                "Docker sandbox service is unavailable (cannot connect to Docker daemon): "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        ping = getattr(client, "ping", None)
+        if callable(ping):
+            try:
+                ping()
+            except Exception as exc:  # noqa: BLE001 -- 连接 daemon 失败归类为服务不可用
+                with suppress(Exception):
+                    client.close()
+                raise RuntimeError(
+                    "Docker sandbox service is unavailable (cannot connect to Docker daemon): "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
         container = None
         volume = None
         exit_code: int | None = None
@@ -229,7 +249,18 @@ class SandboxRunPythonTool(Tool):
             try:
                 client.images.get(self._image)
             except docker.errors.ImageNotFound:
-                client.images.pull(self._image)
+                try:
+                    client.images.pull(self._image)
+                except Exception as pull_exc:  # noqa: BLE001 -- 拉取失败单独归类为镜像不可用
+                    raise RuntimeError(
+                        f"Docker sandbox image '{self._image}' is not available locally "
+                        f"and could not be pulled: {type(pull_exc).__name__}: {pull_exc}"
+                    ) from pull_exc
+            except docker.errors.DockerException as exc:
+                raise RuntimeError(
+                    "Docker sandbox service is unavailable (cannot connect to Docker daemon): "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
             # Per-task anonymous-style volume: no host bind path is exposed to the daemon,
             # and the root filesystem can stay read-only.
             volume_name = f"aw-sandbox-{uuid4().hex}"
@@ -280,11 +311,16 @@ class SandboxRunPythonTool(Tool):
             _copy_sandbox_output(container, workdir)
         except _SandboxCancelled:
             raise
+        except docker.errors.ImageNotFound as exc:
+            raise RuntimeError(
+                f"Docker sandbox image '{self._image}' is not available: {exc}"
+            ) from exc
         except docker.errors.DockerException as exc:
             if cancel_event is not None and cancel_event.is_set():
                 raise _SandboxCancelled() from exc
             raise RuntimeError(
-                "Docker sandbox is unavailable; refusing to fall back to unsandboxed execution"
+                "Docker sandbox service is unavailable (Docker daemon or sandbox API error); "
+                f"refusing to fall back to unsandboxed execution: {type(exc).__name__}: {exc}"
             ) from exc
         finally:
             active_error = sys.exc_info()[1]
