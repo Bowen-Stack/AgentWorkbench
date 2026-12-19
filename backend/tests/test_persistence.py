@@ -704,6 +704,7 @@ async def test_resume_discards_stale_approval_and_reissues(tmp_path: Path) -> No
 
         await _wait_for(_completed)
         assert await repo.load_approvals() == []
+    await repo.aclose()
 
 
 async def test_http_cancel_then_resume_same_process(tmp_path: Path) -> None:
@@ -1331,6 +1332,7 @@ async def test_restarted_interrupted_approval_is_rejected_and_cleaned(tmp_path: 
         assert "resume" in resp.json()["detail"]
         assert await repo.load_approvals() == []
         assert app.state.gate.pending_requests(state.task.id) == []
+    await repo.aclose()
 
 
 async def test_large_serialization_and_file_io_run_off_event_loop(  # noqa: PLR0915
