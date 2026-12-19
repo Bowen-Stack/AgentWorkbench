@@ -10,6 +10,9 @@ TimedProvider 透明计量每次 LLM 调用延迟/tokens，/stats 暴露明细�
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -57,6 +60,38 @@ logger = structlog.get_logger()
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 _FINALIZE_ATTEMPTS = 3
+_TASK_ID_RE = re.compile(r"[0-9a-f]{32}")
+_TRACE_TAIL_CHUNK = 65536
+
+
+def _trace_max_seq(path: Path) -> int:
+    """从 trace.jsonl 尾部向前读取最大 seq（容忍末尾半行/损坏行）."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            position = fh.tell()
+            buffer = b""
+            while position > 0:
+                size = min(_TRACE_TAIL_CHUNK, position)
+                position -= size
+                fh.seek(position)
+                buffer = fh.read(size) + buffer
+                lines = buffer.splitlines()
+                candidates = lines if position == 0 else lines[1:]
+                for line in reversed(candidates):
+                    if not line.strip():
+                        continue
+                    try:
+                        payload = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    seq = payload.get("seq") if isinstance(payload, dict) else None
+                    if isinstance(seq, int):
+                        return seq
+                buffer = lines[0] if position > 0 and lines else b""
+    except OSError:
+        return 0
+    return 0
 
 
 class TimedProvider(LLMProvider):
@@ -152,6 +187,17 @@ class TaskService:
                 state = await self._resolve_resume_state(loaded)
                 state.phase = AgentPhase.PENDING
             self.states[state.task.id] = state
+        # AW3-05：上次删除中途失败可能留下孤儿记录，启动时按任务表清理
+        known_task_ids = set(self.states)
+        await self._c.repository.delete_orphan_approvals()
+        orphan_events = await self._c.event_store.delete_orphans(known_task_ids)
+        orphan_checkpoints = await self._c.checkpoint.delete_orphans(known_task_ids)
+        if orphan_events or orphan_checkpoints:
+            logger.info(
+                "startup cleaned orphan records",
+                events=len(orphan_events),
+                checkpoints=len(orphan_checkpoints),
+            )
         # 启动只加载每任务最近一段事件窗口；累计计数用数据库聚合查询得到
         per_task, totals, per_task_agents = await self._c.event_store.aggregate_counters()
         self.bus.load_aggregates(per_task, totals, per_task_agents)
@@ -165,8 +211,15 @@ class TaskService:
                 counters=per_task.get(task_id),
                 agent_counters=per_task_agents.get(task_id),
             )
+        # 序号取事件库与 trace.jsonl 两者的最大值，避免崩溃造成的序号错位
         for task_id, state in self.states.items():
             self.bus.set_run(task_id, state.task.run)
+            if _TASK_ID_RE.fullmatch(task_id):
+                trace_seq = await asyncio.to_thread(
+                    _trace_max_seq, self._c.settings.artifacts_dir / task_id / "trace.jsonl"
+                )
+                if trace_seq:
+                    self.bus.set_seq(task_id, trace_seq)
         if interrupted:
             logger.info("tasks marked interrupted on startup", task_ids=interrupted)
 

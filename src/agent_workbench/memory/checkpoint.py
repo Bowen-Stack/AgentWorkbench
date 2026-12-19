@@ -64,7 +64,7 @@ class CheckpointStore:
         return State.model_validate_json(row[0]) if row else None
 
     async def delete(self, task_id: str) -> None:
-        """/ 删除任务的全部 checkpoint 行."""
+        """删除任务的全部 checkpoint 行."""
         if not self._db_path.is_file():
             return
         async with aiosqlite.connect(self._db_path) as db:
@@ -72,3 +72,21 @@ class CheckpointStore:
             await db.execute(_SCHEMA)
             await db.execute("DELETE FROM checkpoints WHERE task_id = ?", (task_id,))
             await db.commit()
+
+    async def delete_orphans(self, known_task_ids: set[str]) -> list[str]:
+        """启动清理：删除任务表中已不存在任务的 checkpoint 残行."""
+        if not self._db_path.is_file():
+            return []
+        async with aiosqlite.connect(self._db_path) as db:
+            await db.execute("PRAGMA busy_timeout=5000")
+            await db.execute(_SCHEMA)
+            cursor = await db.execute("SELECT DISTINCT task_id FROM checkpoints")
+            ids = [row[0] for row in await cursor.fetchall()]
+            orphans = [task_id for task_id in ids if task_id not in known_task_ids]
+            if orphans:
+                await db.executemany(
+                    "DELETE FROM checkpoints WHERE task_id = ?",
+                    [(task_id,) for task_id in orphans],
+                )
+                await db.commit()
+        return orphans

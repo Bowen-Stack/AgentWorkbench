@@ -219,6 +219,10 @@ class MessageBus:
     def set_run(self, task_id: str, run: int) -> None:
         self._run[task_id] = max(self._run.get(task_id, 1), run)
 
+    def set_seq(self, task_id: str, seq: int) -> None:
+        """抬高任务事件序号下限（启动时取 trace 与数据库两者的最大值）."""
+        self._seq[task_id] = max(self._seq.get(task_id, 0), seq)
+
     def terminal_published(self, task_id: str) -> bool:
         return task_id in self._terminal
 

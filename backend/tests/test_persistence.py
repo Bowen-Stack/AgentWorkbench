@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -973,6 +974,118 @@ async def test_startup_loads_recent_events_only_and_aggregates_counters(
         assert totals["steps"] == 50
         assert totals["tokens"] == 100
         assert app.state.bus.per_agent()["supervisor"]["steps"] == 50
+
+
+async def test_event_table_unique_constraint_migration(tmp_path: Path) -> None:
+    """AW3-05：新库/旧库迁移后 (task_id, seq) 唯一，重复序号插入被拒绝."""
+    db_path = tmp_path / "legacy.db"
+    legacy = MIGRATIONS[:4]  # 尚无唯一约束的旧库
+
+    async def _write_legacy() -> None:
+        async with aiosqlite.connect(db_path) as db:
+            assert await apply_migrations(db) == len(legacy)
+            await db.execute(
+                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("t1", 1, "agent.step", None, "{}", "2026-01-01T00:00:00+00:00", 1),
+            )
+            await db.execute(
+                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("t1", 1, "agent.step", None, "{}", "2026-01-01T00:00:00+00:00", 1),
+            )
+            await db.commit()
+
+    original = MIGRATIONS
+    try:
+        import agent_workbench.memory.persistence as persistence_module  # noqa: PLC0415
+
+        persistence_module.MIGRATIONS = legacy
+        await _write_legacy()
+        persistence_module.MIGRATIONS = original
+        async with aiosqlite.connect(db_path) as db:
+            assert await apply_migrations(db) == len(original)
+            cursor = await db.execute("SELECT COUNT(*) FROM events WHERE task_id = 't1'")
+            row = await cursor.fetchone()
+            assert row is not None and row[0] == 1  # 迁移去重保留一行
+    finally:
+        import agent_workbench.memory.persistence as persistence_module  # noqa: PLC0415
+
+        persistence_module.MIGRATIONS = original
+
+    store = EventStore(db_path)
+    with pytest.raises(sqlite3.IntegrityError):
+        await store.append(AgentEvent(task_id="t1", type=EventType.AGENT_STEP, seq=1))
+    await store.aclose()
+
+
+async def test_startup_seq_uses_max_of_trace_and_database(tmp_path: Path) -> None:
+    """AW3-05：启动序号取 trace.jsonl 与事件库的较大值，避免崩溃后的序号错位."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    state = State(task=Task(title="t", goal="g"))
+    state.set_status(TaskStatus.INTERRUPTED)
+    await repo.save(state)
+    tid = state.task.id
+    await store.append(AgentEvent(task_id=tid, type=EventType.AGENT_STARTED, seq=1))
+    await store.aclose()
+    await repo.aclose()
+    trace_dir = settings.artifacts_dir / tid
+    trace_dir.mkdir(parents=True)
+    trace_lines = [
+        AgentEvent(task_id=tid, type=EventType.AGENT_STEP, seq=seq).model_dump_json()
+        for seq in range(1, 10)
+    ]
+    (trace_dir / "trace.jsonl").write_text(
+        "\n".join(trace_lines) + "\n{partial", encoding="utf-8"
+    )
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        event = await app.state.bus.publish(tid, EventType.AGENT_STEP)
+        assert event is not None and event.seq == 10
+
+
+async def test_startup_cleans_orphan_db_records_after_failed_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AW3-05：删除任务中途失败留下的孤儿事件/审批/checkpoint 在下次启动清理."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    checkpoint = CheckpointStore(settings.checkpoint_db)
+    state = State(task=Task(title="t", goal="g"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    tid = state.task.id
+    await store.append(AgentEvent(task_id=tid, type=EventType.AGENT_STARTED, seq=1))
+    await checkpoint.save(state)
+    ghost = ApprovalRequest(task_id="ghost-task", tool_call=ToolCall(name="builtin.write_report"))
+    await repo.save_approval(ghost)
+    await repo.aclose()
+    await store.aclose()
+
+    app1 = create_app(settings)
+    async with app1.router.lifespan_context(app1):
+        service = app1.state.service
+
+        async def broken_delete_events(task_id: str) -> None:
+            raise OSError("event delete failed")
+
+        monkeypatch.setattr(service._c.event_store, "delete", broken_delete_events)
+        with pytest.raises(OSError, match="event delete failed"):
+            await service.delete(tid)
+        # 任务行已删但事件/checkpoint 仍残留（模拟中途失败）
+        assert await service._c.repository.load(tid) is None
+        assert await service._c.event_store.load(tid) != []
+        assert await service._c.checkpoint.latest(tid) is not None
+
+    app2 = create_app(settings)
+    async with app2.router.lifespan_context(app2):
+        assert await app2.state.container.event_store.load(tid) == []
+        assert await app2.state.container.checkpoint.latest(tid) is None
+        assert await app2.state.container.repository.load_approvals() == []
 
 
 async def test_concurrent_start_single_runner_same_process(tmp_path: Path) -> None:

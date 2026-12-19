@@ -95,6 +95,13 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE tasks ADD COLUMN run INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE tasks ADD COLUMN error_retryable INTEGER NOT NULL DEFAULT 0;
     """,
+    # v5：事件 (task_id, seq) 唯一约束；迁移前先清理历史重复行（保留最早写入）。
+    """
+    DELETE FROM events WHERE rowid NOT IN (
+        SELECT MIN(rowid) FROM events GROUP BY task_id, seq
+    );
+    CREATE UNIQUE INDEX idx_events_task_seq_unique ON events (task_id, seq);
+    """,
 )
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
@@ -317,6 +324,16 @@ class TaskRepository(_Store):
             await db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             await db.commit()
 
+    async def delete_orphan_approvals(self) -> int:
+        """启动清理：删除任务表中已不存在的任务审批残留行，返回删除条数."""
+        async with self._write_lock:
+            conn = await self._write_connection()
+            cursor = await conn.execute(
+                "DELETE FROM approvals WHERE task_id NOT IN (SELECT id FROM tasks)"
+            )
+            await conn.commit()
+            return cursor.rowcount
+
 
 def _state_from_row(row: sqlite3.Row) -> State:
     task = Task(
@@ -444,6 +461,19 @@ class EventStore(_Store):
         async with self._connect() as db:
             await db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             await db.commit()
+
+    async def delete_orphans(self, known_task_ids: set[str]) -> list[str]:
+        """启动清理：删除任务表中已不存在任务的事件行，返回被清理的任务 id."""
+        async with self._connect() as db:
+            cursor = await db.execute("SELECT DISTINCT task_id FROM events")
+            ids = [row[0] for row in await cursor.fetchall()]
+            orphans = [task_id for task_id in ids if task_id not in known_task_ids]
+            if orphans:
+                await db.executemany(
+                    "DELETE FROM events WHERE task_id = ?", [(task_id,) for task_id in orphans]
+                )
+                await db.commit()
+        return orphans
 
     async def aggregate_counters(
         self,
