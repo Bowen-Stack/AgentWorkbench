@@ -173,11 +173,18 @@ def test_report_csp_middleware_paths() -> None:
     assert resp.headers["content-security-policy"] == REPORT_CSP
     assert "img-src 'self' data:" in resp.headers["content-security-policy"]
     assert resp.headers["x-frame-options"] == "DENY"
+    for header, expected in (
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("permissions-policy", "geolocation=(), microphone=(), camera=()"),
+    ):
+        assert resp.headers[header] == expected
     # C-G-003：所有浏览器可达路径都必须有反点击劫持头
     health = client.get("/healthz")
     assert health.headers["content-security-policy"] == APP_CSP
     assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
     assert health.headers["x-frame-options"] == "DENY"
+    assert health.headers["x-content-type-options"] == "nosniff"
     extra = client.get("/api/v1/tasks/abc123/report/extra")
     assert extra.headers["content-security-policy"] == APP_CSP
     assert extra.headers["x-frame-options"] == "DENY"

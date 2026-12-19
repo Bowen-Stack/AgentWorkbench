@@ -24,6 +24,8 @@ APP_CSP = (
     "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
     "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
+REFERRER_POLICY = "no-referrer"
+PERMISSIONS_POLICY = "geolocation=(), microphone=(), camera=()"
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -46,13 +48,25 @@ class SecurityHeadersMiddleware:
         async def send_with_security_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
+                managed = {
+                    b"content-security-policy",
+                    b"x-frame-options",
+                    b"x-content-type-options",
+                    b"referrer-policy",
+                    b"permissions-policy",
+                }
                 headers = [
-                    (name, value)
-                    for name, value in headers
-                    if name.lower() not in (b"content-security-policy", b"x-frame-options")
+                    (name, value) for name, value in headers if name.lower() not in managed
                 ]
-                headers.append((b"content-security-policy", policy.encode("ascii")))
-                headers.append((b"x-frame-options", b"DENY"))
+                headers.extend(
+                    [
+                        (b"content-security-policy", policy.encode("ascii")),
+                        (b"x-frame-options", b"DENY"),
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"referrer-policy", REFERRER_POLICY.encode("ascii")),
+                        (b"permissions-policy", PERMISSIONS_POLICY.encode("ascii")),
+                    ]
+                )
                 message["headers"] = headers
             await send(message)
 

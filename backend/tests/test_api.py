@@ -383,3 +383,17 @@ async def test_approval_operator_is_server_derived_not_client_supplied(tmp_path:
             assert ok.status_code == 200
             # operator 由 API key 认证面推导，而不是请求体
             assert gate._operators[request.id] == "api-key"
+
+
+async def test_unknown_api_get_returns_json_404_not_spa(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for path in ("/api/v1/does-not-exist", "/api/unknown"):
+                resp = await client.get(path)
+                assert resp.status_code == 404
+                assert resp.headers["content-type"].startswith("application/json")
+                assert resp.json() == {"detail": "Not Found"}
