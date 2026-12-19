@@ -23,11 +23,16 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import structlog
+
 from agent_workbench.core.models import RiskLevel
 from agent_workbench.core.registry import ToolRegistry
 from agent_workbench.mcp.client import CallToolResult, MCPClient, ToolDefinition
 from agent_workbench.mcp.tool import MCPToolCallable, create_mcp_tool
 from agent_workbench.mcp.transport import Transport, http_transport, stdio_transport
+
+
+logger = structlog.get_logger()
 
 
 class MCPServerConfigError(Exception):
@@ -120,6 +125,9 @@ async def load_mcp_tools(
 
 
 async def close_mcp_clients(clients: list[MCPClient]) -> None:
-    """关闭所有 MCP client 连接."""
+    """关闭所有 MCP client 连接（含取消并回收 stdio reader）；单个失败不影响其余."""
     for client in clients:
-        await client.close()
+        try:
+            await client.close()
+        except Exception:  # noqa: BLE001 -- 关停清理：继续关闭其余连接
+            logger.exception("failed to close MCP client")

@@ -185,6 +185,17 @@ async def test_close_mcp_clients() -> None:
 
 
 @pytest.mark.asyncio
+async def test_close_mcp_clients_continues_after_one_error() -> None:
+    class FailingClient(FakeClient):
+        async def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    good = FakeClient()
+    await close_mcp_clients([FailingClient(), good])
+    assert good.closed is True
+
+
+@pytest.mark.asyncio
 async def test_container_wires_mcp_on_startup(monkeypatch, tmp_path) -> None:
     """H1：配置 mcp_servers 后 startup 连接并把工具注册进 registry，shutdown 关闭 client."""
     fake = FakeClient()
