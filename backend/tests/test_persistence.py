@@ -809,6 +809,15 @@ async def test_runner_escaped_exception_falls_to_failed_terminal_state(tmp_path:
 
         await _wait_for(_persisted_failed)
 
+        async def _failed_event() -> bool:
+            history = app.state.bus.history(tid)
+            return bool(history) and history[-1].type is EventType.TASK_FAILED
+
+        await _wait_for(_failed_event)
+        history = app.state.bus.history(tid)
+        assert history[-1].type is EventType.TASK_FAILED
+        assert "runner crashed" in history[-1].payload["error"]
+
 
 # ---- 事件持久化 / 重启回放 / 服务层 parity ----
 

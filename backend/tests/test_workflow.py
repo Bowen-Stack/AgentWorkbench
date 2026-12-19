@@ -670,3 +670,30 @@ async def test_replan_failure_falls_back_to_review_failed(tmp_path: Path) -> Non
     assert state.replans == []  # 未形成新计划，不记审计记录
     assert sorted(r.subtask_id for r in state.results) == ["s1", "s2"]
     assert (state.final_output or "").startswith("未通过评审 [REVIEW NOT PASSED]")
+
+
+async def test_memory_write_failure_is_logged_not_silently_swallowed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AW3-23：任务完成后长期记忆写入失败仍保持 completed，但必须记录异常日志."""
+    from agent_workbench.memory.longterm import LongTermMemory as _LTM  # noqa: PLC0415
+    from agent_workbench.observability.logging import configure_logging  # noqa: PLC0415
+
+    configure_logging()
+
+    class _FailingMemory(_LTM):
+        async def add(self, item: MemoryItem) -> None:
+            raise RuntimeError("memory database is locked")
+
+    memory = _FailingMemory(tmp_path / "mem.db")
+    provider = MockProvider(by_role=research_script())
+    supervisor, bus, _ = await _stack(tmp_path, provider, longterm_memory=memory)
+    state = State(task=Task(title="t", goal="记忆失败", mode="research"))
+    try:
+        await supervisor.run(state)
+    finally:
+        await bus.stop()
+    assert state.task.status is TaskStatus.COMPLETED
+    log_text = capsys.readouterr().out
+    assert "post-complete memory persistence failed" in log_text
+    assert "memory database is locked" in log_text or "RuntimeError" in log_text

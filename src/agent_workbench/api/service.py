@@ -31,6 +31,7 @@ from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentEvent,
     AgentPhase,
+    EventType,
     LLMResponse,
     Message,
     QualityStatus,
@@ -108,6 +109,10 @@ class TaskConflict(Exception):
     """状态冲突（已启动 / 未在运行 / 不可 resume）；路由映射为 409."""
 
 
+class TaskLaunchError(RuntimeError):
+    """任务启动/续跑初始化失败；任务已落 FAILED 并发布结束事件，路由映射为 503."""
+
+
 class TaskService:
     def __init__(self, container: AppContainer) -> None:
         self._c = container
@@ -125,8 +130,10 @@ class TaskService:
         self._task_locks: dict[str, asyncio.Lock] = {}
         # 全局任务并发槽：超出的 runner 在此排队，避免慢模型下无限派生协程拖垮进程
         self._run_slots = asyncio.Semaphore(container.settings.max_concurrent_tasks)
-        # H3：周期 gc 任务句柄（startup 启动，shutdown 取消）
+        # H3：周期 gc 任务句柄（startup 启动，shutdown 取消并等待）
         self._gc_task: asyncio.Task[None] | None = None
+        # runner 结束后由 finalize 落盘后补发的终态事件（排队取消 / 异常逃逸）
+        self._pending_terminal: dict[str, tuple[EventType, dict[str, Any]]] = {}
 
     @property
     def bus(self) -> MessageBus:
@@ -315,13 +322,10 @@ class TaskService:
                 structlog.contextvars.bind_contextvars(task_id=task_id)
                 self._launch(state)
             except Exception as exc:
-                state.error = f"launch failed: {type(exc).__name__}: {exc}"
-                state.set_status(TaskStatus.FAILED)
-                try:
-                    await self._c.repository.save(state)
-                except Exception:
-                    logger.exception("launch failure could not be persisted", task_id=task_id)
-                raise
+                await self._fail_launch(state, exc)
+                raise TaskLaunchError(
+                    f"task launch failed: {type(exc).__name__}: {exc}"
+                ) from exc
             return state.task
 
     async def resume(self, task_id: str) -> Task:
@@ -350,20 +354,53 @@ class TaskService:
             state.phase = AgentPhase.PENDING
             try:
                 await self._c.repository.save(state)
-            except Exception:
+            except Exception as exc:
                 state.set_status(TaskStatus.INTERRUPTED)
-                raise
+                raise TaskLaunchError(
+                    f"task resume failed: {type(exc).__name__}: {exc}"
+                ) from exc
             state.set_status(TaskStatus.RUNNING)
             state.task.run = self.bus.begin_run(task_id)
-            await self._c.repository.save(state)
             self.bus.reopen(task_id)
             self.states[task_id] = state
-            structlog.contextvars.bind_contextvars(task_id=task_id)
-            self._launch(state)
+            try:
+                await self._c.repository.save(state)
+                structlog.contextvars.bind_contextvars(task_id=task_id)
+                self._launch(state)
+            except Exception as exc:
+                await self._fail_launch(state, exc)
+                raise TaskLaunchError(
+                    f"task resume failed: {type(exc).__name__}: {exc}"
+                ) from exc
             return state.task
         finally:
             lock.release()
             self._resuming.discard(task_id)
+
+    async def _fail_launch(self, state: State, exc: Exception) -> None:
+        """启动/续跑初始化失败统一收口：任务落 FAILED、持久化并发布结束事件."""
+        task_id = state.task.id
+        state.error = f"launch failed: {type(exc).__name__}: {exc}"
+        state.task.error_retryable = True
+        state.set_status(TaskStatus.FAILED)
+        try:
+            await self._save_with_retries(state)
+        except Exception:
+            logger.exception("launch failure could not be persisted", task_id=task_id)
+        await self._publish_fallback_terminal(
+            task_id, EventType.TASK_FAILED, {"error": state.error}
+        )
+
+    async def _publish_fallback_terminal(
+        self, task_id: str, event_type: EventType, payload: dict[str, Any]
+    ) -> None:
+        """补发终态事件（仅在尚未发布时）；失败只记录，不影响调用方."""
+        if self.bus.terminal_published(task_id):
+            return
+        try:
+            await self.bus.publish(task_id, event_type, payload=payload)
+        except Exception:
+            logger.exception("failed to publish fallback terminal event", task_id=task_id)
 
     async def _resolve_resume_state(self, persisted: State) -> State:
         """选出恢复用的权威快照。
@@ -402,7 +439,7 @@ class TaskService:
 
     async def aclose(self) -> None:
         """关停：取消在跑任务并等待收尾落盘（interrupted 可续跑）."""
-        self.stop_gc()
+        await self.stop_gc()
         for runner in self.runners.values():
             runner.cancel()
         if self.runners:
@@ -421,11 +458,18 @@ class TaskService:
         if self._gc_task is None:
             self._gc_task = asyncio.create_task(self._gc_loop())
 
-    def stop_gc(self) -> None:
+    async def stop_gc(self) -> None:
+        """取消周期 gc 并等待其真正退出，避免关停时残留后台任务."""
         task = self._gc_task
-        if task is not None:
+        self._gc_task = None
+        if task is not None and not task.done():
             task.cancel()
-            self._gc_task = None
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 -- 关停清理不应掩盖主流程
+                logger.exception("periodic gc task failed during shutdown")
 
     async def _gc_loop(self) -> None:
         try:
@@ -500,6 +544,7 @@ class TaskService:
             await self._c.repository.save(state)
 
     def _on_runner_done(self, task_id: str, runner: asyncio.Task[State]) -> None:
+        terminal: tuple[EventType, dict[str, Any]] | None = None
         if runner.cancelled():
             # L25：用户主动取消 → 保持 CANCELLED（RunContext.cancel 已落态）；
             # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume（且不发布
@@ -516,6 +561,8 @@ class TaskService:
             elif state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
                 # 在并发槽排队阶段就被取消：RunContext.cancel 尚未执行，这里补齐终态
                 state.set_status(TaskStatus.CANCELLED)
+                if not self.bus.terminal_published(task_id):
+                    terminal = (EventType.TASK_CANCELLED, {})
         else:
             exc = runner.exception()
             if exc is not None:
@@ -526,7 +573,12 @@ class TaskService:
                 state = self.states.get(task_id)
                 if state is not None and state.task.status not in TERMINAL_TASK_STATUSES:
                     state.error = f"runner crashed: {type(exc).__name__}: {exc}"
+                    state.task.error_retryable = False
                     state.set_status(TaskStatus.FAILED)
+                    if not self.bus.terminal_published(task_id):
+                        terminal = (EventType.TASK_FAILED, {"error": state.error})
+        if terminal is not None:
+            self._pending_terminal[task_id] = terminal
         self._user_cancelled.discard(task_id)
         finalize = asyncio.create_task(self._finalize(task_id))
         self._finalizers.add(finalize)
@@ -557,6 +609,10 @@ class TaskService:
         lock = self._task_locks.setdefault(task_id, asyncio.Lock())
         async with lock:
             await self._save_with_retries(state)
+            terminal = self._pending_terminal.pop(task_id, None)
+            if terminal is not None:
+                event_type, payload = terminal
+                await self._publish_fallback_terminal(task_id, event_type, payload)
 
     async def _save_with_retries(self, state: State) -> None:
         """checkpoint + 任务仓库的带重试落库；耗尽重试置 not-ready 并抛出."""

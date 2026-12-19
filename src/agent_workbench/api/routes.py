@@ -15,7 +15,12 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
-from agent_workbench.api.service import TaskConflict, TaskNotFound, TaskService
+from agent_workbench.api.service import (
+    TaskConflict,
+    TaskLaunchError,
+    TaskNotFound,
+    TaskService,
+)
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import TERMINAL_EVENT_TYPES, AgentEvent, Task, TaskStatus
 from agent_workbench.core.state import State
@@ -87,6 +92,8 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except TaskConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except TaskLaunchError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
 
     @app.post("/api/v1/tasks/{task_id}/resume", response_model=Task)
     async def resume_task(task_id: str) -> Task:
@@ -97,6 +104,8 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except TaskConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        except TaskLaunchError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
 
     @app.post("/api/v1/tasks/{task_id}/approve")
     async def approve(task_id: str, body: ApprovalDecision) -> dict[str, str]:
