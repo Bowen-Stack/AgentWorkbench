@@ -1,6 +1,8 @@
 # 文档索引
 
 > AgentWorkbench 的文档都在 `docs/` 下。本页回答三个问题：先读什么、每份文档负责什么、哪些地方还不完整。
+>
+> **产品定位**：多 Agent 研究与评测平台（单实例、单用户口径）；不支持用户自定义 Agent，没有多用户体系。
 
 ## 1. 按角色选择阅读顺序
 
@@ -16,12 +18,12 @@
 
 | 文档 | 回答的问题 | 来源 |
 |---|---|---|
-| [README](../README.md) | 这是什么、怎么跑起来、现在能做到什么 | 本次重写 |
+| [README](../README.md) | 产品定位（多 Agent 研究与评测平台）、怎么跑起来、现在能做到什么 | 本次重写 |
 | [PLAN.md](PLAN.md) | 设计说明书 | **重建**（原文已丢失，按代码反推） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 系统由什么组成、如何运转、打算往哪里演进；决策记录 | 本次新建 |
-| [SECURITY.md](SECURITY.md) | 防什么、怎么防、现在还有哪些洞、怎样安全地配置 | 本次新建 |
+| [SECURITY.md](SECURITY.md) | 防什么、怎么防、现在还有哪些洞、生产部署安全基线 | 本次新建 |
 | [API.md](API.md) | HTTP 与 SSE 接口、事件目录、工具目录 | 本次新建（逐项对照代码） |
-| [OPERATIONS.md](OPERATIONS.md) | 全部配置项、运行方式、部署、排障 | 本次新建（逐项对照代码） |
+| [OPERATIONS.md](OPERATIONS.md) | 全部配置项、运行方式、部署、备份恢复、日志保留、资源限制、排障 | 本次新建（逐项对照代码） |
 | [AUDIT.md](AUDIT.md) | 85 项问题：证据、影响、修复方案、验收标准 | 本次新建（全部经过实测或探针验证） |
 | [ROADMAP.md](ROADMAP.md) | 先修什么、修到什么程度才算完成 | 本次新建 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 怎样参与、一个 PR 需要满足什么 | 本次新建 |
@@ -50,7 +52,7 @@
 | `P0` – `P3` | 修复阶段：止血、夯实、规模化、产品化 | [ROADMAP.md](ROADMAP.md) 第 2 节 |
 | `S` `M` `L` | 工作量：小、中、大 | [ROADMAP.md](ROADMAP.md) 第 2 节 |
 | `L1` – `L6` | 六层安全防线 | [SECURITY.md](SECURITY.md) 第 3 节 |
-| `INJ-01` – `INJ-05` | 注入回归用例 | [SECURITY.md](SECURITY.md) 第 4 节 |
+| `INJ-01` – `INJ-06` | 注入回归用例 | [SECURITY.md](SECURITY.md) 第 4 节 |
 | `ADR-000x` | 架构决策记录 | [ARCHITECTURE.md](ARCHITECTURE.md) 第 7 节 |
 | `M0` – `M3` | 已完成的里程碑 | [PLAN.md](PLAN.md) 第 13 节 |
 
@@ -63,7 +65,7 @@
 | ~~`LICENSE`~~ | 已添加：MIT，Copyright (c) 2026 Bowen-Stack（P0 关闭） | [AUDIT HYG-02](AUDIT.md#hyg-02) |
 | ~~`CHANGELOG.md`~~ | 已建立，含 P0 复检记录；每阶段结束续记 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
 | ~~行为准则、`.editorconfig`、pre-commit、issue / PR 模板、`dependabot.yml`~~ | 已交付（P2 HYG-04）；dependabot 更新 PR 待评审 | [AUDIT HYG-04](AUDIT.md#hyg-04) |
-| 漏洞报告的联系方式 | [SECURITY.md](SECURITY.md) 第 1 节目前是占位 | 待您提供 |
+| 漏洞报告入口 | [SECURITY.md](SECURITY.md) 第 1 节已给出 GitHub 私密安全公告链接（仓库还需在 GitHub 设置中开启 Private vulnerability reporting） | 仓库设置 |
 | 计划书原文 | 体检后丢失的六份文档已按 P0 后代码重建；如果您手头还有原件，请用它替换 [PLAN.md](PLAN.md) 的重建版 | — |
 | 主分支保护 | 仓库已转公开，可在 GitHub 设置中启用分支保护 | [AUDIT HYG-01](AUDIT.md#hyg-01) |
 

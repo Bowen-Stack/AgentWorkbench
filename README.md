@@ -1,6 +1,8 @@
-# AgentWorkbench · 端到端多 Agent 研究工作台
+# AgentWorkbench · 多 Agent 研究与评测平台
 
-纯 Python 后端（FastAPI）+ React 18 前端。自研 Agent 编排循环，多 Agent（Supervisor / Researcher / Coder / Reviewer）协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务。
+纯 Python 后端（FastAPI）+ React 18 前端。自研 Agent 编排循环，内置多 Agent（Supervisor / Researcher / Coder / Reviewer）固定角色协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务，并提供离线评测门禁与同条件对照评测。
+
+> **产品定位**：AgentWorkbench 是一个**多 Agent 研究与评测平台**，也是**单实例部署、单用户口径**的工具。它**不支持用户自定义 Agent**（四个角色的职责、提示词与工具绑定固定在内置实现中），也**没有多用户体系、租户隔离或账号权限**（API 认证仅是可选的单 API key）。如果你需要多用户协作或自定义 Agent，本项目当前不提供这些能力。
 
 [![ci](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/ci.yml)
 [![codeql](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/codeql.yml)
@@ -14,30 +16,32 @@
 ## 做法
 
 - **自研编排循环**：Supervisor 规划（契约校验 + 回喂重试）→ 按依赖拓扑派发 Researcher / Coder 子任务 → 汇总 → Reviewer 引用回访评审 → 定稿；任何未预期异常都落到终态，不留永久 running 的任务。
-- **工具与边界**：工具返回统一包进 `<untrusted source="tool://…">` 再进模型上下文；六层防御覆盖输入清洗、工具白名单、高风险审批（fail-closed）、浏览器只读策略与 Docker 禁网沙箱；外发内容均经 PII 掩码。
+- **工具与边界**：工具返回统一包进 `<untrusted_source>` 再进模型上下文；六层防御覆盖输入清洗、工具白名单、高风险审批（fail-closed）、浏览器只读策略与 Docker 禁网沙箱。对外出站工具参数只做**密钥形态与高熵字符串**的启发式检测（如 `sk-` 密钥、Bearer token、大块高熵 base64、长裸 hex）；**不提供个人信息（PII）识别或掩码**。
 - **可恢复与可回放**：SQLite WAL checkpoint 持久化，真进程硬杀后可 `resume` 不重跑已完成子任务；record/replay 确定性回放；离线冒烟评测作为回归门禁。
-- **运行治理**：任务写接口固定窗口限流（默认 120 次/分钟）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）、长期记忆按用户命名空间隔离且有 500 条上限与 90 天 TTL。
+- **运行治理**：任务写接口固定窗口限流（默认 120 次/分钟）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）；长期记忆为单共享命名空间（存储层预留 `user_id` 字段但应用未接入用户体系），默认 500 条上限与 90 天 TTL。
+- **界面反馈**：任务创建后自动开始；模拟模型运行时页面顶部持续提示「脚本生成的演示数据」；任务详情展示中文事件说明、失败/预算原因、待审批提示与倒计时；报告页支持复制/下载 Markdown、下载轨迹，并展示任务目标、质量结论、评审意见与引用列表。
 
-## 数字（2026-12-18 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
+## 数字（2026-12-20 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
 
 | 指标 | 数值 | 口径 |
 |---|---|---|
-| 后端测试 / 覆盖率 | 535 passed, 1 skipped；覆盖率 89.28% | `pytest --cov=agent_workbench`（离线，约 92 s），门槛 85%；ruff / mypy strict / import-linter 通过 |
+| 后端测试 / 覆盖率 | 536 passed, 1 skipped；覆盖率 89.30% | `pytest --cov=agent_workbench`（离线，约 65 s），门槛 85%；ruff / mypy strict / import-linter 通过 |
+| 前端单元测试 | 137 passed（13 个文件） | `cd frontend && npm test`（Vitest + Testing Library） |
+| 前端端到端 / 无障碍 | 8 passed | `npm run test:e2e`（独立端口与临时数据目录、MockProvider、假浏览器，axe WCAG AA 扫描 0 serious/critical） |
 | 离线冒烟评测 | 5/5 任务通过，quality=passed，引用 1/1–2/2，tokens 450–670，wall 0.01–0.02 s | `python -m agent_workbench.eval`（MockProvider，只证明链路通，不代表模型效果） |
 | 同条件对照（本机复测） | 12 任务单轮：两臂 `task_success` 均 12/12，引用回访 100%（native 36/36、json 31/31）；tokens 183161 vs 194587，steps 58 vs 70 | `--compare`，DashScope qwen-plus；单轮不具统计显著性，方法见 [docs/EVAL.md](docs/EVAL.md) |
 | 跨任务验证（仓库记录） | 24 任务 × 2 轮 × 2 臂 = 96 次，任务级置换检验 | 2026-12-15 记录，本机未重跑；见 [docs/EVAL.md](docs/EVAL.md) |
 
-版本 0.1.1 · Python ≥ 3.12 · 未配置 LLM 时，回环地址（`127.0.0.1` / `localhost` / `::1`）自动使用 MockProvider，对外绑定地址需显式 `AW_ALLOW_MOCK=true`（见 [docs/OPERATIONS.md](docs/OPERATIONS.md)），**离线即可跑通全链路**。
+版本 0.1.2 · Python ≥ 3.12 · 本地未配置 LLM 时，回环地址（`127.0.0.1` / `localhost` / `::1`）自动使用 MockProvider，对外绑定地址需显式 `AW_ALLOW_MOCK=true`（见 [docs/OPERATIONS.md](docs/OPERATIONS.md)），**离线即可跑通全链路**。生产编排默认要求真实模型与真实浏览器（见下文部署）。
 
-> **这个项目不是什么**：不是生产级多 Agent 系统。它是 **Agent 循环与工具使用、同条件对照的实验平台**；
-> 单实例定位（内存态任务表 + SQLite），生产级部署与自主协商式协作不在本项目范围内。
+> **这个项目不是什么**：不是生产级多 Agent 平台，不支持用户自定义 Agent，没有多用户体系或数据隔离，也没有实现个人信息（PII）掩码。它是 **单实例部署的多 Agent 循环、工具治理与评测实验平台**：内存态任务表 + SQLite 存储，面向单个研究或评测使用者。
 > 断点续跑覆盖**真进程硬杀**场景：规划后 / 首个子任务后 / 评审中 kill 进程，新进程 `resume` 不重跑已完成子任务
 > （`backend/tests/test_crash_recovery_process.py`）。历史体检项与路线见 [docs/AUDIT.md](docs/AUDIT.md)、[docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 定位
 
 对外表述收敛为三件事：**结论可回溯**（引用 + append-only 轨迹 + 评审记录）、
-**高风险动作有人签字**（fail-closed 审批，载荷键名 + 值级脱敏）、**运行可确定性回放**（record/replay + 离线冒烟门禁）。
+**高风险动作有人签字**（fail-closed 审批，载荷键名 + 值级秘密脱敏）、**运行可确定性回放**（record/replay + 离线冒烟门禁）。
 
 与 [AgentFlow](https://github.com/Bowen-Stack/AgentFlow)（Vue + Java 控制面 + 自研事件溯源引擎）和
 [DocQA](https://github.com/Bowen-Stack/DocQA)（Vue + Java + LangGraph）相比，本项目的差异化在于：
@@ -46,9 +50,9 @@
 |---|---|---|---|
 | 前端 | Vue 3 | Vue 3 | **React 18 + TypeScript** |
 | 后端控制面 | Java Spring Boot | Java Spring Boot | **纯 Python（FastAPI）** |
-| 编排 | DAG 工作流（无自主循环） | LangGraph 单 Agent | **自研编排循环，多 Agent 监督式协作 + 子任务依赖图** |
+| 编排 | DAG 工作流（无自主循环） | LangGraph 单 Agent | **自研编排循环，多 Agent 监督式协作 + 子任务依赖图（角色固定，不支持自定义 Agent）** |
 | 真实世界操作 | 无 | 无 | **Playwright 只读浏览器 + Docker 禁网沙箱** |
-| 安全 | 租户隔离 + 提示注入围栏 | 租户隔离 + 提示注入围栏 | **不可信输入的六层纵深防御 + 注入回归用例** |
+| 安全 | 租户隔离 + 提示注入围栏 | 租户隔离 + 提示注入围栏 | **不可信输入的六层纵深防御 + 注入回归用例；无多用户/租户体系** |
 | 可回放 | — | — | **record/replay 确定性回放 + 离线冒烟门禁；对照评测见 docs/EVAL.md** |
 
 ## 架构
@@ -69,8 +73,7 @@ flowchart LR
     ORCH --> TRACE[trace.jsonl<br/>append-only 事件轨迹]
 ```
 
-单进程模型：编排核心只活在 FastAPI 进程内，CLI 与看板都是它的客户端——同一任务、同屏实时。
-分层依赖由 import-linter 契约强制（CI 必需检查）。详细设计见 [docs/PLAN.md](docs/PLAN.md) 与
+单实例模型：编排核心只活在单个 FastAPI 进程内，CLI 与看板都是它的客户端——同一任务、同屏实时。数据（任务、事件、审批、长期记忆）存于本地 SQLite 与 `artifacts/` 目录，不支持多副本共享状态。分层依赖由 import-linter 契约强制（CI 必需检查）。详细设计见 [docs/PLAN.md](docs/PLAN.md) 与
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 两种工作流
@@ -88,10 +91,10 @@ flowchart LR
 - **后端**：Python ≥ 3.12 + asyncio · FastAPI · Pydantic v2 · OpenAI 兼容 Provider · Playwright · Docker（docker-py）·
   aiosqlite · structlog · OpenTelemetry（可选 OTLP）· Typer + Rich（CLI）
 - **前端**：React 18 + TypeScript（strict）· Vite 8 · Tailwind CSS · TanStack Query · Zustand · Recharts ·
-  react-markdown · framer-motion · 自托管 Inter / JetBrains Mono
+  react-markdown · framer-motion · 自托管 Overpass / Overpass Mono（`@fontsource`）
 - **测试**：pytest + pytest-asyncio + pytest-cov · respx 模拟 OpenAI 端点 · MockProvider 脚本化响应 ·
   record/replay 确定性回放 · 注入回归用例 · mypy --strict（全量源码）· import-linter ·
-  前端 Vitest + Testing Library + Playwright e2e 冒烟 · ESLint + Prettier
+  前端 Vitest + Testing Library + Playwright e2e + axe 无障碍扫描 · ESLint + Prettier
 
 ## 快速开始
 
@@ -101,7 +104,7 @@ flowchart LR
 python -m venv .venv
 source .venv/Scripts/activate        # Windows Git Bash；PowerShell 用 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-playwright install chromium          # 仅 AW_BROWSER_MODE=playwright 时需要
+playwright install chromium          # 仅 AW_BROWSER_MODE=playwright 时需要（本地默认 fake）
 ```
 
 配置 LLM（可选）：复制 `ops/env/local.env.example` 为 `ops/env/local.env` 填写即可（自动加载），
@@ -114,7 +117,7 @@ export AW_LLM_MODEL="gpt-4o-mini"
 ```
 
 启动日志会声明运行模式（real model / mock），**不会打印 key**。未设置 key 时，回环地址默认走 MockProvider，
-且启动横幅以 **WARN** 级别醒目声明「脚本化 MockProvider（离线演示，非真实模型输出）」——离线开箱即跑是产品承诺，
+且启动横幅以 **WARN** 级别醒目声明「脚本化 MockProvider（离线演示，非真实模型输出）」；前端也会在页面顶部显示持续的模拟模式提示条，并在报告页显示同样提示。离线开箱即跑是产品承诺，
 但评测/验收口径必须意识到默认输出不是模型效果；非回环绑定必须显式设 `AW_ALLOW_MOCK=true`，否则启动即拒绝。
 
 ```bash
@@ -142,8 +145,8 @@ cd AgentWorkbench
 .\scripts\stop-dev.ps1               # 停止（-Containers 连容器一起停）
 ```
 
-- **本地模式**：源码直跑，改代码即时热更新，适合日常开发调试。
-- **容器模式**：构建产物单容器交付，模拟生产部署，不依赖本机 Python / Node。
+- **本地模式**：源码直跑，改代码即时热更新，默认假浏览器（`AW_BROWSER_MODE=fake`），适合日常开发调试。
+- **容器模式**：构建产物单容器交付，模拟生产部署，不依赖本机 Python / Node；compose 默认真实浏览器。
 - LLM 密钥自动派生：未设 `AW_LLM_API_KEY` 时，脚本会按 `DASHSCOPE_API_KEY` → `DEEPSEEK_API_KEY` 顺序从环境变量派生，两者都没有则走 MockProvider 离线兜底（`-Containers` 模式脚本会显式注入 `AW_ALLOW_MOCK=true`）。
 - 日志与 pid 写入 `logs/`（已 gitignore）。
 
@@ -152,21 +155,28 @@ cd AgentWorkbench
 ```bash
 docker build -t agent-workbench .
 # 镜像内 uvicorn 绑定 0.0.0.0，必须显式提供 AW_API_KEY（否则启动即拒绝）；
+# 镜像已内置 Chromium 运行所需的系统依赖与浏览器（构建期需要联网下载）；
 # 裸 docker run 没有沙箱 daemon 连接，sandbox.run_python 会失败（见下）
 docker run -e AW_API_KEY=... -p 127.0.0.1:8000:8000 agent-workbench
-# 推荐：docker compose（含 rootless 沙箱 daemon；需 AW_API_KEY）
+# 推荐：docker compose（含 rootless 沙箱 daemon 与沙箱镜像预下载；需 AW_API_KEY）
 AW_API_KEY=... docker compose -f ops/docker-compose.yml up -d
 ```
+
+Compose 默认行为（详见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）：
+
+- 先把沙箱镜像预下载到内部沙箱 daemon（`sandbox-image` 服务默认执行，成功后 `app` 才启动，不再需要 `--profile warmup`）；
+- `AW_BROWSER_MODE` 默认为 `playwright`（真实浏览器），本地开发直接跑源码时仍为 `fake`；
+- 应用镜像默认标签与 `pyproject.toml` 版本一致（`0.1.2`，可用 `AW_IMAGE_TAG` 覆盖）；
+- 所有服务设置了内存 / CPU / pids 上限与 `json-file` 日志轮转。
 
 ### Docker 沙箱
 
 `sandbox.run_python` 默认使用 Docker（禁网 / 只读 rootfs / 非 root / cap_drop ALL / 内存 CPU pids 上限 / 超时 kill）。
 Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；app 非 root、不挂宿主机 socket），
-代码与产物经 Docker archive 传输，不依赖宿主机 bind 路径。可提前预热镜像（与实际执行共用 `AW_SANDBOX_IMAGE`）：
-
-```bash
-AW_API_KEY=... docker compose -f ops/docker-compose.yml --profile warmup up sandbox-image
-```
+代码与产物经 Docker archive 传输，不依赖宿主机 bind 路径。`sandbox-image` 默认在 `app` 启动前拉取与实际执行相同的 `AW_SANDBOX_IMAGE`。
+若镜像拉取失败，`sandbox-image` 容器会以非零退出阻止应用启动；运行期沙箱失败时，请按
+[docs/OPERATIONS.md](docs/OPERATIONS.md) 第 6 节区分「镜像不存在或下载失败」与「沙箱服务不可用」（当前后端对两类
+`DockerException` 仍统一提示 `Docker sandbox is unavailable`，区分错误信息需要后端配合，见 OPERATIONS 排障）。
 
 裸 `docker run` 没有配置 `DOCKER_HOST`/沙箱 daemon 时，沙箱工具会明确失败而不是静默降级。
 无 Docker 的环境可设 `AW_SANDBOX_MODE=local` 降级——**该模式没有任何隔离**；配置真实 LLM key 时启动即拒绝，
@@ -174,7 +184,7 @@ AW_API_KEY=... docker compose -f ops/docker-compose.yml --profile warmup up sand
 
 ## 配置
 
-全部配置使用 `AW_` 前缀的环境变量，完整参考见 [docs/OPERATIONS.md](docs/OPERATIONS.md)。最常用的几项：
+全部配置使用 `AW_` 前缀的环境变量，完整参考见 [docs/OPERATIONS.md](docs/OPERATIONS.md) 与 `ops/env/local.env.example`。最常用的几项：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -184,29 +194,32 @@ AW_API_KEY=... docker compose -f ops/docker-compose.yml --profile warmup up sand
 | `AW_MAX_STEPS` / `AW_BUDGET_TOKENS` | `20` / `200000` | 单任务步数与 token 预算 |
 | `AW_MAX_CONCURRENT_TASKS` | `4` | 全局同时运行的任务上限，超出的排队 |
 | `AW_RATE_LIMIT_PER_MINUTE` | `120` | 任务写接口（创建 / 启动 / 恢复）每 IP 每分钟请求上限，超限返回 429 + `Retry-After` |
-| `AW_MEMORY_MAX_ITEMS` / `AW_MEMORY_TTL_DAYS` | `500` / `90` | 长期记忆每用户命名空间的条数上限与过期天数 |
+| `AW_MEMORY_MAX_ITEMS` / `AW_MEMORY_TTL_DAYS` | `500` / `90` | 长期记忆单共享命名空间（当前无用户体系）的条数上限与过期天数 |
 | `AW_APPROVAL_TIMEOUT_S` / `AW_APPROVAL_TIMEOUT_ACTION` | `300` / `fail` | 审批超时；fail=任务失败，reject=跳过该次调用 |
-| `AW_API_KEY` | 空 | 配置后 /api/* 需携带；非回环绑定必填 |
-| `AW_BROWSER_MODE` | `fake` | `fake`（fixture）/ `playwright`（真实抓取） |
+| `AW_API_KEY` | 空 | 配置后 /api/* 需携带；非回环绑定必填；单密钥，非多用户认证 |
+| `AW_BROWSER_MODE` | 本地 `fake`；compose `playwright` | `fake`（fixture）/ `playwright`（真实抓取，需 Chromium） |
 | `AW_BROWSER_DOMAIN_ALLOWLIST` | 空 | 浏览器域白名单，逗号分隔，空 = 不限 |
 | `AW_SANDBOX_MODE` | `docker` | `docker` / `local`（降级，无隔离） |
+| `AW_SANDBOX_IMAGE` | `python:3.12-slim` | 沙箱镜像；生产建议固定 `@sha256:` digest，compose 启动前默认预下载 |
+
+环境变量加载顺序：OS 环境变量 > `.env` > `ops/env/local.env`（同一变量以优先级高者为准）；空值视为未设置。
 
 ## 测试与质量检查
 
 ```bash
 make lint          # ruff check + format --check + 前端 lint/format
-make typecheck     # mypy --strict core/llm + 前端 tsc
+make typecheck     # mypy --strict + 前端 tsc
 make test          # pytest + 前端 Vitest
 make coverage      # 覆盖率门禁：整体 ≥85，core/security ≥95，适配层 ≥80
-make e2e           # Playwright 冒烟：创建任务 → 事件 → 报告
+make e2e           # Playwright 冒烟与无障碍：创建任务 → 自动开始 → 事件 → 报告；审批提示条；手机导航
 python -m agent_workbench.eval                 # 离线冒烟门禁：5 个 fixture 任务，只证明链路通
 python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_LLM_API_KEY）
 # 真实任务对照 / 跨任务统计验证 / LangGraph 对照见 docs/EVAL.md（--compare / --cross-task / --langgraph-compare）
 ```
 
-当前基线（2026-12-16 本机实测）：后端 **447 通过 / 1 跳过**（Docker 用例无 daemon 时跳过，CI 中实际执行）；
-前端 **91 单测** + 1 e2e 冒烟；CI 矩阵 ubuntu/windows × Python 3.12/3.13，覆盖率门禁（整体 ≥85%、core/security ≥95%）
-由 `make coverage` 与 CI 执行。
+当前基线（2026-12-20 本机实测）：后端 **536 通过 / 1 跳过**（Docker 用例无 daemon 时跳过，CI 中实际执行），覆盖率 89.30%；
+前端 **137 个单元/组件测试**（13 个文件）+ **8 个 e2e 与无障碍测试**；CI 矩阵 ubuntu/windows × Python 3.12/3.13，覆盖率门禁（整体 ≥85%、core/security ≥95%）
+由 `make coverage` 与 CI 执行。端到端测试使用独立端口（默认后端 18080、前端 15173）与临时数据目录，强制 MockProvider 与假浏览器，不复用本机已有服务。
 
 ## 安全模型（摘要）
 
@@ -214,24 +227,28 @@ python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_
 
 | 层 | 机制 | 位置 |
 |---|---|---|
-| L1 | HTML 净化 + `<untrusted_source>` 数据框架（含 agent 间传递） | `src/agent_workbench/security/sanitize.py`、`src/agent_workbench/agents/context.py` |
-| L2 | 浏览器只读白名单 + URL 策略（协议/DNS/逐请求含重定向） | `src/agent_workbench/security/url_policy.py`、`src/agent_workbench/tools/browser/` |
-| L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数 | `src/agent_workbench/core/approval.py` |
-| L4 | 工具参数出网/外泄启发式检测 | `src/agent_workbench/security/egress.py` |
+| L1 | `bs4 + lxml` HTML 解析净化 + `<untrusted_source>` 数据框架（含 agent 间传递） | `src/agent_workbench/security/sanitize.py`、`src/agent_workbench/agents/context.py` |
+| L2 | 浏览器只读白名单 + URL 策略（协议/DNS/端口）+ 仅本机监听的固定出口代理（PinnedEgressProxy，逐请求含重定向与子资源） | `src/agent_workbench/security/url_policy.py`、`src/agent_workbench/tools/browser/` |
+| L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数；待审批项落库，重启后可恢复 | `src/agent_workbench/core/approval.py`、`src/agent_workbench/security/redact.py` |
+| L4 | 工具参数出网/外泄启发式检测（仅密钥形态与高熵字符串，**无 PII 掩码**） | `src/agent_workbench/security/egress.py` |
 | L5 | 角色-工具白名单，越权调用先于执行被拒 | `src/agent_workbench/core/registry.py` |
 | L6 | 每任务独立代码沙箱，task_id 由执行上下文注入 | `src/agent_workbench/tools/sandbox/runner.py` |
 
-**诚实的边界**：单机单用户定位；API 认证为可选 API key（非回环绑定强制），无租户隔离。
-artifact 读写限本任务目录，报告版本化不覆盖。剩余已知缺口（正则净化绕过、出网误报、轨迹保留期等）
-见 [docs/AUDIT.md](docs/AUDIT.md) 与 ROADMAP 的 P2 排期。
+**诚实的边界**：单实例、单用户口径；API 认证为可选单 API key（非回环绑定强制），无租户隔离、无多用户体系；不支持自定义 Agent。
+artifact 读写限本任务目录，报告版本化不覆盖。出网检测是启发式，可能误报/漏报；它**只识别密钥形态和高熵字符串，不识别也不掩码邮箱、手机号、身份证号等个人信息**。其他已知缺口见
+[docs/AUDIT.md](docs/AUDIT.md) 与 ROADMAP。
 
 ## 已知限制
 
-- 浏览器为只读工具集，不支持点击等交互（P3 决策项）。
+- **不支持用户自定义 Agent**：四个角色的提示词、工具白名单与模型配置固定在代码和环境变量中，没有 Agent 模型/CRUD 界面。
+- **没有多用户体系**：单实例部署，任务、报告与长期记忆对所有访问者共享；API key 只是单密钥门禁，不能区分用户或做数据隔离。
+- 浏览器为只读工具集，不支持点击等交互（P3 决策项）；`playwright` 模式需要 Chromium 与系统依赖（镜像已内置）。
 - 离线 smoke 集仅 5 个手写 fixture 任务，只用于链路冒烟；nightly 真模型门禁仍使用 fixture 网页。
 - 离线指标只代表链路回归，不代表模型泛化能力；对照评测结论的适用范围见 [docs/EVAL.md](docs/EVAL.md)。
-- 审批 pending 为单进程内存态，无多用户身份体系（`operator` 目前固定记为 `user`）；MCP stdio server 仍是受信任扩展代码。
+- 待审批项已落库并在重启后恢复；审批 `operator` 由服务端认证面推导（`api-key` / `local-user`），不是强身份审计；MCP stdio server 仍是受信任扩展代码。
+- 出网检测是启发式（存在误报与漏报），不做 PII 掩码；沙箱运行期错误目前无法从文案区分镜像下载失败与 daemon 不可用（需后端补充，排障见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）。
 - 引用回访有并发上限（Semaphore=5），但引用数极多时仍可能耗时较长。
+- 备份与恢复需要运维侧按 [docs/OPERATIONS.md](docs/OPERATIONS.md) 执行（停止应用后快照数据卷）；日志保留由容器日志轮转与 `AW_RETENTION_DAYS` 共同约束。
 
 完整清单与修复方案见 [docs/AUDIT.md](docs/AUDIT.md)。
 
@@ -246,21 +263,21 @@ AgentWorkbench/
 │   ├── core/              # 协议模型、状态机、总线、注册表、RunContext、Scheduler、审批门
 │   ├── eval/              # golden set / judge / 离线与 nightly 门禁
 │   ├── llm/               # Provider 抽象、OpenAI 兼容、Mock、replay、工厂
-│   ├── memory/            # SQLite checkpoint + 任务仓库/事件存储
+│   ├── memory/            # SQLite checkpoint + 任务仓库/事件存储 + 长期记忆
 │   ├── observability/     # structlog、OTel（OTLP 可选）、LLM 指标
 │   ├── security/          # URL 策略、出网检测、净化、脱敏与保留期
 │   └── tools/             # builtin / browser / sandbox 工具
 ├── backend/tests/         # pytest 回归（含安全/持久化/压力门禁用例）
 ├── frontend/              # React 看板（Vite 8 + Tailwind）+ e2e
-├── ops/                   # docker-compose、env 示例、覆盖率/压力门禁脚本
+├── ops/                   # docker-compose、env 示例、覆盖率/压力门禁脚本、许可证生成脚本
 ├── docs/                  # 设计、架构、安全、API、运维、体检、路线图
 ├── .github/workflows/     # ci.yml、eval-nightly.yml、image.yml、codeql.yml
 ├── Dockerfile / Makefile / .nvmrc
 └── pyproject.toml
 ```
 
-运行时产物统一写入 `artifacts/`（路径由 `Settings.artifacts_dir` 配置，默认相对进程工作目录）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
-`{task_id}/research/` 为 Researcher 数据产物，`{task_id}/report/` 为版本化报告，`checkpoints.db` 为 SQLite checkpoint。
+运行时产物统一写入 `artifacts/`（路径由 `Settings.artifacts_dir` 配置，默认相对仓库根解析为绝对路径）：`{task_id}/trace.jsonl` 为 append-only 事件轨迹，
+`{task_id}/research/` 为 Researcher 数据产物，`{task_id}/report/` 为版本化报告，`workbench.db`（任务/事件/审批/长期记忆）与 `checkpoints.db` 为 SQLite 数据库。
 
 ## 文档
 
@@ -269,10 +286,10 @@ AgentWorkbench/
 | [docs/INDEX.md](docs/INDEX.md) | 文档导航与阅读顺序 |
 | [docs/PLAN.md](docs/PLAN.md) | 设计说明书（重建版） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构详解：模块、数据流、ADR |
-| [docs/SECURITY.md](docs/SECURITY.md) | 威胁模型、防御层次、已知缺口、安全配置基线 |
+| [docs/SECURITY.md](docs/SECURITY.md) | 威胁模型、防御层次、已知缺口、生产部署安全基线 |
 | [docs/EVAL.md](docs/EVAL.md) | 评测口径单一事实源：四档评测、禁止措辞、原始记录与限制 |
 | [docs/API.md](docs/API.md) | HTTP / SSE 接口、事件目录、工具目录 |
-| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 配置参考、运行与部署、排障手册 |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 配置参考、运行与部署、备份恢复、日志保留、资源限制、排障手册 |
 | [docs/AUDIT.md](docs/AUDIT.md) | 深度体检报告：85 项问题、证据与修复方案 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 通往高质量工程的路线图与质量门禁 |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | 贡献流程、编码规范、PR 检查单 |
@@ -280,8 +297,8 @@ AgentWorkbench/
 
 ## 路线图
 
-M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；历史 P0/P1/P2 各项的落地情况与仍未关闭的缺口
-以 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/AUDIT.md](docs/AUDIT.md) 为准，不笼统宣称“全部关闭”。
+M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；产品方向已确定为**多 Agent 研究与评测平台**（不增加用户自定义 Agent、不建设多用户体系，保持单实例部署）。
+历史 P0/P1/P2 各项的落地情况与仍未关闭的缺口以 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/AUDIT.md](docs/AUDIT.md) 为准，不笼统宣称“全部关闭”。
 
 ## 本地一键验证
 
@@ -291,8 +308,8 @@ M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；历史 P0/
 .venv\Scripts\python.exe -m mypy --strict src\agent_workbench
 ```
 
-当前实测：535 passed / 1 skipped，覆盖率 89.28%，ruff 与 mypy strict 全绿；环境、未执行项与常见故障排查见 [VERIFY.md](VERIFY.md)。
+当前实测：536 passed / 1 skipped，覆盖率 89.30%，ruff 与 mypy strict 全绿；环境、未执行项与常见故障排查见 [VERIFY.md](VERIFY.md)。
 
 ## 许可证
 
-MIT · Copyright (c) 2026 Bowen-Stack（见 [LICENSE](LICENSE)）；第三方依赖及许可证清单见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
+MIT · Copyright (c) 2026 Bowen-Stack（见 [LICENSE](LICENSE)）；第三方依赖及许可证清单见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)（由 `ops/gen-third-party-licenses.py` 生成，包含本地 Python 依赖与 `frontend/package-lock.json` 中的前端 npm 依赖，生成方式见该文件开头）。
