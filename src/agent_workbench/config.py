@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     # H2：流式是否请求 usage。auto = 默认请求，遇兼容端点 400 时去掉重试一次；
     # on = 强制请求；off = 不请求（老端点 token 恒 0，预算门禁失效）。
     llm_stream_usage: Literal["auto", "on", "off"] = "auto"
+    # 单次模型调用（含重试、流式读取全部增量）的总超时（秒）。默认 120s：
+    # 足够长回答/工具调用完成，又能防止流挂起或重试叠加无限等待；超时按模型不可用处理。
+    llm_timeout_s: float = Field(default=120.0, gt=0)
 
     max_steps: int = Field(default=20, ge=1)
     # M11：研究模式的步数上限。研究模式规划 + 全部子任务 + 汇总 + 评审 + 修订

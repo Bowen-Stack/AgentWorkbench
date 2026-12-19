@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
 from typing import Any, Literal
 
 import httpx
@@ -166,11 +167,13 @@ class AnthropicProvider(LLMProvider):
         model: str,
         base_url: str = "https://api.anthropic.com",
         protocol: Literal["native", "json"] = "native",
+        timeout_s: float = 120.0,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._base_url = base_url.rstrip("/")
         self._protocol = protocol
+        self._timeout_s = timeout_s
         self._headers = {
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
@@ -246,8 +249,14 @@ class AnthropicProvider(LLMProvider):
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
     ) -> LLMResponse:
         payload = self._build_payload(messages, tools)
-        with span("llm.anthropic.generate", model=self._model):
-            response = await self._post(payload)
+        try:
+            async with asyncio.timeout(self._timeout_s):
+                with span("llm.anthropic.generate", model=self._model):
+                    response = await self._post(payload)
+        except TimeoutError as exc:
+            raise LLMUnavailableError(
+                f"LLM call timed out after {self._timeout_s}s"
+            ) from exc
         if response.status_code >= _HTTP_ERROR_MIN:
             raise LLMUnavailableError(f"anthropic {response.status_code}: {response.text[:200]}")
         data = response.json()
@@ -282,17 +291,25 @@ class AnthropicProvider(LLMProvider):
         total_tokens = 0
         input_tokens = 0
 
-        with span("llm.anthropic.generate_stream", model=self._model):
-            async for event in self._iter_stream_events(payload):
-                text = self._consume_stream_event(event, tool_buf, tool_order)
-                if text:
-                    text_parts.append(text)
-                    if on_chunk is not None:
-                        await on_chunk(StreamChunk(delta=text, tokens=total_tokens))
-                input_tokens, total_tokens = self._track_usage(event, input_tokens, total_tokens)
-
-        if on_chunk is not None:
-            await on_chunk(StreamChunk(done=True, tokens=total_tokens))
+        try:
+            async with asyncio.timeout(self._timeout_s):
+                with span("llm.anthropic.generate_stream", model=self._model):
+                    async with aclosing(self._iter_stream_events(payload)) as events:
+                        async for event in events:
+                            text = self._consume_stream_event(event, tool_buf, tool_order)
+                            if text:
+                                text_parts.append(text)
+                                if on_chunk is not None:
+                                    await on_chunk(StreamChunk(delta=text, tokens=total_tokens))
+                            input_tokens, total_tokens = self._track_usage(
+                                event, input_tokens, total_tokens
+                            )
+                if on_chunk is not None:
+                    await on_chunk(StreamChunk(done=True, tokens=total_tokens))
+        except TimeoutError as exc:
+            raise LLMUnavailableError(
+                f"LLM call timed out after {self._timeout_s}s"
+            ) from exc
 
         content = "".join(text_parts) or None
         wire_to_internal = self._wire_map(tools)
