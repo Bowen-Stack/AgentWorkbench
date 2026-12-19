@@ -1335,3 +1335,73 @@ async def test_restarted_interrupted_approval_is_rejected_and_cleaned(tmp_path: 
         assert "resume" in resp.json()["detail"]
         assert await repo.load_approvals() == []
         assert app.state.gate.pending_requests(state.task.id) == []
+
+
+async def test_large_serialization_and_file_io_run_off_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AW3-22：任务/checkpoint 大对象序列化放到线程，期间事件循环仍可推进."""
+    import threading  # noqa: PLC0415
+
+    from agent_workbench.memory import checkpoint as checkpoint_module  # noqa: PLC0415
+    from agent_workbench.memory import persistence as persistence_module  # noqa: PLC0415
+
+    repo = TaskRepository(tmp_path / "state.db")
+    checkpoint = CheckpointStore(tmp_path / "ck.db")
+    state = State(task=Task(title="t", goal="g"))
+    state.final_output = "x" * 200_000
+
+    started = threading.Event()
+    release = threading.Event()
+    original_row = persistence_module._serialize_task_row
+
+    def slow_row(value: State) -> tuple[Any, ...]:
+        started.set()
+        release.wait(2)
+        return original_row(value)
+
+    monkeypatch.setattr(persistence_module, "_serialize_task_row", slow_row)
+    save_task = asyncio.create_task(repo.save(state))
+    try:
+        async with asyncio.timeout(2):
+            while not started.is_set():  # noqa: ASYNC110 -- wait for worker thread
+                await asyncio.sleep(0.01)
+            # 序列化线程被阻塞期间，事件循环仍能调度定时任务（未被同步调用卡住）
+            ticks = 0
+
+            async def ticker() -> None:
+                nonlocal ticks
+                for _ in range(3):
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            await ticker()
+            assert ticks == 3
+    finally:
+        release.set()
+        await save_task
+    assert await repo.load(state.task.id) is not None
+    await repo.aclose()
+
+    # checkpoint 序列化同样在线程执行
+    started.clear()
+    release.clear()
+    original_ckpt = checkpoint_module._serialize_checkpoint
+
+    def slow_checkpoint(value: State) -> str:
+        started.set()
+        release.wait(2)
+        return original_ckpt(value)
+
+    monkeypatch.setattr(checkpoint_module, "_serialize_checkpoint", slow_checkpoint)
+    ckpt_task = asyncio.create_task(checkpoint.save(state))
+    try:
+        async with asyncio.timeout(2):
+            while not started.is_set():  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.03)
+            assert not ckpt_task.done()
+    finally:
+        release.set()
+        await ckpt_task
+    assert await checkpoint.latest(state.task.id) is not None

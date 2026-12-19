@@ -22,7 +22,13 @@ from agent_workbench.api.service import (
     TaskService,
 )
 from agent_workbench.core.bus import MessageBus
-from agent_workbench.core.models import TERMINAL_EVENT_TYPES, AgentEvent, Task, TaskStatus
+from agent_workbench.core.models import (
+    TERMINAL_EVENT_TYPES,
+    AgentEvent,
+    EventType,
+    Task,
+    TaskStatus,
+)
 from agent_workbench.core.state import State
 from agent_workbench.security.redact import redact_event_payload
 
@@ -49,11 +55,19 @@ def _state_or_404(service: TaskService, task_id: str) -> State:
         raise HTTPException(status_code=404, detail=str(exc)) from None
 
 
-def _sse_event(event: AgentEvent) -> dict[str, str]:
+def _render_sse_event(event: AgentEvent) -> dict[str, str]:
     # SSE 实时通道同样脱敏，避免密钥经 TOOL_CALLED.arguments / AGENT_STREAM.delta
     # 绕过落盘脱敏链明文推送到浏览器（落盘口径见 bus._writer 的 redact_storage_payload）。
     safe = event.model_copy(update={"payload": redact_event_payload(event.payload)})
     return {"event": safe.type.value, "id": str(safe.seq), "data": safe.model_dump_json()}
+
+
+async def _sse_event(event: AgentEvent) -> dict[str, str]:
+    # 审计事件可能携带大工具结果：脱敏与大对象序列化放到线程中执行；
+    # token 级 stream 增量很小，直接渲染避免每 token 一次线程切换。
+    if event.type is EventType.AGENT_STREAM:
+        return _render_sse_event(event)
+    return await asyncio.to_thread(_render_sse_event, event)
 
 
 def register_task_routes(app: FastAPI, service: TaskService) -> None:
@@ -207,7 +221,7 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
                     seqs.append(retained[-1].seq)
                 last_seq = max(seqs) if seqs else None
                 for event in replayed:
-                    yield _sse_event(event)
+                    yield await _sse_event(event)
                     sent = event.seq
                     # resume 后历史中段可能有旧的终态事件；只有当前运行末尾终态才结束回放
                     if event.type in TERMINAL_EVENT_TYPES and event.seq == last_seq:
@@ -236,9 +250,9 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
                         missing = await service.replay(task_id, sent, run=run)
                         for backfill in missing:
                             if sent < backfill.seq < event.seq:
-                                yield _sse_event(backfill)
+                                yield await _sse_event(backfill)
                                 sent = backfill.seq
-                    yield _sse_event(event)
+                    yield await _sse_event(event)
                     sent = event.seq
                     if event.type in TERMINAL_EVENT_TYPES:
                         return

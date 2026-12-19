@@ -423,7 +423,8 @@ class MessageBus:
         if event.type is EventType.AGENT_STREAM:
             return
         # 落盘/落库用脱敏载荷（不截断）；内存与 SSE 保留实时载荷
-        stored = event.model_copy(update={"payload": redact_storage_payload(event.payload)})
+        safe_payload = await asyncio.to_thread(redact_storage_payload, event.payload)
+        stored = event.model_copy(update={"payload": safe_payload})
         failed = False
         # 单路失败重试一次；两路独立兜底，最终失败才计入连续失败与健康门禁。
         for attempt in range(2):

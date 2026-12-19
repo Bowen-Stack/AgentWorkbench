@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -34,14 +35,20 @@ class WriteReportTool(Tool):
     async def run(  # type: ignore[override]
         self, content: str, task_id: str, filename: str = "report.md"
     ) -> str:
-        report_dir = resolve_safe(self._root / task_id, "report")
-        report_dir.mkdir(parents=True, exist_ok=True)
-        name = Path(filename).name
-        stem, suffix = Path(name).stem, Path(name).suffix or ".md"
-        version = 1
-        while (report_dir / f"{stem}-v{version:03d}{suffix}").exists():
-            version += 1
-        target = report_dir / f"{stem}-v{version:03d}{suffix}"
-        # 落盘前掩码秘密材料，避免模型复述的密钥明文写入产物
-        target.write_text(mask_secrets(content), encoding="utf-8")
-        return f"written: {task_id}/report/{target.name}"
+        return await asyncio.to_thread(
+            _write_report, self._root, task_id, content, filename
+        )
+
+
+def _write_report(root: Path, task_id: str, content: str, filename: str) -> str:
+    report_dir = resolve_safe(root / task_id, "report")
+    report_dir.mkdir(parents=True, exist_ok=True)
+    name = Path(filename).name
+    stem, suffix = Path(name).stem, Path(name).suffix or ".md"
+    version = 1
+    while (report_dir / f"{stem}-v{version:03d}{suffix}").exists():
+        version += 1
+    target = report_dir / f"{stem}-v{version:03d}{suffix}"
+    # 落盘前掩码秘密材料，避免模型复述的密钥明文写入产物
+    target.write_text(mask_secrets(content), encoding="utf-8")
+    return f"written: {task_id}/report/{target.name}"

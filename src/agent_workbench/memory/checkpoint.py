@@ -6,6 +6,7 @@ State 只含协议数据，运行时句柄不落盘；恢复 = 加载最近快�
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -20,6 +21,12 @@ _SCHEMA = (
     "task_id TEXT NOT NULL, seq INTEGER NOT NULL, state_json TEXT NOT NULL, "
     "ts TEXT NOT NULL, PRIMARY KEY (task_id, seq))"
 )
+
+
+def _serialize_checkpoint(state: State) -> str:
+    """脱敏 + 序列化完整 State（大对象在线程中处理）."""
+    redacted = redact_storage_payload(state.model_dump(mode="json"))
+    return json.dumps(redacted)
 
 
 class CheckpointStore:
@@ -42,11 +49,11 @@ class CheckpointStore:
             seq = (row[0] if row else 0) + 1
             # checkpoint 含全量 messages（工具结果）与 final_output，落盘前必须
             # 脱敏，避免密钥经恢复快照明文写进 SQLite（与事件落盘同口径）。
-            redacted = redact_storage_payload(state.model_dump(mode="json"))
+            serialized = await asyncio.to_thread(_serialize_checkpoint, state)
             await db.execute(
                 "INSERT OR REPLACE INTO checkpoints (task_id, seq, state_json, ts) "
                 "VALUES (?, ?, ?, ?)",
-                (state.task.id, seq, json.dumps(redacted), utcnow().isoformat()),
+                (state.task.id, seq, serialized, utcnow().isoformat()),
             )
             await db.commit()
 
@@ -61,7 +68,9 @@ class CheckpointStore:
                 (task_id,),
             )
             row = await cursor.fetchone()
-        return State.model_validate_json(row[0]) if row else None
+        if row is None:
+            return None
+        return await asyncio.to_thread(State.model_validate_json, row[0])
 
     async def delete(self, task_id: str) -> None:
         """删除任务的全部 checkpoint 行."""
