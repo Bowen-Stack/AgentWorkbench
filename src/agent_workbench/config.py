@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     state_db: Path | None = None
     # 总线每任务内存历史上限（EventStore 仍是全量来源）
     history_limit: int = Field(default=500, ge=1)
+    # 总线在内存中保留事件窗口的任务数上限（超出按 LRU 驱逐旧任务窗口）
+    history_max_tasks: int = Field(default=512, ge=1)
     # SSE 订阅队列上限，溢出丢弃最旧事件
     sse_queue_size: int = Field(default=256, ge=1)
     # 终态任务保留天数；service.gc 清理超期的 DB 行与产物目录

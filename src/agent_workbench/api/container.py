@@ -69,6 +69,7 @@ class AppContainer:
             settings.artifacts_dir,
             event_sink=self.event_store,
             history_limit=settings.history_limit,
+            history_max_tasks=settings.history_max_tasks,
             subscriber_queue_size=settings.sse_queue_size,
             enricher=self._enrich_step_event,
         )

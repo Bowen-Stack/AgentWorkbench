@@ -924,6 +924,57 @@ async def test_restart_recovers_full_event_counters_beyond_history_limit(
         assert app.state.bus.history(tid)[0].seq == 21
 
 
+async def test_startup_loads_recent_events_only_and_aggregates_counters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AW3-04：启动按每任务近期窗口加载，累计计数来自数据库聚合查询."""
+    settings = _settings(tmp_path, history_limit=3)
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    task_ids: list[str] = []
+    for index in range(5):
+        state = State(task=Task(title=f"t{index}", goal="g"))
+        state.set_status(TaskStatus.RUNNING)
+        await repo.save(state)
+        task_ids.append(state.task.id)
+        for seq in range(1, 11):
+            await store.append(
+                AgentEvent(
+                    task_id=state.task.id,
+                    type=EventType.AGENT_STEP,
+                    agent="supervisor",
+                    payload={"tokens": 2},
+                    seq=seq,
+                )
+            )
+    await store.aclose()
+    await repo.aclose()
+
+    loads: list[tuple[int | None, int]] = []
+    original = EventStore.load_all
+
+    async def spy_load_all(
+        self: EventStore, limit_per_task: int | None = None
+    ) -> dict[str, list[AgentEvent]]:
+        result = await original(self, limit_per_task=limit_per_task)
+        loads.append((limit_per_task, sum(len(items) for items in result.values())))
+        return result
+
+    monkeypatch.setattr(EventStore, "load_all", spy_load_all)
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        assert loads == [(3, 15)]
+        for tid in task_ids:
+            history = app.state.bus.history(tid)
+            assert [e.seq for e in history] == [8, 9, 10]
+        stats = (await client.get("/api/v1/stats")).json()
+        assert stats["events"] == 50
+        totals = app.state.bus.totals()
+        assert totals["steps"] == 50
+        assert totals["tokens"] == 100
+        assert app.state.bus.per_agent()["supervisor"]["steps"] == 50
+
+
 async def test_concurrent_start_single_runner_same_process(tmp_path: Path) -> None:
     """C-H-001：同一进程内并发 start 只启动一个 runner，其余 409."""
     app = create_app(_settings(tmp_path))

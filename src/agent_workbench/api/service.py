@@ -152,9 +152,19 @@ class TaskService:
                 state = await self._resolve_resume_state(loaded)
                 state.phase = AgentPhase.PENDING
             self.states[state.task.id] = state
-        # Counters need the complete event stream; MessageBus retains only the recent window.
-        for task_id, events in (await self._c.event_store.load_all()).items():
-            self.bus.load_history(task_id, events)
+        # 启动只加载每任务最近一段事件窗口；累计计数用数据库聚合查询得到
+        per_task, totals, per_task_agents = await self._c.event_store.aggregate_counters()
+        self.bus.load_aggregates(per_task, totals, per_task_agents)
+        history = await self._c.event_store.load_all(
+            limit_per_task=self._c.settings.history_limit
+        )
+        for task_id, events in history.items():
+            self.bus.load_history(
+                task_id,
+                events,
+                counters=per_task.get(task_id),
+                agent_counters=per_task_agents.get(task_id),
+            )
         for task_id, state in self.states.items():
             self.bus.set_run(task_id, state.task.run)
         if interrupted:

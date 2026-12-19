@@ -20,6 +20,7 @@ from typing import Any
 import aiosqlite
 from pydantic import TypeAdapter
 
+from agent_workbench.core.bus import COUNTER_KEYS
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentEvent,
@@ -443,6 +444,53 @@ class EventStore(_Store):
         async with self._connect() as db:
             await db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             await db.commit()
+
+    async def aggregate_counters(
+        self,
+    ) -> tuple[
+        dict[str, dict[str, int]],
+        dict[str, int],
+        dict[str, dict[str, dict[str, int]]],
+    ]:
+        """数据库聚合查询得到每任务/全局事件计数与按 agent 统计（启动不读全量事件）."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT task_id, COUNT(*), "
+                "SUM(CASE WHEN type = 'tool.called' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'injection.blocked' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'egress.blocked' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'approval.required' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'agent.step' THEN 1 ELSE 0 END), "
+                "COALESCE(SUM(CASE WHEN type = 'agent.step' THEN "
+                "CASE WHEN json_type(payload_json, '$.tokens') = 'integer' "
+                "THEN json_extract(payload_json, '$.tokens') ELSE 0 END ELSE 0 END), 0) "
+                "FROM events GROUP BY task_id"
+            )
+            rows = await cursor.fetchall()
+            cursor = await db.execute(
+                "SELECT task_id, agent, "
+                "SUM(CASE WHEN type = 'agent.step' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'tool.called' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN type = 'agent.completed' THEN 1 ELSE 0 END) "
+                "FROM events WHERE agent IS NOT NULL GROUP BY task_id, agent"
+            )
+            agent_rows = await cursor.fetchall()
+        per_task: dict[str, dict[str, int]] = {}
+        totals = dict.fromkeys(COUNTER_KEYS, 0)
+        for row in rows:
+            values = [int(value or 0) for value in row[1:]]
+            counters = dict(zip(COUNTER_KEYS, values, strict=True))
+            per_task[row[0]] = counters
+            for key, value in counters.items():
+                totals[key] += value
+        per_agent: dict[str, dict[str, dict[str, int]]] = {}
+        for task_id, agent, steps, tools, done in agent_rows:
+            per_agent.setdefault(task_id, {})[agent] = {
+                "steps": int(steps or 0),
+                "tools": int(tools or 0),
+                "done": int(done or 0),
+            }
+        return per_task, totals, per_agent
 
 
 def _event_from_row(row: sqlite3.Row) -> AgentEvent:

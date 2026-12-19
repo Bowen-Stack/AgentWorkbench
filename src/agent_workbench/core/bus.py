@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -69,6 +69,7 @@ class MessageBus:
         event_sink: EventSink | None = None,
         *,
         history_limit: int = 500,
+        history_max_tasks: int = 512,
         subscriber_queue_size: int = 256,
         write_queue_size: int = 10_000,
         write_failure_threshold: int = 50,
@@ -77,12 +78,14 @@ class MessageBus:
         self._artifacts_dir = Path(artifacts_dir)
         self._event_sink = event_sink
         self._history_limit = history_limit
+        self._max_history_tasks = max(1, history_max_tasks)
         self._subscriber_queue_size = subscriber_queue_size
         # 发布前富化事件载荷（api 层注入，把 LLM 延迟/tokens 挂到 agent.step）
         self._enricher = enricher
         self._seq: dict[str, int] = {}
         self._run: dict[str, int] = {}
-        self._history: dict[str, deque[AgentEvent]] = {}
+        # 只保留有限个任务的近期事件窗口（LRU 驱逐；更旧回放走 EventStore）
+        self._history: OrderedDict[str, deque[AgentEvent]] = OrderedDict()
         self._terminal: set[str] = set()
         self._subscribers: dict[str, list[asyncio.Queue[AgentEvent]]] = {}
         self._write_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue(
@@ -143,7 +146,14 @@ class MessageBus:
             self._enricher(event)
         if type in TERMINAL_EVENT_TYPES:
             self._terminal.add(task_id)
-        self._history.setdefault(task_id, deque(maxlen=self._history_limit)).append(event)
+        history = self._history.get(task_id)
+        if history is None:
+            history = deque(maxlen=self._history_limit)
+            self._history[task_id] = history
+        else:
+            self._history.move_to_end(task_id)
+        history.append(event)
+        self._evict_history()
         self._count_event(task_id, event)
         # 逐事件日志降为 DEBUG，避免事件循环里高频 INFO 输出
         logger.debug("event", task_id=task_id, type=type.value, seq=seq, agent=agent)
@@ -225,20 +235,62 @@ class MessageBus:
             return [e for e in events if e.run == run]
         return events
 
-    def load_history(self, task_id: str, events: list[AgentEvent]) -> None:
-        """启动时从 EventStore 恢复历史；seq 续接，终态标记不恢复.
+    def load_aggregates(
+        self,
+        per_task: dict[str, dict[str, int]],
+        totals: dict[str, int],
+        per_task_agents: dict[str, dict[str, dict[str, int]]],
+    ) -> None:
+        """注入数据库聚合得到的累计计数（避免启动扫描全部事件重建）."""
+        zero = _zero_counters()
+        self._counters = {task_id: {**zero, **counters} for task_id, counters in per_task.items()}
+        self._totals = {**zero, **totals}
+        self._per_agent = {
+            task_id: {agent: dict(slot) for agent, slot in agents.items()}
+            for task_id, agents in per_task_agents.items()
+        }
 
-        不恢复终态标记是有意为之：interrupted 任务 resume 后还要继续发布事件。
-        计数器按全量事件重建，内存历史只保留最近 history_limit 条。
+    def load_history(
+        self,
+        task_id: str,
+        events: list[AgentEvent],
+        *,
+        counters: dict[str, int] | None = None,
+        agent_counters: dict[str, dict[str, int]] | None = None,
+    ) -> None:
+        """启动时从 EventStore 恢复历史窗口；seq/run 续接，终态标记不恢复.
+
+        不恢复终态标记是有意为之：interrupted/failed 任务 resume 后还要继续发布事件。
+        - 未传 counters：按给定事件重建该任务计数器（测试/离线场景）；
+        - 传入 counters：计数器来自数据库聚合查询，本方法只恢复内存历史窗口与
+          recent/latency 观测，不重复累计。
+        内存历史每任务只保留最近 history_limit 条，任务数超过 history_max_tasks
+        时按 LRU 驱逐最早任务的窗口（回放仍由 EventStore 兜底）。
         """
-        if task_id in self._counters:
-            self.forget(task_id)
-        for event in events:
-            self._count_event(task_id, event)
+        if counters is None:
+            if task_id in self._counters:
+                self.forget(task_id)
+            for event in events:
+                self._count_event(task_id, event)
+        else:
+            zero = _zero_counters()
+            self._counters[task_id] = {**zero, **counters}
+            if agent_counters is not None:
+                self._per_agent[task_id] = {
+                    agent: dict(slot) for agent, slot in agent_counters.items()
+                }
+            for event in events[-self._history_limit :]:
+                self._observe_event(task_id, event)
         self._history[task_id] = deque(events[-self._history_limit :], maxlen=self._history_limit)
+        self._history.move_to_end(task_id)
+        self._evict_history()
         self._seq[task_id] = max((e.seq for e in events), default=0)
         self._run[task_id] = max((e.run for e in events), default=1)
         self._terminal.discard(task_id)
+
+    def _evict_history(self) -> None:
+        while len(self._history) > self._max_history_tasks:
+            self._history.popitem(last=False)
 
     def reopen(self, task_id: str) -> None:
         """resume 时清除终态标记，允许同一任务继续发布事件."""
@@ -310,6 +362,10 @@ class MessageBus:
                 slot["tools"] += 1
             elif event.type is EventType.AGENT_COMPLETED:
                 slot["done"] += 1
+        self._observe_event(task_id, event)
+
+    def _observe_event(self, task_id: str, event: AgentEvent) -> None:
+        """只更新延迟/最近事件观测窗口，不触碰累计计数器."""
         if event.type is EventType.TOOL_RESULT and event.payload.get("duration_ms") is not None:
             self._latencies.append(
                 {
