@@ -14,7 +14,7 @@ import pytest
 from pydantic import BaseModel
 
 from agent_workbench.config import Settings
-from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.approval import ApprovalGate, _PendingApproval
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.loop import _COMPACT_MIN_MESSAGES, AgentRunner
 from agent_workbench.core.models import (
@@ -205,11 +205,13 @@ async def test_restore_skips_tasks_already_pending(tmp_path: Path) -> None:
     request = ApprovalRequest(task_id="t1", tool_call=ToolCall(name="edge.echo", arguments={}))
     store = FakeApprovalStore([request])
     gate = ApprovalGate(bus, timeout_s=30.0, store=store)
-    gate._pending["t1"] = (request, asyncio.get_running_loop().create_future())
+    gate._pending[request.id] = _PendingApproval(
+        "t1", request, asyncio.get_running_loop().create_future()
+    )
 
-    await gate.restore()
-    assert gate._pending["t1"][0] is request
-    assert len(gate._deadlines) == 0  # 已存在的任务未重建 deadline
+    await gate.restore(active_task_ids={"t1"})
+    assert gate._pending[request.id].request is request
+    assert len(gate._deadlines) == 0  # 已存在的审批未重建 deadline
 
 
 async def test_wait_pending_without_request_raises(tmp_path: Path) -> None:
@@ -227,11 +229,11 @@ async def test_decide_on_done_future_and_expired_deadline(tmp_path: Path) -> Non
 
     done = asyncio.get_running_loop().create_future()
     done.set_result("approved")
-    gate._pending["t1"] = (request, done)
+    gate._pending[request.id] = _PendingApproval("t1", request, done)
     assert gate.decide("t1", request.id, True) is False  # future.done() 分支
 
     pending = asyncio.get_running_loop().create_future()
-    gate._pending["t1"] = (request, pending)
+    gate._pending[request.id] = _PendingApproval("t1", request, pending)
     gate._deadlines[request.id] = 0.0  # 已过期
     assert gate.decide("t1", request.id, True) is False
     assert pending.result() == "timeout"
@@ -241,7 +243,9 @@ async def test_cleanup_task_removes_deadline_and_operator(tmp_path: Path) -> Non
     bus = MessageBus(tmp_path)
     gate = ApprovalGate(bus, timeout_s=30.0)
     request = ApprovalRequest(task_id="t1", tool_call=ToolCall(name="edge.echo"))
-    gate._pending["t1"] = (request, asyncio.get_running_loop().create_future())
+    gate._pending[request.id] = _PendingApproval(
+        "t1", request, asyncio.get_running_loop().create_future()
+    )
     gate._deadlines[request.id] = 999.0
     gate._operators[request.id] = "user"
 

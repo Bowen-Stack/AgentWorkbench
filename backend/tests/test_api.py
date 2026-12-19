@@ -12,6 +12,7 @@ from pydantic import SecretStr
 
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
+from agent_workbench.core.approval import _PendingApproval
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     ApprovalRequest,
@@ -359,10 +360,13 @@ async def test_approval_operator_is_server_derived_not_client_supplied(tmp_path:
             assert spoofed.status_code == 422
 
             gate = app.state.gate
+            app.state.states[task_id].set_status(TaskStatus.RUNNING)
             request = ApprovalRequest(
                 task_id=task_id, tool_call=ToolCall(name="shell.exec", arguments={})
             )
-            gate._pending[task_id] = (request, asyncio.get_running_loop().create_future())
+            gate._pending[request.id] = _PendingApproval(
+                task_id, request, asyncio.get_running_loop().create_future()
+            )
             gate._deadlines[request.id] = time.monotonic() + 60
             ok = await client.post(
                 f"/api/v1/tasks/{task_id}/approve",

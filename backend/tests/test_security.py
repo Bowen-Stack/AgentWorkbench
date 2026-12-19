@@ -330,7 +330,8 @@ async def test_approval_arguments_redact_secrets(tmp_path: Path) -> None:
         await bus.stop()
 
 
-async def test_approval_gate_single_pending_supersedes(tmp_path: Path) -> None:
+async def test_approval_gate_multiple_pending_are_independent(tmp_path: Path) -> None:
+    """AW-07：同一任务多个待审批项并存，按 approval id 独立决策，后一个不顶替前一个."""
     bus = MessageBus(tmp_path)
     await bus.start()
     try:
@@ -340,11 +341,33 @@ async def test_approval_gate_single_pending_supersedes(tmp_path: Path) -> None:
             gate.request(state, ToolCall(name="builtin.write_report"), "supervisor")
         )
         await gate.wait_pending(state.task.id)
+        first_request = gate.pending_request(state.task.id)
+        assert first_request is not None
         second_call = ToolCall(name="builtin.write_report")
         second = asyncio.create_task(gate.request(state, second_call, "supervisor"))
-        assert await first == "rejected"
-        request = await gate.wait_pending(state.task.id)
-        gate.decide(state.task.id, request.id, True)
-        assert await second == "approved"
+        while len(gate.pending_requests(state.task.id)) < 2:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        second_request = next(
+            r for r in gate.pending_requests(state.task.id) if r.id != first_request.id
+        )
+        # 第一项仍在等待，且未知 id 不会影响任何待审批项
+        assert not first.done()
+        assert gate.decide(state.task.id, "other-approval", True) is False
+        assert gate.decide(state.task.id, first_request.id, True)
+        assert await first == "approved"
+        assert not second.done()  # 旧项决策不影响第二项
+        assert state.phase is AgentPhase.WAITING_APPROVAL
+        assert gate.decide(state.task.id, second_request.id, False)
+        assert await second == "rejected"
+        assert state.phase is AgentPhase.RUNNING
+        decisions = [
+            e.payload
+            for e in bus.history(state.task.id)
+            if e.type is EventType.APPROVAL_DECIDED
+        ]
+        assert {(d["approval_id"], d["decision"]) for d in decisions} == {
+            (first_request.id, "approved"),
+            (second_request.id, "rejected"),
+        }
     finally:
         await bus.stop()

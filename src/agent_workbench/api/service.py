@@ -328,6 +328,10 @@ class TaskService:
                 ) from exc
             return state.task
 
+    def active_task_ids(self) -> frozenset[str]:
+        """当前确有活跃 runner 的任务 id（供审批恢复判断）."""
+        return frozenset(tid for tid in self.runners if self.is_running(tid))
+
     async def resume(self, task_id: str) -> Task:
         """从仓库加载 plan/results，只续跑未完成的子任务."""
         # M10：并发调用串行化——若已在续跑中则直接冲突，避免第二个 runner 覆盖
@@ -347,6 +351,9 @@ class TaskService:
                 raise TaskConflict("task is running")
             if current.task.status is not TaskStatus.INTERRUPTED:
                 raise TaskConflict("task is not interrupted")
+            # 中断任务遗留的待审批项一律作废；续跑由编排循环重新发起审批
+            await self._c.gate.discard_task(task_id)
+            await self._c.repository.delete_approvals_for_task(task_id)
             persisted = await self._c.repository.load(task_id)
             if persisted is None:
                 raise TaskNotFound("task not found")
@@ -431,11 +438,26 @@ class TaskService:
         self._user_cancelled.add(task_id)
         runner.cancel()
 
-    def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
-        """审批决策。operator 由服务端认证面推导（），调用方不能自报身份。"""
-        self.get(task_id)
+    async def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
+        """审批决策。operator 由服务端认证面推导，调用方不能自报身份.
+
+        中断任务的待审批项不可再批准：清理残留记录并返回明确冲突，续跑后重新发起。
+        """
+        state = self.get(task_id)
+        if state.task.status is TaskStatus.INTERRUPTED:
+            await self._c.gate.discard_task(task_id)
+            await self._c.repository.delete_approvals_for_task(task_id)
+            raise TaskConflict("task is interrupted; resume it to request approval again")
+        if state.task.status is not TaskStatus.RUNNING:
+            await self._c.gate.discard_task(task_id)
+            await self._c.repository.delete_approvals_for_task(task_id)
+            return False
         operator = "api-key" if self._c.settings.api_key is not None else "local-user"
-        return self._c.gate.decide(task_id, approval_id, approved, operator=operator)
+        ok = self._c.gate.decide(task_id, approval_id, approved, operator=operator)
+        if not ok:
+            # 清理可能残留的持久化行（例如过期/已结束请求）
+            await self._c.repository.delete_approval(approval_id)
+        return ok
 
     async def aclose(self) -> None:
         """关停：取消在跑任务并等待收尾落盘（interrupted 可续跑）."""

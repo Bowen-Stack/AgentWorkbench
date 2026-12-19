@@ -300,6 +300,9 @@ class TaskRepository(_Store):
     async def delete_approval(self, approval_id: str) -> None:
         await self._write("DELETE FROM approvals WHERE id = ?", (approval_id,))
 
+    async def delete_approvals_for_task(self, task_id: str) -> None:
+        await self._write("DELETE FROM approvals WHERE task_id = ?", (task_id,))
+
     async def load_approvals(self) -> list[ApprovalRequest]:
         async with self._connect() as db:
             cursor = await db.execute("SELECT request_json FROM approvals ORDER BY created_at")

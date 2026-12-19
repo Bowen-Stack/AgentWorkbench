@@ -299,21 +299,31 @@ async def test_repository_roundtrip_and_interrupted_marking(tmp_path: Path) -> N
     assert await repo.load("missing") is None
 
 
-async def test_pending_approval_restores_after_process_restart(tmp_path: Path) -> None:
+async def test_pending_approval_restores_only_for_active_tasks(tmp_path: Path) -> None:
+    """AW-07：重启后已中断任务的待审批项不再恢复，残留记录被清理."""
     repo = TaskRepository(tmp_path / "state.db")
-    request = ApprovalRequest(task_id="task", tool_call=ToolCall(name="sandbox.run_python"))
-    await repo.save_approval(request)
+    stale = ApprovalRequest(task_id="interrupted-task", tool_call=ToolCall(name="sandbox.run_python"))
+    active = ApprovalRequest(task_id="active-task", tool_call=ToolCall(name="sandbox.run_python"))
+    await repo.save_approval(stale)
+    await repo.save_approval(active)
 
     bus = MessageBus(tmp_path)
     restored_gate = ApprovalGate(bus, timeout_s=30, store=repo)
-    await restored_gate.restore()
-    pending = restored_gate.pending_request("task")
-    assert pending is not None
-    assert pending.id == request.id
-    assert restored_gate.decide("task", request.id, True, operator="after-restart")
-    entry = restored_gate._pending["task"]
-    assert await entry[1] == "approved"
-    await repo.delete_approval(request.id)
+    await restored_gate.restore()  # 默认无活跃任务：全部视为残留并清理
+    assert restored_gate.pending_request("interrupted-task") is None
+    assert await repo.load_approvals() == []
+    assert restored_gate.decide("interrupted-task", stale.id, True) is False
+
+    # 活跃任务显式恢复后仍可正常决策
+    await repo.save_approval(active)
+    gate2 = ApprovalGate(bus, timeout_s=30, store=repo)
+    await gate2.restore(active_task_ids={"active-task"})
+    pending = gate2.pending_request("active-task")
+    assert pending is not None and pending.id == active.id
+    assert gate2.pending_request("interrupted-task") is None
+    assert gate2.decide("active-task", active.id, True, operator="after-restart")
+    assert await gate2._pending[active.id].future == "approved"
+    await repo.delete_approval(active.id)
     assert await repo.load_approvals() == []
     await repo.aclose()
 
@@ -625,6 +635,51 @@ async def test_graceful_shutdown_restart_resume_emits_single_current_run_termina
             EventType.TASK_COMPLETED
         ]
         assert full[-1].type is EventType.TASK_COMPLETED
+
+
+async def test_resume_discards_stale_approval_and_reissues(tmp_path: Path) -> None:
+    """AW-07：中断任务续跑时重新发起审批，旧审批记录不残留."""
+    settings = _settings(tmp_path, approval_timeout_s=5)
+    repo = TaskRepository(settings.state_db)
+    state = State(task=Task(title="t", goal="需要审批", mode="run"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    tid = state.task.id
+    stale = ApprovalRequest(task_id=tid, tool_call=ToolCall(name="builtin.write_report"))
+    await repo.save_approval(stale)
+
+    provider = MockProvider(
+        script=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="builtin.write_report", arguments={"content": "# 报告"}
+                    )
+                ],
+                tokens=10,
+            ),
+            LLMResponse(content="审批后完成", tokens=10),
+        ]
+    )
+    app = create_app(settings)
+    app.state.container.provider_factory = lambda s, m: provider
+    async with app.router.lifespan_context(app), _client(app) as client:
+        assert await repo.load_approvals() == []  # 启动即清理遗留审批
+        assert (await client.post(f"/api/v1/tasks/{tid}/resume")).status_code == 200
+        gate = app.state.gate
+
+        async with asyncio.timeout(5):
+            while gate.pending_request(tid) is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.02)
+        fresh = gate.pending_request(tid)
+        assert fresh is not None and fresh.id != stale.id
+        assert gate.decide(tid, fresh.id, True)
+
+        async def _completed() -> bool:
+            return app.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        assert await repo.load_approvals() == []
 
 
 async def test_http_cancel_then_resume_same_process(tmp_path: Path) -> None:
@@ -977,34 +1032,26 @@ async def test_service_layer_usable_without_http(tmp_path: Path) -> None:
         await container.shutdown()
 
 
-async def test_superseded_restored_approval_is_removed_from_store(tmp_path: Path) -> None:
-    """重启恢复的 pending 被新请求顶替时，其落库行必须删除，不得永久残留."""
-    repo = TaskRepository(tmp_path / "state.db")
-    state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
-    old = ApprovalRequest(task_id=state.task.id, tool_call=ToolCall(name="sandbox.run_python"))
-    await repo.save_approval(old)
+async def test_restarted_interrupted_approval_is_rejected_and_cleaned(tmp_path: Path) -> None:
+    """AW-07：重启后批准已中断任务的遗留审批 → 409 明确冲突，残留记录清理."""
+    settings = _settings(tmp_path)
+    repo = TaskRepository(settings.state_db)
+    state = State(task=Task(title="t", goal="g", mode="run"))
+    state.set_status(TaskStatus.RUNNING)
+    await repo.save(state)
+    request = ApprovalRequest(task_id=state.task.id, tool_call=ToolCall(name="sandbox.run_python"))
+    await repo.save_approval(request)
 
-    bus = MessageBus(tmp_path)
-    await bus.start()
-    try:
-        gate = ApprovalGate(bus, timeout_s=30, store=repo)
-        await gate.restore()
-        assert gate.pending_request(state.task.id) is not None
-        request_task = asyncio.create_task(
-            gate.request(state, ToolCall(name="sandbox.run_python"), "supervisor")
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        tasks = (await client.get("/api/v1/tasks")).json()
+        assert tasks[0]["status"] == "interrupted"
+        assert await repo.load_approvals() == []
+        resp = await client.post(
+            f"/api/v1/tasks/{state.task.id}/approve",
+            json={"approvalId": request.id, "decision": "approve"},
         )
-
-        async def _new_pending() -> bool:
-            current = gate.pending_request(state.task.id)
-            return current is not None and current.id != old.id
-
-        # restore 已置位事件槽，wait_pending 会立即返回旧请求；等新请求真正顶替
-        await _wait_for(_new_pending)
-        request = gate.pending_request(state.task.id)
-        assert request is not None and request.id != old.id
-        assert gate.decide(state.task.id, request.id, True, operator="resume-user")
-        assert await request_task == "approved"
-        assert await repo.load_approvals() == []  # 旧行随顶替删除，新行随决策删除
-    finally:
-        await bus.stop()
-        await repo.aclose()
+        assert resp.status_code == 409
+        assert "resume" in resp.json()["detail"]
+        assert await repo.load_approvals() == []
+        assert app.state.gate.pending_requests(state.task.id) == []

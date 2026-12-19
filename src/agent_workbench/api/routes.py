@@ -110,7 +110,10 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
     @app.post("/api/v1/tasks/{task_id}/approve")
     async def approve(task_id: str, body: ApprovalDecision) -> dict[str, str]:
         _state_or_404(service, task_id)
-        ok = service.approve(task_id, body.approvalId, body.decision == "approve")
+        try:
+            ok = await service.approve(task_id, body.approvalId, body.decision == "approve")
+        except TaskConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         if not ok:
             raise HTTPException(status_code=404, detail="no matching pending approval")
         return {"status": "ok"}
