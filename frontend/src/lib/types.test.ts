@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { AGENT_COLORS, AGENT_ORDER, AGENT_TEXT_COLORS } from './agents'
-import { isTerminal, isTerminalStatus, TERMINAL_EVENTS } from './types'
+import {
+  isDeletableStatus,
+  isTerminal,
+  isTerminalStatus,
+  matchesRun,
+  taskRun,
+  TERMINAL_EVENTS,
+} from './types'
 
 describe('isTerminal', () => {
   it.each([...TERMINAL_EVENTS])('treats %s as terminal', (type) => {
@@ -22,6 +29,33 @@ describe('isTerminalStatus', () => {
 
   it.each(['pending', 'running', 'interrupted'] as const)('treats %s as non-terminal', (status) => {
     expect(isTerminalStatus(status)).toBe(false)
+  })
+})
+
+describe('isDeletableStatus', () => {
+  it.each(['completed', 'failed', 'cancelled', 'interrupted', 'pending'] as const)(
+    'allows deleting %s tasks',
+    (status) => {
+      expect(isDeletableStatus(status)).toBe(true)
+    },
+  )
+
+  it('never allows deleting a running task', () => {
+    expect(isDeletableStatus('running')).toBe(false)
+  })
+})
+
+describe('run matching', () => {
+  it('defaults legacy tasks without run to 1', () => {
+    expect(taskRun({})).toBe(1)
+    expect(taskRun({ run: 3 })).toBe(3)
+    expect(taskRun(null)).toBe(1)
+  })
+
+  it('matches legacy events without run and rejects mismatched run numbers', () => {
+    expect(matchesRun(undefined, 2)).toBe(true)
+    expect(matchesRun(1, 2)).toBe(false)
+    expect(matchesRun(2, 2)).toBe(true)
   })
 })
 

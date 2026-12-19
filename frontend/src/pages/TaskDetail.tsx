@@ -8,8 +8,8 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER, AGENT_TEXT_COLORS } from '../lib/agents'
 import { api, ApiError, resetApiKeyPrompt } from '../lib/api'
 import { pendingApprovals } from '../lib/eventIndex'
-import type { AgentEvent, TaskMode, TaskStatus } from '../lib/types'
-import { isTerminalStatus } from '../lib/types'
+import type { AgentEvent, Stats, TaskMode, TaskStatus } from '../lib/types'
+import { isTerminalStatus, taskRun } from '../lib/types'
 import { useStreamStore } from '../stores/streamStore'
 import { useSSE } from '../hooks/useSSE'
 
@@ -84,7 +84,7 @@ function Panel({
 
 const DEFAULT_APPROVAL_TIMEOUT_S = 300
 
-function approvalDeadlineMs(event: AgentEvent): number {
+function approvalDeadlineMs(event: AgentEvent, fallbackTimeoutS: number): number {
   const payload = event.payload
   for (const key of ['expires_at', 'deadline_at', 'deadline_ts', 'deadline']) {
     const value = payload[key]
@@ -96,8 +96,7 @@ function approvalDeadlineMs(event: AgentEvent): number {
   }
   const created = Date.parse(event.ts)
   const base = Number.isNaN(created) ? Date.now() : created
-  const timeoutS =
-    typeof payload.timeout_s === 'number' ? payload.timeout_s : DEFAULT_APPROVAL_TIMEOUT_S
+  const timeoutS = typeof payload.timeout_s === 'number' ? payload.timeout_s : fallbackTimeoutS
   return base + timeoutS * 1000
 }
 
@@ -112,9 +111,11 @@ function formatRemaining(ms: number): string {
 function ApprovalNotice({
   approvals,
   onJump,
+  fallbackTimeoutS,
 }: {
   approvals: AgentEvent[]
   onJump: (approvalId: string) => void
+  fallbackTimeoutS: number
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -123,7 +124,7 @@ function ApprovalNotice({
     return () => window.clearInterval(timer)
   }, [approvals.length])
   if (approvals.length === 0) return null
-  const deadlines = approvals.map(approvalDeadlineMs)
+  const deadlines = approvals.map((event) => approvalDeadlineMs(event, fallbackTimeoutS))
   const remaining = Math.min(...deadlines) - now
   const expired = remaining <= 0
   const firstId = String(approvals[0].payload.approval_id ?? '')
@@ -207,17 +208,31 @@ export function TaskDetail() {
   const fatalQueryError =
     taskQuery.error instanceof ApiError &&
     (taskQuery.error.status === 401 || taskQuery.error.status === 404)
-  useSSE(id, Boolean(id) && !fatalQueryError)
+  // Pin the event stream to the task's current run; ?run=N is sent on connect
+  // and on every reconnect/resume so stale terminal events from older runs are
+  // neither replayed nor able to close the stream.
+  useSSE(id, Boolean(id) && !fatalQueryError && Boolean(task), taskRun(task))
+  const cachedStats = queryClient.getQueryData<Stats>(['stats'])
+  const approvalTimeoutS = cachedStats?.approval_timeout_s ?? DEFAULT_APPROVAL_TIMEOUT_S
 
   const routeStartError = (location.state as { startError?: string } | null)?.startError ?? null
   const [confirmCancel, setConfirmCancel] = useState(false)
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['task', id] })
-  const start = useMutation({ mutationFn: () => api.startTask(id!), onSuccess: invalidate })
+  const start = useMutation({
+    mutationFn: () => api.startTask(id!),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['task', id], updated)
+      invalidate()
+    },
+  })
   const cancel = useMutation({ mutationFn: () => api.cancelTask(id!), onSuccess: invalidate })
   const resume = useMutation({
     mutationFn: () => api.resumeTask(id!),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      // Resume bumps `run`; update the task immediately so useSSE reconnects
+      // with ?run=N even before the background refetch returns.
+      queryClient.setQueryData(['task', id], updated)
       useStreamStore.getState().incrementReconnect()
       invalidate()
     },
@@ -315,12 +330,16 @@ export function TaskDetail() {
     return <TaskStatePanel title="任务加载中…" message="正在读取任务信息，请稍候。" />
   }
 
+  const resumeConflict = resume.error instanceof ApiError && resume.error.status === 409
   const actionFailure = start.error
     ? { label: '启动失败', message: errorMessage(start.error) }
     : cancel.error
       ? { label: '取消失败', message: errorMessage(cancel.error) }
       : resume.error
-        ? { label: '续跑失败', message: errorMessage(resume.error) }
+        ? {
+            label: resumeConflict ? '无法重试' : '续跑失败',
+            message: errorMessage(resume.error),
+          }
         : routeStartError
           ? { label: '自动启动失败', message: routeStartError }
           : null
@@ -403,6 +422,14 @@ export function TaskDetail() {
             续跑 ▸
           </button>
         )}
+        {status === 'failed' && (
+          <button disabled={resume.isPending} onClick={() => resume.mutate()} className="btn">
+            重试 ▸
+          </button>
+        )}
+        {status === 'failed' && task.error_retryable === false && (
+          <span className="micro text-warning-text">此失败不可重试</span>
+        )}
         {status === 'completed' && (
           <Link to={`/task/${id}/report`} className="btn">
             查看报告 ▸
@@ -410,7 +437,11 @@ export function TaskDetail() {
         )}
       </section>
 
-      <ApprovalNotice approvals={pending} onJump={jumpToApproval} />
+      <ApprovalNotice
+        approvals={pending}
+        onJump={jumpToApproval}
+        fallbackTimeoutS={approvalTimeoutS}
+      />
 
       {actionFailure && (
         <p
@@ -418,6 +449,11 @@ export function TaskDetail() {
           className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 font-mono text-[12px] text-danger"
         >
           {actionFailure.label}：{actionFailure.message}
+          {resumeConflict && (
+            <span className="mt-1 block font-sans text-[12px] leading-5">
+              该任务当前不允许续跑：只有可重试的失败任务或已中断任务可以重试；不可重试的失败、正在运行或已结束的任务会被拒绝（409）。请根据上方错误说明处理，或返回任务列表新建任务。
+            </span>
+          )}
         </p>
       )}
 

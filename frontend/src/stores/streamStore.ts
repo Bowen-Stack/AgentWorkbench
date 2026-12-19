@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { AgentEvent } from '../lib/types'
-import { isTerminal } from '../lib/types'
+import { isTerminal, matchesRun } from '../lib/types'
 
 export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
@@ -15,6 +15,8 @@ interface StreamState {
   events: AgentEvent[]
   lastSeq: number
   terminal: boolean
+  /** Run number of the stream currently displayed; null = legacy/unspecified. */
+  currentRun: number | null
   /** last connection error, surfaced in the UI while reconnecting. */
   error: string | null
   /** M9: set when a sequence gap is detected (server dropped events for a slow client). */
@@ -24,7 +26,7 @@ interface StreamState {
   setConnection: (state: ConnectionState) => void
   setError: (error: string | null) => void
   append: (incoming: AgentEvent[]) => void
-  reset: () => void
+  reset: (currentRun?: number | null) => void
   incrementReconnect: () => void
 }
 
@@ -33,6 +35,7 @@ export const useStreamStore = create<StreamState>((set) => ({
   events: [],
   lastSeq: 0,
   terminal: false,
+  currentRun: null,
   error: null,
   gap: false,
   reconnectCounter: 0,
@@ -53,19 +56,21 @@ export const useStreamStore = create<StreamState>((set) => ({
       const capped =
         events.length > MAX_STREAM_EVENTS ? events.slice(events.length - MAX_STREAM_EVENTS) : events
       const lastSeq = fresh[fresh.length - 1].seq
+      const terminal = fresh.some((e) => isTerminal(e.type) && matchesRun(e.run, state.currentRun))
       return {
         events: capped,
         lastSeq,
         gap: state.gap || hasGap,
-        terminal: state.terminal || fresh.some((e) => isTerminal(e.type)),
+        terminal: state.terminal || terminal,
       }
     }),
-  reset: () =>
+  reset: (currentRun = null) =>
     set({
       connection: 'connecting',
       events: [],
       lastSeq: 0,
       terminal: false,
+      currentRun,
       error: null,
       gap: false,
     }),

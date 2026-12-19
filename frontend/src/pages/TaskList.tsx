@@ -10,7 +10,7 @@ import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER, AGENT_TEXT_COLORS } from '../l
 import { ApiError, api, resetApiKeyPrompt } from '../lib/api'
 import { extractRuntimeModes } from '../lib/runtimeMode'
 import type { TaskMode, TaskStatus } from '../lib/types'
-import { isTerminalStatus } from '../lib/types'
+import { isDeletableStatus } from '../lib/types'
 
 const STATUS_COLOR: Record<TaskStatus, string> = {
   pending: '#93A3BE',
@@ -327,7 +327,7 @@ export function TaskList() {
                         <StatusMark status={task.status} />
                       </td>
                       <td>
-                        {isTerminalStatus(task.status) ? (
+                        {isDeletableStatus(task.status) ? (
                           confirmDelete === task.id ? (
                             <span className="flex flex-wrap items-center gap-2">
                               <button

@@ -34,6 +34,7 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
   const approvalId = String(event.payload.approval_id ?? '')
   const name = String(event.payload.name ?? '')
   const risk = String(event.payload.risk_level ?? 'unknown')
+  const timeoutS = typeof event.payload.timeout_s === 'number' ? event.payload.timeout_s : null
   const args = (event.payload.arguments ?? {}) as Record<string, unknown>
   const needsConfirm = name === 'sandbox.run_python'
   const decide = async (decision: 'approve' | 'reject') => {
@@ -71,7 +72,7 @@ function ApprovalBar({ taskId, event }: { taskId: string; event: AgentEvent }) {
       <p className="font-mono text-[11px] leading-5 text-ink/80">
         <span className="text-warning-text">⚠ {eventLabel(event.type)}</span> · {name} ·{' '}
         <span className={risk === 'high' ? 'text-danger' : 'text-ink/60'}>risk={risk}</span> · 超时
-        fail-closed 拒绝
+        {timeoutS != null ? ` ${timeoutS}s ` : ' '}fail-closed 拒绝
       </p>
       <pre
         data-testid="approval-arguments"

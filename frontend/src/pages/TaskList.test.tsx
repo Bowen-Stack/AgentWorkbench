@@ -117,6 +117,25 @@ describe('TaskList task flow (AW-17)', () => {
     vi.restoreAllMocks()
   })
 
+  it('offers delete for interrupted and pending tasks, but not running ones', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([
+      makeTask({ id: 'int1', title: '已中断任务', status: 'interrupted' }),
+      makeTask({ id: 'pend1', title: '待启动任务', status: 'pending' }),
+      makeTask({ id: 'run1', title: '运行中任务', status: 'running' }),
+    ])
+    vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+    const deleteSpy = vi.spyOn(api, 'deleteTask').mockResolvedValue({ status: 'deleted' })
+    renderTaskList()
+    await waitFor(() => expect(screen.getByText('已中断任务')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: '删除任务 已中断任务' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '删除任务 待启动任务' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '删除任务 运行中任务' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '删除任务 已中断任务' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('int1'))
+    vi.restoreAllMocks()
+  })
+
   it('labels filters with the exact condition and notes they apply to the current page', async () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([
       makeTask({

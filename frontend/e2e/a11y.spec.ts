@@ -170,7 +170,7 @@ test('TaskList (populated + mock banner) has no serious/critical accessibility v
 test('TaskDetail has no serious/critical accessibility violations', async ({ page }) => {
   const task = TASKS[0]
   await page.route('**/api/v1/tasks/a1b2c3d4e5f6', (route) => route.fulfill({ json: task }))
-  await page.route('**/api/v1/tasks/a1b2c3d4e5f6/events', (route) =>
+  await page.route(/\/api\/v1\/tasks\/a1b2c3d4e5f6\/events(\?.*)?$/, (route) =>
     route.fulfill({
       contentType: 'text/event-stream',
       body:
@@ -193,7 +193,7 @@ test('TaskDetail approval banner has no serious/critical accessibility violation
 }) => {
   const task = { ...TASKS[0], status: 'running', quality_status: 'not_evaluated' }
   await page.route('**/api/v1/tasks/a1b2c3d4e5f6', (route) => route.fulfill({ json: task }))
-  await page.route('**/api/v1/tasks/a1b2c3d4e5f6/events', (route) =>
+  await page.route(/\/api\/v1\/tasks\/a1b2c3d4e5f6\/events(\?.*)?$/, (route) =>
     route.fulfill({
       contentType: 'text/event-stream',
       body:

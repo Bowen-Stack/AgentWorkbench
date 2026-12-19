@@ -33,6 +33,11 @@ describe('ApprovalBar', () => {
     expect(screen.getByText(/risk=high/)).toBeInTheDocument()
   })
 
+  it('shows the approval timeout reported by the backend', () => {
+    render(<EventStream taskId="t1" events={[approvalEvent({ timeout_s: 45 })]} />)
+    expect(screen.getByText(/超时 45s fail-closed 拒绝/)).toBeInTheDocument()
+  })
+
   it('requires a second confirm for sandbox.run_python before approving', async () => {
     const spy = vi.spyOn(api, 'approve').mockResolvedValue({ status: 'ok' })
     render(<EventStream taskId="t1" events={[approvalEvent()]} />)

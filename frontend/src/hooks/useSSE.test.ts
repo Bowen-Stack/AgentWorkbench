@@ -7,7 +7,7 @@ import { useSSE } from './useSSE'
 // useSSE consumes the SSE endpoint via fetch + ReadableStream reader (not EventSource),
 // so we stub fetch with a fake reader that yields encoded SSE frames.
 
-function event(seq: number, type = 'agent.step'): AgentEvent {
+function event(seq: number, type = 'agent.step', run?: number): AgentEvent {
   return {
     id: `e${seq}`,
     task_id: 't1',
@@ -15,6 +15,7 @@ function event(seq: number, type = 'agent.step'): AgentEvent {
     agent: 'supervisor',
     payload: {},
     seq,
+    run,
     ts: '2026-11-26T00:00:00Z',
   }
 }
@@ -215,6 +216,45 @@ describe('useSSE', () => {
     })
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(state().connection).toBe('closed')
+  })
+
+  it('requests the current run number with ?run=N on connect and reconnect', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(streamResponse([frame(event(1, 'agent.step', 2))]))
+      .mockResolvedValueOnce(streamResponse([frame(event(2, 'task.completed', 2))]))
+    vi.stubGlobal('fetch', fetchMock)
+    renderHook(() => useSSE('t1', true, 2))
+    await flush()
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/tasks/t1/events?run=2')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/tasks/t1/events?run=2')
+    expect(state().terminal).toBe(true)
+  })
+
+  it('ignores a terminal event carrying a different run number', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        streamResponse([
+          frame(event(1, 'task.completed', 1)),
+          frame(event(2, 'agent.step', 2)),
+          frame(event(3, 'task.completed', 2)),
+        ]),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    renderHook(() => useSSE('t1', true, 2))
+    await flush()
+    expect(state().events.map((e) => e.seq)).toEqual([1, 2, 3])
+    expect(state().events.filter((e) => e.type === 'task.completed')[0].run).toBe(1)
+    expect(state().terminal).toBe(true)
+    // The stale run-1 terminal event must not close the reader before run 2's events.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
 

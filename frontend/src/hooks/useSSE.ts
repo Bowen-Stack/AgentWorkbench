@@ -2,24 +2,27 @@ import { useEffect } from 'react'
 import { authHeaders } from '../lib/api'
 import { SSEParser } from '../lib/sse'
 import type { AgentEvent } from '../lib/types'
-import { isTerminal } from '../lib/types'
+import { isTerminal, matchesRun } from '../lib/types'
 import { useStreamStore } from '../stores/streamStore'
 
 /**
  * spec-compliant SSE consumption (see lib/sse.ts). Parse failures are
  * logged and skipped instead of killing the stream; connection errors are
  * surfaced through streamStore.error and retried with exponential backoff;
- * the reader is cancelled once a terminal event arrives. Events parsed from
- * one chunk are flushed to the store as a batch, and auth/not-found responses
- * stop the retry loop instead of hammering the endpoint.
+ * the reader is cancelled once a terminal event for the current run arrives.
+ * Events parsed from one chunk are flushed to the store as a batch, and
+ * auth/not-found responses stop the retry loop instead of hammering the
+ * endpoint. `run` pins the subscription to the task's current run number
+ * (`?run=N`) and prevents a stale terminal event from ending the stream.
  */
-export function useSSE(taskId: string | undefined, enabled = true): void {
+export function useSSE(taskId: string | undefined, enabled = true, run?: number | null): void {
   const reset = useStreamStore((s) => s.reset)
   const reconnectCounter = useStreamStore((s) => s.reconnectCounter)
 
   useEffect(() => {
     if (!taskId) return
-    reset()
+    const currentRun = run ?? null
+    reset(currentRun)
     if (!enabled) return
     const controller = new AbortController()
     let cancelled = false
@@ -37,7 +40,8 @@ export function useSSE(taskId: string | undefined, enabled = true): void {
       try {
         const headers: Record<string, string> = { ...authHeaders() }
         if (store.lastSeq > 0) headers['Last-Event-ID'] = String(store.lastSeq)
-        const response = await fetch(`/api/v1/tasks/${taskId}/events`, {
+        const query = currentRun != null ? `?run=${encodeURIComponent(String(currentRun))}` : ''
+        const response = await fetch(`/api/v1/tasks/${taskId}/events${query}`, {
           headers,
           signal: controller.signal,
         })
@@ -71,7 +75,7 @@ export function useSSE(taskId: string | undefined, enabled = true): void {
             return
           }
           pending.push(event)
-          if (isTerminal(event.type)) terminalSeen = true
+          if (isTerminal(event.type) && matchesRun(event.run, currentRun)) terminalSeen = true
           if (!scheduled) {
             scheduled = true
             queueMicrotask(flushPending)
@@ -119,5 +123,5 @@ export function useSSE(taskId: string | undefined, enabled = true): void {
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [taskId, reset, reconnectCounter, enabled])
+  }, [taskId, reset, reconnectCounter, enabled, run])
 }

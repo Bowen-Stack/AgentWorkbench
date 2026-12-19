@@ -38,8 +38,7 @@ const terminalEvent: AgentEvent = {
   payload: {},
 }
 
-function renderDetail() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderDetail(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/task/t1']}>
@@ -204,6 +203,86 @@ describe('TaskDetail states (AW-14)', () => {
     expect(screen.getByText(/启动失败：sandbox unavailable/)).toBeInTheDocument()
   })
 
+  it('shows the detailed 503 message when start fails on launch initialization', async () => {
+    vi.spyOn(api, 'getTask').mockResolvedValue(task('pending'))
+    vi.spyOn(api, 'startTask').mockRejectedValue(
+      new ApiError('task launch failed: RuntimeError: docker daemon unavailable', 503),
+    )
+    renderDetail()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /开始研究/ }))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(
+      screen.getByText(/启动失败：task launch failed: RuntimeError: docker daemon unavailable/),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the detailed 503 message when resume fails on launch initialization', async () => {
+    vi.spyOn(api, 'getTask').mockResolvedValue({ ...task('interrupted'), run: 1 })
+    vi.spyOn(api, 'resumeTask').mockRejectedValue(
+      new ApiError('task resume failed: OSError: state database is locked', 503),
+    )
+    renderDetail()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /续跑/ }))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(
+      screen.getByText(/续跑失败：task resume failed: OSError: state database is locked/),
+    ).toBeInTheDocument()
+  })
+
+  it('offers a retry entry for retryable failed tasks and calls resume', async () => {
+    vi.spyOn(api, 'getTask').mockResolvedValue({
+      ...task('failed'),
+      run: 1,
+      error_retryable: true,
+    })
+    const resumeSpy = vi
+      .spyOn(api, 'resumeTask')
+      .mockResolvedValue({ ...task('running'), run: 2, error_retryable: false })
+    renderDetail()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    const retry = screen.getByRole('button', { name: /重试/ })
+    expect(retry).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(retry)
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(resumeSpy).toHaveBeenCalledWith('t1')
+  })
+
+  it('explains the 409 conflict when backend rejects retry for a non-retryable failure', async () => {
+    vi.spyOn(api, 'getTask').mockResolvedValue({
+      ...task('failed'),
+      run: 1,
+      error_retryable: false,
+    })
+    vi.spyOn(api, 'resumeTask').mockRejectedValue(
+      new ApiError('task failure is not retryable', 409),
+    )
+    renderDetail()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(screen.getByText('此失败不可重试')).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(screen.getByText(/无法重试：task failure is not retryable/)).toBeInTheDocument()
+    expect(screen.getByText(/不可重试的失败/)).toBeInTheDocument()
+  })
+
   it('requires a confirmation before cancelling a running task', async () => {
     vi.spyOn(api, 'getTask').mockResolvedValue(task('running'))
     const cancelSpy = vi.spyOn(api, 'cancelTask').mockResolvedValue({ status: 'cancelled' })
@@ -283,6 +362,57 @@ describe('TaskDetail approvals (AW-15)', () => {
       await vi.advanceTimersByTimeAsync(50)
     })
     expect(screen.queryByTestId('approval-banner')).not.toBeInTheDocument()
+  })
+
+  it('uses timeout_s from the approval event for the countdown', async () => {
+    vi.spyOn(api, 'getTask').mockResolvedValue(task('running'))
+    useStreamStore.setState({
+      events: [
+        {
+          id: 'e1',
+          task_id: 't1',
+          type: 'approval.required',
+          agent: 'coder',
+          seq: 1,
+          ts: new Date().toISOString(),
+          payload: {
+            approval_id: 'a1',
+            tool_call_id: 'c1',
+            name: 'builtin.write_report',
+            timeout_s: 120,
+          },
+        },
+      ],
+    })
+    renderDetail()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(screen.getByTestId('approval-banner')).toHaveTextContent('最早剩余时间 02:00')
+  })
+
+  it('falls back to stats approval_timeout_s when the event omits timeout_s', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['stats'], { approval_timeout_s: 180 })
+    vi.spyOn(api, 'getTask').mockResolvedValue(task('running'))
+    useStreamStore.setState({
+      events: [
+        {
+          id: 'e1',
+          task_id: 't1',
+          type: 'approval.required',
+          agent: 'coder',
+          seq: 1,
+          ts: new Date().toISOString(),
+          payload: { approval_id: 'a1', tool_call_id: 'c1', name: 'builtin.write_report' },
+        },
+      ],
+    })
+    renderDetail(client)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(screen.getByTestId('approval-banner')).toHaveTextContent('最早剩余时间 03:00')
   })
 })
 
