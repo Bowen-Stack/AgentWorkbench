@@ -58,6 +58,38 @@ export interface RecentEvent {
   ts: string
 }
 
+export interface LlmMetrics {
+  calls: number
+  tokens: number
+  avg_ms: number
+  max_ms: number
+  recent: { task_id: string; duration_ms: number; tokens: number }[]
+}
+
+/**
+ * Optional runtime-mode fields. The backend is adding them to /api/v1/stats;
+ * every field is optional so the UI stays compatible with older responses.
+ */
+export interface RuntimeMode {
+  mock_llm?: boolean
+  llm_mock?: boolean
+  mock_provider?: boolean
+  is_mock?: boolean
+  using_mock?: boolean
+  mock?: boolean
+  mock_model?: boolean
+  llm_provider?: string | null
+  llm_model?: string | null
+  llm_mode?: string | null
+  browser_mode?: string | null
+  sandbox_mode?: string | null
+  sandbox_image?: string | null
+  provider?: string | null
+  browser?: string | null
+  sandbox?: string | null
+  [key: string]: unknown
+}
+
 export interface Stats {
   tasks: number
   completed: number
@@ -68,6 +100,7 @@ export interface Stats {
   events: number
   tool_calls: number
   injections: number
+  egress_blocked: number
   approvals: number
   per_agent: Record<string, { steps: number; tools: number; done: number }>
   latencies: { name: string; ms: number }[]
@@ -76,6 +109,18 @@ export interface Stats {
   budget_tokens: number
   max_steps: number
   concurrency: number
+  llm: LlmMetrics
+  cost_per_1k_tokens: number
+  cost_estimate: number
+  /* Runtime mode — optional until every backend version reports it. */
+  mock_llm?: boolean
+  llm_provider?: string | null
+  llm_model?: string | null
+  browser_mode?: string | null
+  sandbox_mode?: string | null
+  runtime?: RuntimeMode | null
+  runtime_mode?: RuntimeMode | null
+  modes?: RuntimeMode | null
 }
 
 /* ---- Frontend-only helpers ---- */

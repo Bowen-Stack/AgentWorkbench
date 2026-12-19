@@ -16,6 +16,7 @@ const EMPTY_STATS: Stats = {
   events: 0,
   tool_calls: 0,
   injections: 0,
+  egress_blocked: 0,
   approvals: 0,
   per_agent: {},
   latencies: [],
@@ -24,6 +25,9 @@ const EMPTY_STATS: Stats = {
   budget_tokens: 200_000,
   max_steps: 20,
   concurrency: 2,
+  llm: { calls: 0, tokens: 0, avg_ms: 0, max_ms: 0, recent: [] },
+  cost_per_1k_tokens: 0,
+  cost_estimate: 0,
 }
 
 function renderTaskList() {

@@ -1,11 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
+import { RunModeBanner } from '../components/RunModeBanner'
 import { TransitDiagram } from '../components/TransitDiagram'
+import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { api } from '../lib/api'
 
 export function Report() {
   const { id } = useParams<{ id: string }>()
+  useDocumentTitle('研究结论报告')
   const report = useQuery({
     queryKey: ['report', id],
     queryFn: () => api.getReport(id!),
@@ -15,6 +18,7 @@ export function Report() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-4 px-5 pb-10 pt-10">
+      <RunModeBanner />
       <header className="hud-panel flex items-center gap-4 px-4 py-3">
         <div className="flex-1">
           <p className="micro">终点站报告 · {id?.slice(0, 8)}</p>
