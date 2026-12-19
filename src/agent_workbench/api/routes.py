@@ -158,9 +158,14 @@ def register_output_routes(app: FastAPI, service: TaskService) -> None:
 def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -> None:
     @app.get("/api/v1/tasks/{task_id}/events")
     async def stream_events(
-        task_id: str, request: Request, after: int | None = None
+        task_id: str,
+        request: Request,
+        after: int | None = None,
+        run: int | None = None,
     ) -> EventSourceResponse:
         _state_or_404(service, task_id)
+        if run is not None and run < 1:
+            raise HTTPException(status_code=400, detail="run number must be a positive integer")
         last_event_id = request.headers.get("last-event-id")
         if after is not None:
             start_seq = after
@@ -183,18 +188,26 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
             queue = bus.subscribe(task_id)
             try:
                 # 回放超出内存保留窗口时由服务层读 EventStore
-                replayed = await service.replay(task_id, start_seq)
-                retained = bus.history(task_id)
-                last_seq = retained[-1].seq if retained else None
-                if replayed and (last_seq is None or replayed[-1].seq > last_seq):
-                    last_seq = replayed[-1].seq
+                replayed = await service.replay(task_id, start_seq, run=run)
+                retained = bus.history(task_id, run=run)
+                seqs = [e.seq for e in replayed]
+                if retained:
+                    seqs.append(retained[-1].seq)
+                last_seq = max(seqs) if seqs else None
                 for event in replayed:
                     yield _sse_event(event)
                     sent = event.seq
-                    # resume 后历史中段可能有旧的终态事件；只有末尾终态才结束回放
+                    # resume 后历史中段可能有旧的终态事件；只有当前运行末尾终态才结束回放
                     if event.type in TERMINAL_EVENT_TYPES and event.seq == last_seq:
                         return
                 if retained and retained[-1].type in TERMINAL_EVENT_TYPES:
+                    return
+                # 中断任务（无活跃 runner）不会再有新事件：回放完历史即关闭流，
+                # 客户端续跑时重新连接。终端任务已由上面的终态事件分支收口。
+                if (
+                    service.get(task_id).task.status is TaskStatus.INTERRUPTED
+                    and not service.is_running(task_id)
+                ):
                     return
                 while True:
                     try:
@@ -202,11 +215,13 @@ def register_event_routes(app: FastAPI, service: TaskService, bus: MessageBus) -
                     except TimeoutError:
                         yield {"comment": "ping"}
                         continue
+                    if run is not None and event.run != run:
+                        continue
                     if event.seq <= sent:
                         continue
                     # M9：检测序号缺口（慢客户端被丢事件），先从 EventStore 补发缺失区间
                     if event.seq > sent + 1:
-                        missing = await service.replay(task_id, sent)
+                        missing = await service.replay(task_id, sent, run=run)
                         for backfill in missing:
                             if sent < backfill.seq < event.seq:
                                 yield _sse_event(backfill)

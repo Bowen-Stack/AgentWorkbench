@@ -23,6 +23,7 @@ from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import (
+    TERMINAL_EVENT_TYPES,
     AgentEvent,
     AgentPhase,
     AgentStats,
@@ -492,7 +493,8 @@ async def test_crash_resume_skips_done_subtasks(tmp_path: Path) -> None:
             "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0}
         ) as response:
             body = "".join([chunk async for chunk in response.aiter_text()])
-        assert "event: task.cancelled" in body
+        # 非用户主动取消（崩溃模拟）不发布 task.cancelled 终态事件
+        assert "event: task.cancelled" not in body
         assert "task.completed" not in body
 
         researcher_before = provider.role_request_count("researcher")
@@ -529,13 +531,100 @@ async def test_crash_resume_skips_done_subtasks(tmp_path: Path) -> None:
         ]
         assert len(researcher_starts) == 1
 
-        # resume 后完整回放：中段旧终态事件不截断，末尾 task.completed 收口
+        # resume 后完整回放：旧运行无终态事件，末尾 task.completed 收口
         async with client.stream(
             "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0}
         ) as response:
             body = "".join([chunk async for chunk in response.aiter_text()])
         assert body.count("event: task.completed") == 1
-        assert "event: task.cancelled" in body
+        assert "event: task.cancelled" not in body
+
+
+async def test_graceful_shutdown_restart_resume_emits_single_current_run_terminal(
+    tmp_path: Path,
+) -> None:
+    """AW3-01：正常停服不发布 task.cancelled；重启续跑后当前运行只有一个末尾终态事件."""
+    settings = _settings(tmp_path)
+    started_event = asyncio.Event()
+
+    class _BlockingProvider(MockProvider):
+        async def generate(self, messages, tools=None):  # type: ignore[no-untyped-def]
+            started_event.set()
+            await asyncio.Event().wait()
+            return await super().generate(messages, tools)
+
+        async def generate_stream(self, messages, tools=None, on_chunk=None):  # type: ignore[no-untyped-def]
+            started_event.set()
+            await asyncio.Event().wait()
+            return await super().generate_stream(messages, tools, on_chunk)
+
+    app1 = create_app(settings)
+    app1.state.container.provider_factory = lambda s, m: _BlockingProvider()
+    async with app1.router.lifespan_context(app1), _client(app1) as client:
+        created = await client.post(
+            "/api/v1/tasks", json={"title": "t", "goal": "正常停服续跑", "mode": "run"}
+        )
+        tid = created.json()["id"]
+        assert (await client.post(f"/api/v1/tasks/{tid}/start")).status_code == 200
+        async with asyncio.timeout(5):
+            await started_event.wait()
+        assert app1.state.service.is_running(tid)
+    # 正常关停：只标 interrupted 并持久化，不发布 task.cancelled
+    persisted = await TaskRepository(settings.state_db).load(tid)
+    assert persisted is not None
+    assert persisted.task.status is TaskStatus.INTERRUPTED
+    stored = await EventStore(settings.state_db).load(tid)
+    assert stored
+    assert all(e.type is not EventType.TASK_CANCELLED for e in stored)
+    assert stored[-1].type not in (
+        EventType.TASK_COMPLETED,
+        EventType.TASK_FAILED,
+        EventType.TASK_CANCELLED,
+    )
+
+    app2 = create_app(settings)
+    app2.state.container.provider_factory = lambda s, m: MockProvider(
+        script=[LLMResponse(content="续跑完成", tokens=5)]
+    )
+    async with app2.router.lifespan_context(app2), _client(app2) as client:
+        resumed = await client.post(f"/api/v1/tasks/{tid}/resume")
+        assert resumed.status_code == 200
+        assert resumed.json()["run"] == 2
+
+        async def _completed() -> bool:
+            return app2.state.states[tid].task.status is TaskStatus.COMPLETED
+
+        await _wait_for(_completed)
+        await app2.state.bus.flush()
+        async with client.stream(
+            "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0, "run": 2}
+        ) as response:
+            body = "".join([chunk async for chunk in response.aiter_text()])
+        events = [
+            AgentEvent.model_validate_json(line[6:])
+            for line in body.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events and all(e.run == 2 for e in events)
+        terminals = [e for e in events if e.type in TERMINAL_EVENT_TYPES]
+        assert [e.type for e in terminals] == [EventType.TASK_COMPLETED]
+        assert events[-1].type is EventType.TASK_COMPLETED
+
+        # 不带 run 过滤的兼容回放也只有一个终态且位于末尾
+        async with client.stream(
+            "GET", f"/api/v1/tasks/{tid}/events", params={"after": 0}
+        ) as response:
+            full_body = "".join([chunk async for chunk in response.aiter_text()])
+        full = [
+            AgentEvent.model_validate_json(line[6:])
+            for line in full_body.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert [e.run for e in full if e.run == 1]
+        assert [e.type for e in full if e.type in TERMINAL_EVENT_TYPES] == [
+            EventType.TASK_COMPLETED
+        ]
+        assert full[-1].type is EventType.TASK_COMPLETED
 
 
 async def test_http_cancel_then_resume_same_process(tmp_path: Path) -> None:

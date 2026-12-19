@@ -147,6 +147,8 @@ class TaskService:
         # Counters need the complete event stream; MessageBus retains only the recent window.
         for task_id, events in (await self._c.event_store.load_all()).items():
             self.bus.load_history(task_id, events)
+        for task_id, state in self.states.items():
+            self.bus.set_run(task_id, state.task.run)
         if interrupted:
             logger.info("tasks marked interrupted on startup", task_ids=interrupted)
 
@@ -168,6 +170,10 @@ class TaskService:
         states = sorted(self.states.values(), key=lambda s: s.task.created_at)
         tasks = [s.task for s in states if status is None or s.task.status is status]
         return tasks[offset : offset + limit]
+
+    def is_running(self, task_id: str) -> bool:
+        runner = self.runners.get(task_id)
+        return runner is not None and not runner.done()
 
     def report(self, task_id: str) -> str:
         state = self.get(task_id)
@@ -197,19 +203,28 @@ class TaskService:
             raise TaskNotFound("trace not found")
         return path
 
-    async def replay(self, task_id: str, after_seq: int) -> list[AgentEvent]:
+    async def replay(
+        self, task_id: str, after_seq: int, run: int | None = None
+    ) -> list[AgentEvent]:
         """SSE 回放——内存窗口足够走内存，否则读 EventStore（全量来源）.
 
         落库经 writer 协程异步执行，可能滞后于内存；合并两路并按 seq 去重，
-        保证「已发布但尚未落库」的事件不丢。
+        保证「已发布但尚未落库」的事件不丢。`run` 非空时只返回该次运行的事件，
+        客户端可忽略历史中旧运行的终态事件。
         """
         self.get(task_id)
-        retained = self.bus.history(task_id)
+        retained = self.bus.history(task_id, run=run)
         if retained and after_seq >= retained[0].seq - 1:
-            return self.bus.events_after(task_id, after_seq)
+            return self.bus.events_after(task_id, after_seq, run=run)
         events = await self._c.event_store.load_after(task_id, after_seq)
+        if run is not None:
+            events = [e for e in events if e.run == run]
         seen = {e.seq for e in events}
-        events.extend(e for e in self.bus.events_after(task_id, after_seq) if e.seq not in seen)
+        events.extend(
+            e
+            for e in self.bus.events_after(task_id, after_seq, run=run)
+            if e.seq not in seen
+        )
         events.sort(key=lambda e: e.seq)
         return events
 
@@ -294,6 +309,7 @@ class TaskService:
                 raise TaskConflict("task already started")
             # Own the transition before the first await: a second caller sees RUNNING.
             state.set_status(TaskStatus.RUNNING)
+            state.task.run = self.bus.begin_run(task_id)
             try:
                 await self._c.repository.save(state)
                 structlog.contextvars.bind_contextvars(task_id=task_id)
@@ -338,6 +354,7 @@ class TaskService:
                 state.set_status(TaskStatus.INTERRUPTED)
                 raise
             state.set_status(TaskStatus.RUNNING)
+            state.task.run = self.bus.begin_run(task_id)
             await self._c.repository.save(state)
             self.bus.reopen(task_id)
             self.states[task_id] = state
@@ -368,11 +385,12 @@ class TaskService:
         return snapshot
 
     def cancel(self, task_id: str) -> None:
-        self.get(task_id)
+        state = self.get(task_id)
         runner = self.runners.get(task_id)
         if runner is None or runner.done():
             raise TaskConflict("task not running")
         # L25：标记用户主动取消，_on_runner_done 据此保持 CANCELLED 而非覆盖为 interrupted
+        state._user_cancel_requested = True
         self._user_cancelled.add(task_id)
         runner.cancel()
 
@@ -484,11 +502,11 @@ class TaskService:
     def _on_runner_done(self, task_id: str, runner: asyncio.Task[State]) -> None:
         if runner.cancelled():
             # L25：用户主动取消 → 保持 CANCELLED（RunContext.cancel 已落态）；
-            # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume。
+            # 进程关闭/崩溃 → 持久化为 interrupted，允许 resume（且不发布
+            # task.cancelled 终态事件，见 RunContext.cancel）。
             state = self.states.get(task_id)
             if task_id not in self._user_cancelled:
-                # 崩溃/关停时 RunContext.guard 可能已把取消落为 CANCELLED，但取消
-                # 来源只有服务层知道：非用户取消必须纠正为 INTERRUPTED（可 resume）。
+                # 非用户取消（关停/内部取消）必须落 INTERRUPTED（可 resume）。
                 # COMPLETED/FAILED 是真实终态，取消收尾不得改写（AW2-P1-002）。
                 if state is not None and state.task.status not in (
                     TaskStatus.COMPLETED,

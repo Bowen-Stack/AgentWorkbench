@@ -13,6 +13,7 @@ import structlog
 
 from agent_workbench.config import Settings
 from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.errors import RetryableTaskError
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentPhase,
@@ -59,10 +60,10 @@ class RunContext:
         # 不得误释放并发 worker 的预留，否则步数门禁会少算在途调用。
         self._holds_reservation = False
 
-    async def _commit_terminal(self, status: TaskStatus) -> None:
-        """终态先持久化再发事件；落库耗尽重试只告警，finalizer 仍会兜底重试.
+    async def _commit_status(self, status: TaskStatus) -> None:
+        """状态落库（终态/中断共用）；落库耗尽重试只告警，finalizer 仍会兜底重试.
 
-        用带终态的快照落库，内存状态在终态事件发布后才置位：publish 不出让
+        用带目标状态的快照落库，内存状态在事件发布后才置位：publish 不出让
         事件循环，外部观察到终态时终态事件必已发布，SSE 不会悬等一个被取消
         打断的「半完成」终态。
         """
@@ -75,10 +76,14 @@ class RunContext:
             await asyncio.shield(self._terminal_persist(snapshot))
         except Exception:  # noqa: BLE001 -- 终态事件仍要发布；持久化由 finalizer 兜底
             logger.critical(
-                "terminal persistence failed before terminal event; finalize will retry",
+                "state persistence failed before terminal event; finalize will retry",
                 task_id=self.state.task.id,
                 status=status.value,
             )
+
+    async def _commit_terminal(self, status: TaskStatus) -> None:
+        """终态先持久化再发事件（兼容旧调用名）."""
+        await self._commit_status(status)
 
     async def transition(self, target: AgentPhase) -> None:
         machine = StateMachine(self.state.phase)
@@ -161,6 +166,7 @@ class RunContext:
         await self.transition(AgentPhase.COMPLETED)
         # 原子提交点：终态快照先落库（重试），再置内存终态并发布终态事件
         await self._commit_terminal(TaskStatus.COMPLETED)
+        self.state.task.error_retryable = False
         self.state.set_status(TaskStatus.COMPLETED)
         await self._bus.publish(self.state.task.id, EventType.AGENT_COMPLETED, agent=self._role)
         payload: dict[str, Any] = {
@@ -173,7 +179,7 @@ class RunContext:
             payload["review_approved"] = self.state.review.approved
         await self._bus.publish(self.state.task.id, EventType.TASK_COMPLETED, payload=payload)
 
-    async def fail(self, reason: str) -> State:
+    async def fail(self, reason: str, *, retryable: bool = False) -> State:
         if self.state.task.status in TERMINAL_TASK_STATUSES:
             logger.warning(
                 "terminal state is immutable; failure ignored",
@@ -183,6 +189,7 @@ class RunContext:
             )
             return self.state
         self.state.error = reason
+        self.state.task.error_retryable = retryable
         await self.transition(AgentPhase.FAILED)
         await self._commit_terminal(TaskStatus.FAILED)
         self.state.set_status(TaskStatus.FAILED)
@@ -206,6 +213,13 @@ class RunContext:
                 status=self.state.task.status.value,
             )
             return
+        if not self.state._user_cancel_requested:
+            # 非用户主动取消（服务关闭 / 内部取消）：任务标记为 interrupted 并持久化，
+            # 不发布 task.cancelled 终态事件，允许后续 resume 继续。
+            await self._commit_status(TaskStatus.INTERRUPTED)
+            self.state.set_status(TaskStatus.INTERRUPTED)
+            self.state.phase = AgentPhase.PENDING
+            return
         await self._commit_terminal(TaskStatus.CANCELLED)
         self.state.set_status(TaskStatus.CANCELLED)
         self.state.phase = AgentPhase.CANCELLED
@@ -222,4 +236,6 @@ class RunContext:
             return await self.fail(str(exc))
         except Exception as exc:
             logger.exception("run failed", task_id=self.state.task.id)
-            return await self.fail(f"{type(exc).__name__}: {exc}")
+            return await self.fail(
+                f"{type(exc).__name__}: {exc}", retryable=isinstance(exc, RetryableTaskError)
+            )

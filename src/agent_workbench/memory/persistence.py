@@ -87,13 +87,21 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX idx_approvals_task ON approvals (task_id);
     """,
+    # v4：运行编号（事件与任务）与失败可重试标记。
+    # 旧事件/旧任务没有该字段时按第 1 次运行、不可重试处理（显式默认值回填）。
+    """
+    ALTER TABLE events ADD COLUMN run INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE tasks ADD COLUMN run INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE tasks ADD COLUMN error_retryable INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
 
 _TASK_SELECT = (
     "SELECT id, title, goal, mode, status, quality_status, created_at, updated_at, "
-    "final_output, error, plan_json, results_json, review_json, agent_stats_json FROM tasks"
+    "final_output, error, plan_json, results_json, review_json, agent_stats_json, "
+    "run, error_retryable FROM tasks"
 )
 
 
@@ -227,7 +235,8 @@ class TaskRepository(_Store):
             await db.execute(
                 "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, quality_status, "
                 "created_at, updated_at, final_output, error, plan_json, results_json, "
-                "review_json, agent_stats_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "review_json, agent_stats_json, run, error_retryable) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     task.id,
                     task.title,
@@ -243,6 +252,8 @@ class TaskRepository(_Store):
                     json.dumps(results_json) if results_json else None,
                     json.dumps(review_json) if review_json is not None else None,
                     _STATS_ADAPTER.dump_json(state.agent_stats).decode(),
+                    task.run,
+                    int(task.error_retryable),
                 ),
             )
             await db.commit()
@@ -313,6 +324,8 @@ def _state_from_row(row: sqlite3.Row) -> State:
         quality_status=QualityStatus(row[5]),
         created_at=datetime.fromisoformat(row[6]),
         updated_at=datetime.fromisoformat(row[7]),
+        run=row[14],
+        error_retryable=bool(row[15]),
     )
     stats = _STATS_ADAPTER.validate_json(row[13]) if row[13] else {}
     return State(
@@ -334,8 +347,8 @@ class EventStore(_Store):
     async def append(self, event: AgentEvent) -> None:
         # M2：复用长连接 + 串行锁，避免每条事件新建连接/跑迁移
         await self._write(
-            "INSERT INTO events (task_id, seq, type, agent, payload_json, ts) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 event.task_id,
                 event.seq,
@@ -343,6 +356,7 @@ class EventStore(_Store):
                 event.agent,
                 json.dumps(event.payload, ensure_ascii=False),
                 event.ts.isoformat(),
+                event.run,
             ),
         )
 
@@ -358,14 +372,15 @@ class EventStore(_Store):
                 event.agent,
                 json.dumps(event.payload, ensure_ascii=False),
                 event.ts.isoformat(),
+                event.run,
             )
             for event in events
         ]
         async with self._write_lock:
             conn = await self._write_connection()
             await conn.executemany(
-                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO events (task_id, seq, type, agent, payload_json, ts, run) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
             await conn.commit()
@@ -373,7 +388,7 @@ class EventStore(_Store):
     async def load(self, task_id: str) -> list[AgentEvent]:
         async with self._connect() as db:
             cursor = await db.execute(
-                "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
+                "SELECT task_id, seq, type, agent, payload_json, ts, run FROM events "
                 "WHERE task_id = ? ORDER BY seq",
                 (task_id,),
             )
@@ -384,7 +399,7 @@ class EventStore(_Store):
         """SSE 回放超出内存保留窗口时，按 (task_id, seq) 索引读全量事件."""
         async with self._connect() as db:
             cursor = await db.execute(
-                "SELECT task_id, seq, type, agent, payload_json, ts FROM events "
+                "SELECT task_id, seq, type, agent, payload_json, ts, run FROM events "
                 "WHERE task_id = ? AND seq > ? ORDER BY seq",
                 (task_id, seq),
             )
@@ -399,13 +414,13 @@ class EventStore(_Store):
         最近 N 条即可，seq 续接取的是这批里的最大 seq（即全局最大）。
         """
         query = (
-            "SELECT task_id, seq, type, agent, payload_json, ts FROM events ORDER BY task_id, seq"
+            "SELECT task_id, seq, type, agent, payload_json, ts, run FROM events ORDER BY task_id, seq"
         )
         params: tuple[Any, ...] = ()
         if limit_per_task is not None:
             # 每任务最近 N 条：窗口函数按 task 分区取 seq 最大的 N 条
             query = (
-                "SELECT task_id, seq, type, agent, payload_json, ts FROM ("
+                "SELECT task_id, seq, type, agent, payload_json, ts, run FROM ("
                 "  SELECT *, ROW_NUMBER() OVER ("
                 "    PARTITION BY task_id ORDER BY seq DESC"
                 "  ) AS rn FROM events"
@@ -435,4 +450,5 @@ def _event_from_row(row: sqlite3.Row) -> AgentEvent:
         agent=row[3],
         payload=json.loads(row[4]),
         ts=datetime.fromisoformat(row[5]),
+        run=row[6],
     )

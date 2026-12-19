@@ -81,6 +81,7 @@ class MessageBus:
         # 发布前富化事件载荷（api 层注入，把 LLM 延迟/tokens 挂到 agent.step）
         self._enricher = enricher
         self._seq: dict[str, int] = {}
+        self._run: dict[str, int] = {}
         self._history: dict[str, deque[AgentEvent]] = {}
         self._terminal: set[str] = set()
         self._subscribers: dict[str, list[asyncio.Queue[AgentEvent]]] = {}
@@ -134,7 +135,10 @@ class MessageBus:
             return None
         seq = self._seq.get(task_id, 0) + 1
         self._seq[task_id] = seq
-        event = AgentEvent(task_id=task_id, type=type, agent=agent, payload=payload or {}, seq=seq)
+        run = self._run.get(task_id, 1)
+        event = AgentEvent(
+            task_id=task_id, type=type, agent=agent, payload=payload or {}, seq=seq, run=run
+        )
         if self._enricher is not None:
             self._enricher(event)
         if type in TERMINAL_EVENT_TYPES:
@@ -185,11 +189,41 @@ class MessageBus:
         if queue in subscribers:
             subscribers.remove(queue)
 
-    def events_after(self, task_id: str, seq: int) -> list[AgentEvent]:
-        return [e for e in self._history.get(task_id, ()) if e.seq > seq]
+    def begin_run(self, task_id: str) -> int:
+        """开始新一次运行：运行编号递增（首次为 1），并返回该编号.
 
-    def history(self, task_id: str) -> list[AgentEvent]:
-        return list(self._history.get(task_id, ()))
+        同时清除终态封口标记，允许失败任务/中断任务再次发布事件。
+        """
+        current = max(self._run.get(task_id, 0), self._history_run(task_id))
+        self._run[task_id] = current + 1 if current > 0 else 1
+        self._terminal.discard(task_id)
+        return self._run[task_id]
+
+    def _history_run(self, task_id: str) -> int:
+        history = self._history.get(task_id)
+        return max((e.run for e in history), default=0) if history else 0
+
+    def current_run(self, task_id: str) -> int:
+        return self._run.get(task_id, 1)
+
+    def set_run(self, task_id: str, run: int) -> None:
+        self._run[task_id] = max(self._run.get(task_id, 1), run)
+
+    def terminal_published(self, task_id: str) -> bool:
+        return task_id in self._terminal
+
+    def events_after(self, task_id: str, seq: int, run: int | None = None) -> list[AgentEvent]:
+        return [
+            e
+            for e in self._history.get(task_id, ())
+            if e.seq > seq and (run is None or e.run == run)
+        ]
+
+    def history(self, task_id: str, run: int | None = None) -> list[AgentEvent]:
+        events = list(self._history.get(task_id, ()))
+        if run is not None:
+            return [e for e in events if e.run == run]
+        return events
 
     def load_history(self, task_id: str, events: list[AgentEvent]) -> None:
         """启动时从 EventStore 恢复历史；seq 续接，终态标记不恢复.
@@ -203,6 +237,7 @@ class MessageBus:
             self._count_event(task_id, event)
         self._history[task_id] = deque(events[-self._history_limit :], maxlen=self._history_limit)
         self._seq[task_id] = max((e.seq for e in events), default=0)
+        self._run[task_id] = max((e.run for e in events), default=1)
         self._terminal.discard(task_id)
 
     def reopen(self, task_id: str) -> None:
@@ -218,6 +253,7 @@ class MessageBus:
         self._per_agent.pop(task_id, None)
         self._history.pop(task_id, None)
         self._seq.pop(task_id, None)
+        self._run.pop(task_id, None)
         self._terminal.discard(task_id)
         self._subscribers.pop(task_id, None)
         self._latencies = deque(
