@@ -162,6 +162,27 @@ class LongTermMemory:
             )
             await db.commit()
 
+    async def forget_task(self, task_id: str) -> int:
+        """删除引用指定任务的记忆条目（任务删除/清理时调用），返回删除条数."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "DELETE FROM memory_items WHERE task_id = ? AND user_id IS ?",
+                (task_id, self._user_id),
+            )
+            await db.commit()
+            return cursor.rowcount
+
+    async def purge_expired(self) -> int:
+        """物理清理已过期的记忆条目（TTL），返回删除条数."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "DELETE FROM memory_items WHERE user_id IS ? "
+                "AND expires_at IS NOT NULL AND expires_at <= ?",
+                (self._user_id, utcnow().isoformat()),
+            )
+            await db.commit()
+            return cursor.rowcount
+
 
 def _dumps(tags: list[str]) -> str:
     return json.dumps(tags, ensure_ascii=False)

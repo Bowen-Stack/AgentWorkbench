@@ -228,19 +228,19 @@ async def test_delete_and_pagination(tmp_path: Path) -> None:
             assert (await client.get("/api/v1/tasks", params={"limit": 0})).status_code == 422
             assert (await client.get("/api/v1/tasks", params={"offset": -1})).status_code == 422
 
-            # 删除：仅终态；产物保留，DB 行清除
-            assert (await client.delete(f"/api/v1/tasks/{ids[1]}")).status_code == 409
+            # 删除：终态与待启动可删；产物目录与 DB 行一并清除
             deleted = await client.delete(f"/api/v1/tasks/{ids[0]}")
             assert deleted.status_code == 200
             assert deleted.json()["status"] == "deleted"
             assert (await client.get(f"/api/v1/tasks/{ids[0]}")).status_code == 404
+            assert not (tmp_path / ids[0]).exists()  # 产物目录随任务删除
+            assert (await client.delete(f"/api/v1/tasks/{ids[1]}")).status_code == 200
             assert (await client.delete("/api/v1/tasks/missing")).status_code == 404
-            assert (tmp_path / ids[0]).is_dir()  # 审计产物保留在磁盘
             container = app.state.container
             assert await container.repository.load(ids[0]) is None
             assert await container.event_store.load(ids[0]) == []
             stats = (await client.get("/api/v1/stats")).json()
-            assert stats["tasks"] == 2
+            assert stats["tasks"] == 1
             assert stats["completed"] == 0
 
 
@@ -293,6 +293,7 @@ async def test_result_and_trace_endpoints(tmp_path: Path) -> None:
             assert len(body["results"]) == 2
             assert body["review"] is not None
             assert isinstance(body["artifacts"], list)
+            assert any(str(path).endswith("s1.json") for path in body["artifacts"])
             # 质量轴随 result 端点暴露（默认评审通过的 mock 脚本）
             assert body["quality_status"] == "passed"
 

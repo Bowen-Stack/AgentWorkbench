@@ -10,8 +10,6 @@ TimedProvider 透明计量每次 LLM 调用延迟/tokens，/stats 暴露明细�
 from __future__ import annotations
 
 import asyncio
-import re
-import shutil
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -45,6 +43,10 @@ from agent_workbench.core.scheduler import Scheduler
 from agent_workbench.core.state import State
 from agent_workbench.llm.provider import LLMProvider
 from agent_workbench.observability.metrics import LLMMetrics
+from agent_workbench.security.retention import (
+    purge_orphan_task_dirs,
+    remove_task_artifact_dir,
+)
 
 if TYPE_CHECKING:
     from agent_workbench.api.container import AppContainer
@@ -54,7 +56,6 @@ logger = structlog.get_logger()
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
-_TASK_DIR_RE = re.compile(r"[0-9a-f]{32}")
 _FINALIZE_ATTEMPTS = 3
 
 
@@ -191,6 +192,14 @@ class TaskService:
     def result(self, task_id: str) -> dict[str, Any]:
         """报告 + 评审记录 + 子任务结果（含引用）+ 产物清单一次取回."""
         state = self.get(task_id)
+        artifacts = list(
+            dict.fromkeys(
+                [
+                    *state.artifacts,
+                    *(path for result in state.results for path in result.artifacts),
+                ]
+            )
+        )
         return {
             "task_id": task_id,
             "status": state.task.status.value,
@@ -199,7 +208,7 @@ class TaskService:
             "markdown": state.final_output,
             "review": state.review.model_dump() if state.review is not None else None,
             "results": [r.model_dump() for r in state.results],
-            "artifacts": state.artifacts,
+            "artifacts": artifacts,
         }
 
     def trace(self, task_id: str) -> Path:
@@ -235,14 +244,25 @@ class TaskService:
         events.sort(key=lambda e: e.seq)
         return events
 
-    async def delete(self, task_id: str) -> None:
-        """删除终态任务——DB 行（任务/事件/checkpoint）+ 总线内存状态.
+    _DELETABLE_STATUSES = frozenset(
+        {
+            TaskStatus.COMPLETED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+            TaskStatus.INTERRUPTED,
+            TaskStatus.PENDING,
+        }
+    )
 
-        产物目录（trace.jsonl 等审计轨迹）**保留在磁盘**；超期清理由 gc 负责。
+    async def delete(self, task_id: str) -> None:
+        """删除任务——DB 行（任务/事件/checkpoint）+ 产物目录 + 长期记忆 + 内存状态.
+
+        允许删除终态、已中断（确认无活跃 runner）和待启动任务；产物目录只在
+        确认位于产物根目录下时删除，防止路径异常误删。
         """
         state = self.get(task_id)
-        if state.task.status not in TERMINAL_TASK_STATUSES:
-            raise TaskConflict("only terminal tasks can be deleted")
+        if state.task.status not in self._DELETABLE_STATUSES:
+            raise TaskConflict("task is running and cannot be deleted")
         runner = self.runners.get(task_id)
         if runner is not None and not runner.done():
             raise TaskConflict("task is running")
@@ -255,6 +275,10 @@ class TaskService:
         await self._c.repository.delete(task_id)
         await self._c.event_store.delete(task_id)
         await self._c.checkpoint.delete(task_id)
+        await self._c.longterm_memory.forget_task(task_id)
+        await asyncio.to_thread(
+            remove_task_artifact_dir, self._c.settings.artifacts_dir, task_id
+        )
         self._c.gate.cleanup_task(task_id)
         self.bus.forget(task_id)
         self._c.llm_metrics.forget(task_id)
@@ -280,9 +304,19 @@ class TaskService:
             if state.task.updated_at >= cutoff:
                 continue
             await self.delete(task_id)
-            if _TASK_DIR_RE.fullmatch(task_id):
-                shutil.rmtree(self._c.settings.artifacts_dir / task_id, ignore_errors=True)
             removed.append(task_id)
+        # 孤儿产物目录（任务记录已不存在）与过期记忆条目也纳入周期清理
+        orphans = await asyncio.to_thread(
+            purge_orphan_task_dirs,
+            self._c.settings.artifacts_dir,
+            set(self.states),
+            older_than=cutoff.timestamp(),
+        )
+        if orphans:
+            logger.info("periodic gc removed orphan artifact dirs", dirs=[p.name for p in orphans])
+        purged = await self._c.longterm_memory.purge_expired()
+        if purged:
+            logger.info("periodic gc removed expired memory items", count=purged)
         return {"removed": removed, "retention_days": days}
 
     async def readyz(self) -> dict[str, Any]:
@@ -562,6 +596,9 @@ class TaskService:
         """Scheduler 回调：每个子任务完成即落 checkpoint + 任务仓库."""
         lock = self._task_locks.setdefault(state.task.id, asyncio.Lock())
         async with lock:
+            for path in result.artifacts:
+                if path not in state.artifacts:
+                    state.artifacts.append(path)
             await self._c.checkpoint.save(state)
             await self._c.repository.save(state)
 

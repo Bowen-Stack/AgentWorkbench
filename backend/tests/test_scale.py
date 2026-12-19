@@ -273,6 +273,104 @@ async def test_gc_retention(tmp_path: Path) -> None:
         await container.shutdown()
 
 
+async def test_delete_cleans_artifacts_and_longterm_memory(tmp_path: Path) -> None:
+    """AW3-02：删除任务同时清理产物目录与引用该任务的长期记忆条目."""
+    from agent_workbench.memory.longterm import MemoryItem  # noqa: PLC0415
+
+    container = AppContainer(_settings(tmp_path))
+    await container.startup()
+    service = container.service
+    try:
+        task = await service.create("t", "g", "run")
+        await _run_to_completion(service, task.id)
+        assert (tmp_path / task.id).is_dir()
+        await container.longterm_memory.add(
+            MemoryItem(content="任务结论", task_id=task.id, tags=["task_conclusion"])
+        )
+        await container.longterm_memory.add(MemoryItem(content="无关条目", task_id="other"))
+        await service.delete(task.id)
+        assert not (tmp_path / task.id).exists()
+        remaining = await container.longterm_memory.all()
+        assert [item.task_id for item in remaining] == ["other"]
+    finally:
+        await container.shutdown()
+
+
+async def test_delete_allows_interrupted_and_pending_but_not_running(tmp_path: Path) -> None:
+    from agent_workbench.api.service import TaskConflict  # noqa: PLC0415
+    from agent_workbench.core.models import Task  # noqa: PLC0415
+    from agent_workbench.core.state import State  # noqa: PLC0415
+
+    container = AppContainer(_settings(tmp_path))
+    await container.startup()
+    service = container.service
+    try:
+        pending = await service.create("pending", "g", "run")
+        await service.delete(pending.id)
+        assert pending.id not in service.states
+
+        interrupted = await service.create("interrupted", "g", "run")
+        state = service.get(interrupted.id)
+        state.set_status(TaskStatus.INTERRUPTED)
+        await container.repository.save(state)
+        (tmp_path / interrupted.id / "research").mkdir(parents=True)
+        await service.delete(interrupted.id)
+        assert not (tmp_path / interrupted.id).exists()
+
+        running_state = State(task=Task(title="running", goal="g"))
+        running_state.set_status(TaskStatus.RUNNING)
+        service.states[running_state.task.id] = running_state
+        await container.repository.save(running_state)
+        with pytest.raises(TaskConflict, match="running"):
+            await service.delete(running_state.task.id)
+        assert running_state.task.id in service.states
+    finally:
+        await container.shutdown()
+
+
+async def test_gc_cleans_orphan_dirs_and_expired_memory(tmp_path: Path) -> None:
+    """定期清理：孤儿产物目录（超保留期）与过期记忆条目一并移除."""
+    import sqlite3  # noqa: PLC0415
+
+    from agent_workbench.core.models import utcnow as _utcnow  # noqa: PLC0415
+    from agent_workbench.memory.longterm import MemoryItem  # noqa: PLC0415
+
+    container = AppContainer(_settings(tmp_path, retention_days=30))
+    await container.startup()
+    service = container.service
+    try:
+        orphan = tmp_path / ("f" * 32)
+        orphan.mkdir()
+        trace = orphan / "trace.jsonl"
+        trace.write_text("{}\n", encoding="utf-8")
+        old_ts = (utcnow() - timedelta(days=40)).timestamp()
+        os.utime(trace, (old_ts, old_ts))
+        foreign = tmp_path / "not-a-task-dir"
+        foreign.mkdir()
+
+        expired = MemoryItem(
+            content="expired",
+            created_at=utcnow() - timedelta(days=200),
+            expires_at=utcnow() - timedelta(days=1),
+        )
+        fresh = MemoryItem(content="fresh", task_id="live-task")
+        await container.longterm_memory.add(expired)
+        await container.longterm_memory.add(fresh)
+
+        report = await service.gc()
+        assert report == {"removed": [], "retention_days": 30}
+        assert not orphan.exists()
+        assert foreign.exists()
+        db = sqlite3.connect(tmp_path / "longterm_memory.db")
+        try:
+            rows = db.execute("SELECT content FROM memory_items").fetchall()
+        finally:
+            db.close()
+        assert [r[0] for r in rows] == ["fresh"]
+    finally:
+        await container.shutdown()
+
+
 # ---- LLM 延迟 / token 明细 / 成本估算 ----
 
 

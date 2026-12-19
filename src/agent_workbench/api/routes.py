@@ -75,7 +75,7 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
 
     @app.delete("/api/v1/tasks/{task_id}")
     async def delete_task(task_id: str) -> dict[str, str]:
-        """仅终态任务可删；DB 行 + 内存状态清除，磁盘产物保留（gc 负责超期清理）."""
+        """终态/中断/待启动任务可删；DB 行、产物目录、长期记忆与内存状态一并清除."""
         try:
             await service.delete(task_id)
         except TaskNotFound as exc:
