@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,14 +7,32 @@ import { defineConfig, devices } from '@playwright/test'
 const frontendDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(frontendDir, '..')
 const win = process.platform === 'win32'
-const venvPython = path.join(
-  repoRoot,
-  '.venv',
-  win ? 'Scripts' : 'bin',
-  win ? 'python.exe' : 'python',
-)
+
+function venvPythonAt(root: string): string {
+  return path.join(root, '.venv', win ? 'Scripts' : 'bin', win ? 'python.exe' : 'python')
+}
+
+/** A git worktree has a .git file pointing at <main>/.git/worktrees/<name>. */
+function linkedMainRoot(): string | null {
+  const dotGit = path.join(repoRoot, '.git')
+  try {
+    if (!statSync(dotGit).isFile()) return null
+    const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'))
+    if (!match) return null
+    return path.resolve(path.dirname(dotGit), path.dirname(match[1].trim()), '..', '..')
+  } catch {
+    return null
+  }
+}
+
+const mainRoot = linkedMainRoot()
+const pythonCandidates = [
+  process.env.AW_E2E_PYTHON,
+  venvPythonAt(repoRoot),
+  mainRoot ? venvPythonAt(mainRoot) : null,
+].filter((candidate): candidate is string => Boolean(candidate))
 // CI installs the backend into the runner's Python (no .venv); fall back to PATH python.
-const backendPython = existsSync(venvPython) ? venvPython : 'python'
+const backendPython = pythonCandidates.find((candidate) => existsSync(candidate)) ?? 'python'
 
 // AW3-11: e2e must never reuse a developer's :8000 backend or read its local env.
 // Use dedicated ports, a throwaway working/data directory, scripted mock model and
