@@ -31,6 +31,7 @@ import re
 from agent_workbench.core.models import ReviewVerdict
 from agent_workbench.core.state import State
 from agent_workbench.eval.golden import GoldenTask
+from agent_workbench.eval.urls import normalize_citation_url
 
 _HEADING = re.compile(r"^#{1,6}\s+\S", re.MULTILINE)
 
@@ -55,12 +56,16 @@ class DeterministicReviewer:
             failures.append("缺少必答要素：" + "、".join(missing_keywords))
 
         cited_urls = {
-            citation.url
+            normalize_citation_url(citation.url)
             for result in state.results
             for citation in result.citations
             if citation.excerpt.strip()
         }
-        missing_citations = [url for url in self._task.required_citations if url not in cited_urls]
+        missing_citations = [
+            url
+            for url in self._task.required_citations
+            if normalize_citation_url(url) not in cited_urls
+        ]
         if missing_citations:
             failures.append("缺少已抓取来源的引用摘录：" + "、".join(missing_citations))
 

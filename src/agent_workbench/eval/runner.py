@@ -29,6 +29,7 @@ from agent_workbench.eval.judge import (
     verify_citations,
 )
 from agent_workbench.eval.quality import DeterministicReviewer
+from agent_workbench.eval.urls import citation_urls_match
 from agent_workbench.llm.mock import MockProvider
 from agent_workbench.llm.provider import LLMProvider
 from agent_workbench.tools import default_registry
@@ -107,7 +108,8 @@ async def run_case(  # noqa: PLR0913 -- 第六个参数仅对照注入编排实�
     # 固定口径：成功 = 执行完成 && 质量通过 &&（要求引用时引用全部可核验）
     # 确定性判据：除「所有引用都可核验」外，每个必引来源 URL 本身必须被引用并核验通过
     required_urls_ok = all(
-        any(c.url == url and c.verified is True for c in cited) for url in task.required_citations
+        any(citation_urls_match(c.url, url) and c.verified is True for c in cited)
+        for url in task.required_citations
     )
     citation_ok = (
         (not task.required_citations) or (total > 0 and verified == total)

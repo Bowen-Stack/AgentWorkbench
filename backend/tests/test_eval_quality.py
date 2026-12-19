@@ -81,6 +81,31 @@ def test_empty_excerpt_counts_as_no_citation() -> None:
     assert URL_B in verdict.comments
 
 
+def test_citation_url_match_ignores_query_fragment_case_and_trailing_slash() -> None:
+    """AW-N2 残留：引用记录带查询参数/片段时仍能匹配必引 URL（不改记录本身）."""
+    messy_a = "HTTPS://AW-EVAL.LOCAL/a.md/?utm_source=model#section"
+    messy_b = "https://aw-eval.local/b.md?task_id=abc#frag"
+    state = _state(messy_a, messy_b)
+    verdict = _review(state, GOOD_DRAFT)
+    assert verdict.approved is True
+    assert state.results[0].citations[0].url == messy_a
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://aw-eval.local/other.md?utm_source=model",
+        "https://other-host.local/a.md?utm_source=model",
+        "http://aw-eval.local/a.md?utm_source=model",
+    ],
+)
+def test_rejects_citation_with_different_path_host_or_scheme(bad_url: str) -> None:
+    verdict = _review(_state(bad_url, URL_B), GOOD_DRAFT)
+    assert verdict.approved is False
+    assert "缺少已抓取来源的引用摘录" in verdict.comments
+    assert URL_A in verdict.comments
+
+
 def test_rejects_report_that_drops_source_urls() -> None:
     draft = "# 报告\n\nSupervisor 与 MessageBus 的关系。\n"
     verdict = _review(_state(URL_A, URL_B), draft)
