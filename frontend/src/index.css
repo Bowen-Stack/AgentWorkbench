@@ -17,7 +17,6 @@
   --brand: #5b93ff;
   --accent: #e4573d;
   --warning: #e8a33d;
-  --green: #3fa66a;
 }
 
 html {
@@ -147,18 +146,6 @@ summary:focus-visible,
     background: var(--brand);
     color: var(--paper);
     border-color: var(--brand);
-  }
-
-  .statline {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 8px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: 13px;
-  }
-  .statline:last-child {
-    border-bottom: 0;
   }
 
   /* Event log — deeper enamel, mono measurement. */
