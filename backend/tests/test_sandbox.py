@@ -151,7 +151,10 @@ async def test_local_sandbox_cancel_kills_process_tree(tmp_path: Path) -> None:
     assert not (workdir / "late.txt").exists()
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker daemon is not available")
+@pytest.mark.skipif(
+    os.name == "nt" or not docker_available(),
+    reason="Linux container sandbox integration requires a Linux Docker daemon",
+)
 async def test_docker_sandbox_cancel_stops_container_and_cleans_volume(tmp_path: Path) -> None:
     """AW3-07：取消 docker 沙箱执行会 kill 容器并清理卷，不留运行中容器."""
     image = os.environ.get("AW_SANDBOX_IMAGE", "python:3.12-slim")
