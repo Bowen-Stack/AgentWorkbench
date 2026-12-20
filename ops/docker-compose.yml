@@ -3,6 +3,10 @@
 # daemon（rootless dind）。app 容器保持非 root，且不挂载宿主机 Docker socket。
 # daemon 仅在未发布端口的 aw-sandbox 网络提供 TCP；该网络允许 registry 出网以拉取镜像。
 # 代码与产物经 docker put_archive/get_archive 传输，不依赖 daemon 可见的宿主机路径。
+#
+# 可选镜像站由部署者显式提供：把 AW_SANDBOX_REGISTRY_MIRROR 写在 ops/.env
+# （由 Compose 项目目录自动加载、已被 Git 忽略；示例见 ops/.env.example），
+# 该变量只注入 sandbox-daemon，不会传给 app 应用进程；不要写进 ops/env/local.env。
 services:
   app:
     image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.2}
