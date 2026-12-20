@@ -925,6 +925,13 @@ async def test_custom_agent_memory_namespace_isolation(tmp_path: Path) -> None:
             await wait_until(lambda s=state: s.task.status in TERMINAL_TASK_STATUSES)
             assert state.task.status is TaskStatus.COMPLETED
         memory = app.state.container.longterm_memory
+        # Memory is written by a background task just after a run reaches its terminal
+        # state, so on a slow machine the item may not be there yet when the task
+        # reports completion.
+        for _ in range(100):
+            if len(await memory.scoped("agent:notes-a").all()) == 2:
+                break
+            await asyncio.sleep(0.1)
         scoped = await memory.scoped("agent:notes-a").all()
         assert len(scoped) == 2
         assert all(item.content for item in scoped)
