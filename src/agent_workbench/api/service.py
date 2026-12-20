@@ -24,15 +24,27 @@ from pydantic import BaseModel
 
 from agent_workbench import __version__
 from agent_workbench.agents.coder import Coder
+from agent_workbench.agents.custom import (
+    agent_ref,
+    compose_custom_system_prompt,
+    custom_pre_messages,
+    effective_settings,
+    make_persist_callback,
+    memory_store_for,
+    resolve_model_provider,
+)
 from agent_workbench.agents.researcher import Researcher
 from agent_workbench.agents.reviewer import Reviewer
 from agent_workbench.agents.supervisor import Supervisor
+from agent_workbench.api.agent_service import AgentValidationError
+from agent_workbench.config import Settings
 from agent_workbench.core.errors import RetryableTaskError
 from agent_workbench.core.loop import Orchestrator
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentEvent,
     AgentPhase,
+    AgentSnapshot,
     EventType,
     LLMResponse,
     Message,
@@ -41,6 +53,7 @@ from agent_workbench.core.models import (
     StreamChunk,
     Task,
     TaskStatus,
+    WorkRole,
     utcnow,
 )
 from agent_workbench.core.scheduler import Scheduler
@@ -198,6 +211,8 @@ class TaskService:
         self._gc_task: asyncio.Task[None] | None = None
         # runner 结束后由 finalize 落盘后补发的终态事件（排队取消 / 异常逃逸）
         self._pending_terminal: dict[str, tuple[EventType, dict[str, Any]]] = {}
+        # 每个任务创建的自定义模型 provider（任务结束/启动失败时关闭，不关闭共享实例）
+        self._task_providers: dict[str, list[LLMProvider]] = {}
         # 等待全局并发槽的任务（排队数）与累计等待时间（平均等待时间指标）
         self._queued: dict[str, float] = {}
         self._queue_wait_total_s = 0.0
@@ -376,6 +391,7 @@ class TaskService:
         await self._c.repository.delete(task_id)
         await self._c.event_store.delete(task_id)
         await self._c.checkpoint.delete(task_id)
+        await self._close_task_providers(task_id)
         await self._c.longterm_memory.forget_task(task_id)
         await asyncio.to_thread(remove_task_artifact_dir, self._c.settings.artifacts_dir, task_id)
         self._c.gate.cleanup_task(task_id)
@@ -446,11 +462,49 @@ class TaskService:
 
     # ---- 生命周期 ----
 
-    async def create(self, title: str, goal: str, mode: Literal["run", "research"]) -> Task:
-        state = State(task=Task(title=title, goal=goal, mode=mode))
-        self.states[state.task.id] = state
+    async def create(  # noqa: PLR0913 -- 任务创建参数含可选 Agent 选择
+        self,
+        title: str,
+        goal: str,
+        mode: Literal["run", "research"],
+        *,
+        agent_id: str | None = None,
+        agent_version: int | None = None,
+        role_agents: dict[WorkRole, tuple[str, int | None]] | None = None,
+    ) -> Task:
+        task = Task(title=title, goal=goal, mode=mode)
+        if mode == "run":
+            if role_agents:
+                raise AgentValidationError("role_agents is only supported in research mode")
+            if agent_id is not None:
+                task.agent = await self._c.agent_service.resolve_snapshot(agent_id, agent_version)
+        else:
+            if agent_id is not None or agent_version is not None:
+                raise AgentValidationError(
+                    "agent_id is only supported in run mode; use role_agents in research mode"
+                )
+            for role, (definition_id, version) in (role_agents or {}).items():
+                snapshot = await self._c.agent_service.resolve_snapshot(definition_id, version)
+                task.role_agents[role] = snapshot
+        state = State(task=task)
+        self.states[task.id] = state
         await self._c.repository.save(state)
         return state.task
+
+    def running_agent_ids(self) -> set[str]:
+        """当前被运行中任务引用的 Agent 定义 id（删除保护）."""
+        ids: set[str] = set()
+        for task_id, runner in self.runners.items():
+            if runner is None or runner.done():
+                continue
+            state = self.states.get(task_id)
+            if state is None:
+                continue
+            if state.task.agent is not None:
+                ids.add(state.task.agent.definition_id)
+            for snapshot in state.task.role_agents.values():
+                ids.add(snapshot.definition_id)
+        return ids
 
     async def start(self, task_id: str) -> Task:
         lock = self._task_locks.setdefault(task_id, asyncio.Lock())
@@ -530,6 +584,7 @@ class TaskService:
     async def _fail_launch(self, state: State, exc: Exception) -> None:
         """启动/续跑初始化失败统一收口：任务落 FAILED、持久化并发布结束事件."""
         task_id = state.task.id
+        await self._close_task_providers(task_id)
         state.error = f"launch failed: {type(exc).__name__}: {exc}"
         state.task.error_retryable = True
         state.set_status(TaskStatus.FAILED)
@@ -652,19 +707,120 @@ class TaskService:
 
     # ---- 编排装配 ----
 
+    def _build_custom_provider(
+        self, task_id: str, effective: Settings, mode: str
+    ) -> tuple[LLMProvider, str]:
+        """为自定义模型配置创建独立 provider（任务收尾时关闭），返回 (provider, model)."""
+        provider = self._c.provider_factory(effective, mode)
+        if provider is not self._c.shared_provider:
+            self._task_providers.setdefault(task_id, []).append(provider)
+        return provider, effective.llm_model
+
+    def _build_worker(
+        self,
+        role: WorkRole,
+        snapshot: AgentSnapshot,
+        task_id: str,
+        mode: str,
+        settings: Settings,
+    ) -> Any:
+        """按快照构建替换工作角色（researcher/coder/reviewer）的 Agent 实例."""
+        spec = snapshot.spec
+        try:
+            resolve_model_provider(spec.model, settings)
+            effective = effective_settings(settings, spec.model)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        raw_provider, model = self._build_custom_provider(task_id, effective, mode)
+        provider = TimedProvider(raw_provider, task_id, self._c.llm_metrics, model=model)
+        store = memory_store_for(
+            self._c.longterm_memory, spec.memory.namespace, spec.memory.enabled
+        )
+        common: dict[str, Any] = {
+            "system_prompt": compose_custom_system_prompt(spec.system_prompt, role),
+            "allowed_tools": frozenset(spec.tools),
+            "agent_ref": agent_ref(snapshot, role),
+            "step_limit": spec.max_steps,
+            "token_budget": spec.token_budget,
+            "memory": store,
+        }
+        if role == "researcher":
+            return Researcher(
+                provider, self._c.registry, self.bus, settings, self._c.gate, **common
+            )
+        if role == "coder":
+            return Coder(provider, self._c.registry, self.bus, settings, self._c.gate, **common)
+        return Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate, **common)
+
     def _build_stack(self, mode: str, task_id: str) -> Supervisor | Orchestrator:
         settings = self._c.settings
-        base = self._c.shared_provider or self._c.provider_factory(settings, mode)
-        provider: LLMProvider = TimedProvider(
-            base, task_id, self._c.llm_metrics, model=settings.llm_model
-        )
-        if mode == "research":
-            workers = {
-                "researcher": Researcher(
-                    provider, self._c.registry, self.bus, settings, self._c.gate
+        state = self.states.get(task_id)
+        if state is None:
+            raise RuntimeError("task state not found for launch")
+        task = state.task
+        if mode == "run" and task.agent is not None:
+            snapshot = task.agent
+            spec = snapshot.spec
+            try:
+                resolve_model_provider(spec.model, settings)
+                effective = effective_settings(settings, spec.model)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
+            effective = effective.model_copy(
+                update={
+                    "max_steps": spec.max_steps,
+                    "budget_tokens": min(settings.budget_tokens, spec.token_budget),
+                }
+            )
+            raw_provider, model = self._build_custom_provider(task_id, effective, mode)
+            provider: LLMProvider = TimedProvider(
+                raw_provider, task_id, self._c.llm_metrics, model=model
+            )
+            store = memory_store_for(
+                self._c.longterm_memory, spec.memory.namespace, spec.memory.enabled
+            )
+
+            async def _pre(state_: State, messages: list[Message]) -> list[Message]:
+                return await custom_pre_messages(store, state_, messages)
+
+            return Orchestrator(
+                provider,
+                self._c.registry,
+                self.bus,
+                effective,
+                self._c.gate,
+                checkpoint=self._c.checkpoint,
+                terminal_persist=self._persist_terminal,
+                system_prompt=compose_custom_system_prompt(spec.system_prompt, "supervisor"),
+                allowed_tools=frozenset(spec.tools),
+                agent_ref=agent_ref(snapshot, "agent"),
+                pre_messages=_pre if store is not None else None,
+                on_complete=(
+                    make_persist_callback(store, snapshot.name) if store is not None else None
                 ),
-                "coder": Coder(provider, self._c.registry, self.bus, settings, self._c.gate),
-            }
+            )
+        base = self._c.shared_provider or self._c.provider_factory(settings, mode)
+        provider = TimedProvider(base, task_id, self._c.llm_metrics, model=settings.llm_model)
+        if mode == "research":
+            workers: dict[str, Any] = {}
+            researcher_snapshot = task.role_agents.get("researcher")
+            workers["researcher"] = (
+                Researcher(provider, self._c.registry, self.bus, settings, self._c.gate)
+                if researcher_snapshot is None
+                else self._build_worker("researcher", researcher_snapshot, task_id, mode, settings)
+            )
+            coder_snapshot = task.role_agents.get("coder")
+            workers["coder"] = (
+                Coder(provider, self._c.registry, self.bus, settings, self._c.gate)
+                if coder_snapshot is None
+                else self._build_worker("coder", coder_snapshot, task_id, mode, settings)
+            )
+            reviewer_snapshot = task.role_agents.get("reviewer")
+            reviewer: Reviewer = (
+                Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate)
+                if reviewer_snapshot is None
+                else self._build_worker("reviewer", reviewer_snapshot, task_id, mode, settings)
+            )
             return Supervisor(
                 provider,
                 self._c.registry,
@@ -672,7 +828,7 @@ class TaskService:
                 settings,
                 self._c.gate,
                 Scheduler(workers, settings.concurrency, on_result=self._on_subtask_result),
-                Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate),
+                reviewer,
                 self._c.checkpoint,
                 self._c.longterm_memory,
                 terminal_persist=self._persist_terminal,
@@ -781,6 +937,15 @@ class TaskService:
         async with lock:
             await self._save_with_retries(state)
 
+    async def _close_task_providers(self, task_id: str) -> None:
+        """关闭任务自建 provider（共享 provider 由容器负责关闭）."""
+        providers = self._task_providers.pop(task_id, [])
+        for provider in providers:
+            try:
+                await provider.aclose()
+            except Exception:
+                logger.exception("failed to close task provider", task_id=task_id)
+
     async def _finalize(self, task_id: str) -> None:
         state = self.states.get(task_id)
         if state is None:
@@ -792,6 +957,7 @@ class TaskService:
             if terminal is not None:
                 event_type, payload = terminal
                 await self._publish_fallback_terminal(task_id, event_type, payload)
+        await self._close_task_providers(task_id)
 
     async def _save_with_retries(self, state: State) -> None:
         """checkpoint + 任务仓库的带重试落库；耗尽重试置 not-ready 并抛出."""
@@ -845,8 +1011,13 @@ class TaskService:
         output_total = 0
         model_duration_ms = 0
         tool_duration_ms = 0
+        agent_definitions: dict[str, dict[str, Any]] = {}
         for event in events:
             payload = event.payload
+            definition = payload.get("agent_definition")
+            if isinstance(definition, dict):
+                key = f"{definition.get('id')}@{definition.get('version')}:{definition.get('role')}"
+                agent_definitions.setdefault(key, definition)
             is_model_event = event.type is EventType.MODEL_CALLED or (
                 event.type is EventType.AGENT_STEP and not has_model_events
             )
@@ -877,6 +1048,7 @@ class TaskService:
                         "input_tokens": input_tokens,
                         "output_tokens": output_tokens,
                         "tool_calls": payload.get("tool_calls", []),
+                        "agent_definition": definition if isinstance(definition, dict) else None,
                     }
                 )
             elif event.type is EventType.TOOL_CALLED:
@@ -897,6 +1069,7 @@ class TaskService:
                     "error_code": None,
                     "risk_level": payload.get("risk_level"),
                     "approval": payload.get("approval"),
+                    "agent_definition": definition if isinstance(definition, dict) else None,
                 }
                 tool_calls[call_id] = step
                 steps.append(step)
@@ -929,6 +1102,7 @@ class TaskService:
                 "model_duration_ms": model_duration_ms,
                 "tool_duration_ms": tool_duration_ms,
                 "events_total": len(events),
+                "agent_definitions": list(agent_definitions.values()),
             },
         }
 
@@ -990,6 +1164,34 @@ class TaskService:
             )
         return items
 
+    def _agent_definition_usage(self) -> dict[str, dict[str, Any]]:
+        """按 Agent 定义版本聚合任务用量（指标中区分使用了哪个定义）."""
+        usage: dict[str, dict[str, Any]] = {}
+        for state in self.states.values():
+            entries: list[tuple[AgentSnapshot, str]] = []
+            if state.task.agent is not None:
+                entries.append((state.task.agent, "agent"))
+            for role_key, snapshot in state.task.role_agents.items():
+                entries.append((snapshot, str(role_key)))
+            for snapshot, role in entries:
+                key = f"{snapshot.definition_id}@{snapshot.version}"
+                slot = usage.setdefault(
+                    key,
+                    {
+                        "id": snapshot.definition_id,
+                        "name": snapshot.name,
+                        "version": snapshot.version,
+                        "roles": [],
+                        "tasks": 0,
+                        "tokens": 0,
+                    },
+                )
+                if role not in slot["roles"]:
+                    slot["roles"].append(role)
+                slot["tasks"] += 1
+                slot["tokens"] += state.tokens_used
+        return usage
+
     def stats(self) -> dict[str, Any]:
         """steps/tokens 仍取 State 预算记账（权威来源，O(任务数)）.
 
@@ -1020,6 +1222,7 @@ class TaskService:
             "approval_timeouts": totals["approval_timeout"],
             "budget_exceeded": totals["budget_exceeded"],
             "per_agent": self.bus.per_agent(),
+            "agent_definitions": self._agent_definition_usage(),
             "latencies": self.bus.latencies(),
             "recent": self.bus.recent_events(),
             "uptime_s": round(time.monotonic() - self._c.started_at, 1),
@@ -1190,6 +1393,32 @@ class TaskService:
                 lines.append(
                     f'aw_llm_model_duration_seconds_count{{model="{escaped}"}} {slot["calls"]}'
                 )
+        usage = self._agent_definition_usage()
+        if usage:
+            lines.extend(
+                [
+                    "# HELP aw_agent_definition_tasks Tasks using a custom agent definition",
+                    "# TYPE aw_agent_definition_tasks counter",
+                ]
+            )
+            lines.extend(
+                f'aw_agent_definition_tasks{{id="{_prom_label(str(slot["id"]))}",'
+                f'name="{_prom_label(str(slot["name"]))}",'
+                f'version="{_prom_label(str(slot["version"]))}"}} {slot["tasks"]}'
+                for slot in usage.values()
+            )
+            lines.extend(
+                [
+                    "# HELP aw_agent_definition_tokens Tokens used by tasks per agent definition",
+                    "# TYPE aw_agent_definition_tokens counter",
+                ]
+            )
+            lines.extend(
+                f'aw_agent_definition_tokens{{id="{_prom_label(str(slot["id"]))}",'
+                f'name="{_prom_label(str(slot["name"]))}",'
+                f'version="{_prom_label(str(slot["version"]))}"}} {slot["tokens"]}'
+                for slot in usage.values()
+            )
         lines.extend(
             [
                 "# HELP aw_process_memory_bytes Resident memory of this process in bytes",

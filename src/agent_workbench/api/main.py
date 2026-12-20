@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from agent_workbench import __version__
+from agent_workbench.api.agent_routes import register_agent_routes
 from agent_workbench.api.container import AppContainer
 from agent_workbench.api.routes import (
     register_admin_routes,
@@ -96,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915
     app.state.bus = container.bus
     app.state.states = service.states
     app.state.gate = container.gate
+    app.state.agent_service = container.agent_service
 
     # 限流放在最内层（先鉴权再限流）：未认证请求由外层 API key 中间件直接 401，
     # 不会消耗已认证客户端的配额；仅拦任务创建/启动/恢复的 POST。
@@ -169,6 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915
 
     register_misc_routes(app, service)
     register_task_routes(app, service)
+    register_agent_routes(app, container.agent_service)
     register_output_routes(app, service)
     register_event_routes(app, service, container.bus)
     register_admin_routes(app, service)

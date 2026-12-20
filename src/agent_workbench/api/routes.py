@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
+from agent_workbench.api.agent_service import AgentNotFound, AgentValidationError
 from agent_workbench.api.service import (
     TaskConflict,
     TaskLaunchError,
@@ -33,10 +34,20 @@ from agent_workbench.core.state import State
 from agent_workbench.security.redact import redact_event_payload
 
 
+class RoleAgentRef(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=64)
+    version: int | None = Field(default=None, ge=1)
+
+
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     goal: str = Field(min_length=1, max_length=32_768)
     mode: Literal["run", "research"] = "run"
+    # 单 Agent 模式使用的自定义 Agent（不指定 = 平台默认行为）
+    agent_id: str | None = Field(default=None, max_length=64)
+    agent_version: int | None = Field(default=None, ge=1)
+    # 多 Agent 研究模式按工作角色替换自定义 Agent（supervisor 保持不变）
+    role_agents: dict[Literal["researcher", "coder", "reviewer"], RoleAgentRef] | None = None
 
 
 class ApprovalDecision(BaseModel):
@@ -70,10 +81,27 @@ async def _sse_event(event: AgentEvent) -> dict[str, str]:
     return await asyncio.to_thread(_render_sse_event, event)
 
 
-def register_task_routes(app: FastAPI, service: TaskService) -> None:
+def register_task_routes(app: FastAPI, service: TaskService) -> None:  # noqa: PLR0915
     @app.post("/api/v1/tasks", status_code=201, response_model=Task)
     async def create_task(body: TaskCreate) -> Task:
-        return await service.create(body.title, body.goal, body.mode)
+        role_agents = (
+            {role: (ref.agent_id, ref.version) for role, ref in body.role_agents.items()}
+            if body.role_agents
+            else None
+        )
+        try:
+            return await service.create(
+                body.title,
+                body.goal,
+                body.mode,
+                agent_id=body.agent_id,
+                agent_version=body.agent_version,
+                role_agents=role_agents,
+            )
+        except AgentNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except AgentValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @app.get("/api/v1/tasks", response_model=list[Task])
     async def list_tasks(
