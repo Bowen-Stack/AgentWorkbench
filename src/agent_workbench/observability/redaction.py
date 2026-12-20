@@ -241,6 +241,16 @@ def mask_secrets(text: str) -> str:
     return _mask_text_secrets(text)
 
 
+def scrub_persisted_text(text: str) -> str:
+    """Free text is always passed through here before it is written to disk.
+
+    A thin, intent-revealing alias of `mask_secrets` for call sites that persist
+    model-generated text (reports, artifacts): what reaches the file never holds
+    credential-shaped strings.
+    """
+    return mask_secrets(text)
+
+
 def mask_sensitive_data(value: Any) -> Any:
     """递归脱敏任意 JSON 友好结构（日志字段 / 事件载荷等）."""
     if isinstance(value, dict):

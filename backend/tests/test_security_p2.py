@@ -346,12 +346,20 @@ def test_retention_helpers_edge_paths(tmp_path: Path, monkeypatch: pytest.Monkey
 
     real_resolve = Path.resolve
 
+    # The helper must strip the Windows extended-length prefix; feed it that shape
+    # explicitly so the case holds on every platform (not only where resolve()
+    # happens to return a drive path).
+    fake_targets = {
+        "win-dir": Path("\\\\?\\C:\\work\\win-root\\win-dir"),
+        "win-root": Path("\\\\?\\C:\\work\\win-root"),
+        "unc-dir": Path("\\\\?\\UNC\\server\\share\\unc-dir"),
+    }
+
     def fake_resolve(self: Path, strict: bool = False) -> Path:
-        resolved = real_resolve(self, strict)
-        if self.name in {"win-dir", "win-root"}:
-            return Path("\\\\?\\" + str(resolved))
-        return resolved
+        return fake_targets.get(self.name) or real_resolve(self, strict)
 
     monkeypatch.setattr(Path, "resolve", fake_resolve)
-    assert str(retention._canonical(Path("win-dir"))).startswith("C:")
-    assert retention._canonical(Path("win-root")).name == "win-root"
+    assert str(retention._canonical(Path("win-dir"))) == "C:\\work\\win-root\\win-dir"
+    assert str(retention._canonical(Path("win-root"))) == "C:\\work\\win-root"
+    # UNC shares keep their leading pair of backslashes.
+    assert str(retention._canonical(Path("unc-dir"))) == "\\\\server\\share\\unc-dir"

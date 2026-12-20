@@ -27,6 +27,7 @@ from agent_workbench.observability.redaction import (
     find_secret_pattern,
     is_secret_key,
     mask_secrets,
+    scrub_persisted_text,
 )
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "egress_check",
     "is_secret_key",
     "mask_secrets",
+    "scrub_persisted_text",
 ]
 
 
