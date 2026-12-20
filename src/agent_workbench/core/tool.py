@@ -16,6 +16,8 @@ class Tool(ABC):
     args_model: ClassVar[type[BaseModel]]
     risk: ClassVar[RiskLevel] = "low"
     allowed_roles: ClassVar[frozenset[str]] = frozenset()
+    # 是否允许用户自定义 Agent 显式选择该工具（仍需定义内白名单 + 高风险审批）
+    custom_accessible: ClassVar[bool] = True
     timeout_s: ClassVar[float] = 30.0
     context_fields: ClassVar[frozenset[str]] = frozenset()
 

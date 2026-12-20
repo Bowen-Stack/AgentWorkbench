@@ -18,12 +18,40 @@ export type TaskMode = components['schemas']['Task']['mode']
  * `run` and `error_retryable` stay optional for old backends/historical data
  * (readers default run to 1 and retryable to false on the backend side).
  */
-export type Task = Required<Omit<components['schemas']['Task'], 'run' | 'error_retryable'>> & {
+export type WorkRole = 'researcher' | 'coder' | 'reviewer'
+export type AgentSnapshot = components['schemas']['AgentSnapshot']
+export type Task = Required<
+  Omit<components['schemas']['Task'], 'run' | 'error_retryable' | 'agent' | 'role_agents'>
+> & {
   run?: number
   error_retryable?: boolean
+  agent?: AgentSnapshot | null
+  role_agents?: Partial<Record<WorkRole, AgentSnapshot>>
 }
 export type TaskCreate = components['schemas']['TaskCreate']
 export type ApprovalDecision = components['schemas']['ApprovalDecision']
+
+/* ---- Custom agent definitions (generated from OpenAPI) ---- */
+export type AgentVersionStatus = components['schemas']['AgentVersion']['status']
+export type AgentModelConfig = components['schemas']['AgentModelConfig']
+export type AgentMemoryConfig = components['schemas']['AgentMemoryConfig']
+export type AgentSpec = components['schemas']['AgentSpec']
+export type AgentContent = components['schemas']['AgentContent']
+export type AgentVersion = components['schemas']['AgentVersion']
+export type AgentSummary = components['schemas']['AgentSummary']
+export type AgentDetail = components['schemas']['AgentDetail']
+export type AgentListResponse = components['schemas']['AgentListResponse']
+export type AgentToolInfo = components['schemas']['AgentToolInfo']
+export type AgentRuntimeInfo = components['schemas']['AgentRuntimeInfo']
+export type AgentCreateBody = components['schemas']['AgentCreateBody']
+export type AgentImportBody = components['schemas']['AgentImportBody']
+export type AgentExport = {
+  format: 'agent-workbench.agent/v1'
+  exported_at: string
+  agent: AgentContent
+}
+export type DryRunMessage = components['schemas']['DryRunMessage']
+export type DryRunBody = components['schemas']['DryRunBody']
 
 /* ---- Not in the OpenAPI schema (SSE event payloads / untyped responses) ---- */
 

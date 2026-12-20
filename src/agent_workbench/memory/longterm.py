@@ -73,10 +73,20 @@ class LongTermMemory:
         self._user_id = user_id
         self._max_items = max(1, max_items)
         self._ttl = timedelta(days=ttl_days) if ttl_days > 0 else None
+        self._ttl_days = ttl_days
 
     @property
     def user_id(self) -> str | None:
         return self._user_id
+
+    def scoped(self, user_id: str) -> LongTermMemory:
+        """返回同库、同治理参数的命名空间视图（不同 user_id 互相隔离）."""
+        return LongTermMemory(
+            self._db_path,
+            user_id=user_id,
+            max_items=self._max_items,
+            ttl_days=self._ttl_days,
+        )
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:

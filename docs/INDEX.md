@@ -2,7 +2,7 @@
 
 > AgentWorkbench 的文档都在 `docs/` 下。本页回答三个问题：先读什么、每份文档负责什么、哪些地方还不完整。
 >
-> **产品定位**：多 Agent 研究与评测平台（单实例、单用户口径）；不支持用户自定义 Agent，没有多用户体系。
+> **产品定位**：多 Agent 研究与评测平台（单实例、单用户口径）；支持版本化用户自定义 Agent（单实例内共享），没有多用户体系。
 
 ## 1. 按角色选择阅读顺序
 
@@ -22,7 +22,7 @@
 | [PLAN.md](PLAN.md) | 设计说明书 | **重建**（原文已丢失，按代码反推） |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 系统由什么组成、如何运转、打算往哪里演进；决策记录 | 本次新建 |
 | [SECURITY.md](SECURITY.md) | 防什么、怎么防、现在还有哪些洞、生产部署安全基线 | 本次新建 |
-| [API.md](API.md) | HTTP 与 SSE 接口、事件目录、工具目录 | 本次新建（逐项对照代码） |
+| [API.md](API.md) | HTTP 与 SSE 接口、事件目录、工具目录、自定义 Agent 定义/版本/试运行接口 | 本次新建（逐项对照代码；第三轮补充自定义 Agent） |
 | [OPERATIONS.md](OPERATIONS.md) | 全部配置项、运行方式、部署、备份恢复、日志保留、资源限制、排障 | 本次新建（逐项对照代码） |
 | [AUDIT.md](AUDIT.md) | 85 项问题：证据、影响、修复方案、验收标准（2026-11-26 历史报告，已过时；当前以 SECURITY.md / OPERATIONS.md 为准） | 本次新建（全部经过实测或探针验证） |
 | [ROADMAP.md](ROADMAP.md) | 先修什么、修到什么程度才算完成 | 本次新建 |
@@ -76,7 +76,7 @@
 | 改动 | 必须同步 |
 |---|---|
 | 新增或修改环境变量 | [OPERATIONS.md](OPERATIONS.md) 第 4 节、[PLAN.md](PLAN.md) 附录 A、`ops/env/local.env.example` |
-| 新增或修改接口、事件、工具 | [API.md](API.md)、[SECURITY.md](SECURITY.md) 的工具绑定表 |
+| 新增或修改接口、事件、工具 | [API.md](API.md)、[SECURITY.md](SECURITY.md) 的工具绑定表；自定义 Agent 变更同步 ARCHITECTURE.md §3.1 与 SECURITY.md 信任边界 |
 | 安全边界、威胁模型的任何变化 | [SECURITY.md](SECURITY.md)；修复了 AUDIT 中的条目时，更新 [AUDIT.md](AUDIT.md) 第 6 节的排期表 |
 | 模块的划分、依赖方向、关键抽象 | [ARCHITECTURE.md](ARCHITECTURE.md)（重大决策补一条 ADR）、[PLAN.md](PLAN.md) 对应章节 |
 | 依赖的版本范围 | [PLAN.md](PLAN.md) 第 4.1 节的版本表（`pyproject.toml` 的注释也要求同步） |

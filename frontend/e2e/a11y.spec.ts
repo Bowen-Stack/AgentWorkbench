@@ -270,3 +270,19 @@ test('Memories page has no serious/critical accessibility violations', async ({ 
   ).toBeVisible()
   await expectNoSeriousViolations(page, 'Memories')
 })
+
+test('Agents page has no serious/critical accessibility violations', async ({ page }) => {
+  const AGENTS = { presets: [], custom: [] }
+  await page.route('**/api/v1/stats', (route) => route.fulfill({ json: POPULATED_STATS }))
+  await page.route('**/api/v1/agents', (route) => route.fulfill({ json: AGENTS }))
+  await page.route('**/api/v1/agents/tools', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/agents/runtime', (route) =>
+    route.fulfill({
+      json: { provider: 'openai', model: 'gpt-4o-mini', providers: ['openai'], mock_mode: true },
+    }),
+  )
+  await page.goto('/agents')
+  await expect(page.getByRole('heading', { name: 'Agent 管理' })).toBeVisible()
+  await expect(page.getByText('还没有自定义 Agent')).toBeVisible()
+  await expectNoSeriousViolations(page, 'Agents')
+})

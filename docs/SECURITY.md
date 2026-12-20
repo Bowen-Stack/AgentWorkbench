@@ -2,7 +2,7 @@
 
 > 前提：**网页内容不可信**。分层设防，每层有确定性回归用例。
 > 本文按当前代码现状描述；未关闭的缺口明确列出，不冒充已防御。
-> 产品定位：**多 Agent 研究与评测平台**，单实例部署、单用户口径；不支持用户自定义 Agent，没有多用户体系或租户隔离。
+> 产品定位：**多 Agent 研究与评测平台**，单实例部署、单用户口径；支持用户自定义 Agent（单实例内所有使用者可见），没有多用户体系或租户隔离。
 
 ## 1. 使用之前必读
 
@@ -26,13 +26,17 @@
 | agent 间注入传递 | 外部内容及受其影响的中间产出（下游结果、计划、评审意见、修订草稿、引用、记忆、上下文压缩摘要）进入其他模型调用 | 已收口（SEC-10 / AW3-13）：这些内容统一经 `frame_model_output` 加 `<untrusted_source>` 框架并转义尖括号；系统提示词明确这些只是参考数据（INJ-06 + 第二轮注入隔离回归） |
 | 内部子任务指令被误判/滥用 | Supervisor 下发给 worker 的子任务描述 | 子任务描述按内部受控指令下发（不隔离）；其安全不依赖“忽略不可信内容中的指令”，而由角色-工具白名单、高风险审批、沙箱与出网检测约束（见 2.1） |
 | 未授权访问接口 | 公网/反代暴露 | 可选单 API key（`/api/*` 与 `/metrics`）；非回环绑定必须设置；先鉴权再限流（未认证请求不消耗任务限流配额）；`AW_TRUSTED_PROXIES` 默认空、不信任代理头；探针与静态资源免认证；无用户级权限控制 |
+| 自定义 Agent 提示词试图关闭安全规则 | `/api/v1/agents` 定义/导入或任务创建时选择的自定义提示词 | 平台安全规则（`PLATFORM_AGENT_RULES`）与不可信数据规则由 `compose_custom_system_prompt` 追加在用户提示词之后；安全不依赖提示词服从：自定义 Agent 只能使用定义内显式选择的工具（`ToolRegistry` allowlist 分支），未选/越权工具在审批与执行前被拒；高风险工具仍走 `ApprovalGate`；出网检测、浏览器 URL 策略、沙箱隔离与不可信内容框架不变（`test_custom_agents.py` 覆盖） |
+| 定义中夹带密钥 / 越权模型提供方 | 自定义 Agent 定义、导入 JSON、任务快照 | 定义/导入 schema `extra=forbid`、无密钥字段；后端只接受与部署一致的 `AW_LLM_PROVIDER`，密钥只从部署配置读取；前端 `agentSecretScan` 对提示词中疑似密钥给出建议性警告（不阻断保存，定义明文存储）；不在事件/日志中输出提示词或密钥 |
+| 自定义 Agent 删除/版本篡改影响历史任务 | 定义编辑、回滚、删除 | 已发布版本不可修改（仅 draft 可发布）；任务创建时把定义版本完整快照写入 `tasks.agent_json/role_agents_json`，执行与 resume 只读快照；运行中任务引用的定义禁止删除（409） |
+| 试运行接口被用于绕过审批或放大消耗 | `POST /api/v1/agents/{id}/dry-run` | 临时内存总线不落盘、不写记忆；`ApprovalGate(timeout=0)` 使高风险调用自动超时拒绝；限流正则包含 dry-run，模型调用仍受函数体 `max_steps/token_budget` 与部署 `budget_tokens` 上限约束 |
 
 ### 2.1 Agent 间内容隔离与信任级别
 
-- **按内部受控指令处理（不加 `<untrusted_source>`）**：用户提交的任务目标，以及 Supervisor 规划后下发给子 Agent 的子任务描述。子任务描述就是子 Agent 本次任务的目标本身，因此不再包装成“参考数据”；否则子 Agent 会把合法的工具调用要求当作注入而拒绝执行（真实模型下 coder 曾因此不调用 `sandbox.run_python`）。
+- **按内部受控指令处理（不加 `<untrusted_source>`）**：用户提交的任务目标，Supervisor 规划后下发给子 Agent 的子任务描述，以及用户为自定义 Agent 配置的系统提示词（位于平台安全规则之前）。子任务描述就是子 Agent 本次任务的目标本身，因此不再包装成“参考数据”；否则子 Agent 会把合法的工具调用要求当作注入而拒绝执行（真实模型下 coder 曾因此不调用 `sandbox.run_python`）。自定义 Agent 的系统提示词可以决定角色与风格，但平台安全规则（`PLATFORM_AGENT_RULES` + `UNTRUSTED_RULES`）由 `compose_custom_system_prompt` 追加在其后，且工具权限/审批/出网检测/URL 策略/沙箱由确定性机制独立执行，不依赖提示词是否服从。
 - **仍按不可信数据隔离（`frame_model_output` / `frame_untrusted` + 尖括号转义）**：网页抓取结果、工具返回、文件/artifact 内容、上游子任务结果摘要与全文、Supervisor 当前计划、Reviewer 评审意见、修订草稿、引用列表、长期记忆、上下文压缩摘要，以及 coder 看到的“输入数据集描述”。
 - **为什么可以这样划分**：隔离标记的作用是阻止“外部内容冒充指令”改变 Agent 的任务与角色；真正约束工具滥用的是独立于提示词的确定性机制，这些机制对子任务描述这条路径同样生效：
-  - 角色-工具白名单先于执行拒绝越权调用（如 researcher 不能调用 `sandbox.run_python`），工具 schema 也按角色裁剪；
+  - 角色-工具白名单先于执行拒绝越权调用（如 researcher 不能调用 `sandbox.run_python`），工具 schema 也按角色裁剪；自定义 Agent 使用显式工具白名单（定义内所选 ∩ `custom_accessible`），未选工具不下发 schema、调用时先于审批被拒；
   - 高风险工具（`sandbox.run_python`、`builtin.write_report`）必须经人工审批，超时 fail-closed；
   - Docker 代码沙箱 `network=none`、只读根、资源上限、用完即删；
   - 工具参数统一经过出网/密钥形态检测。
@@ -46,7 +50,7 @@
 | L2 浏览器只读 + URL 策略 | 只读工具白名单；http/https only；DNS 解析后拒回环/私有/链路本地/保留/组播；域白名单子域后缀匹配；出网端口白名单（默认 80/443，端口校验先于 DNS）；**仅监听 127.0.0.1 的 HTTP/CONNECT 固定出口代理（PinnedEgressProxy）**：Chromium 的页面请求、子资源与重定向都经代理，代理重新执行策略并把上游连接固定到已校验的数字 IP；启动参数显式传入 `--proxy-bypass-list=<-loopback>` 关闭 Chromium 对回环地址的隐式代理绕过（AW-N3） | `security/url_policy.py`、`tools/browser/proxy.py`、`tools/browser/playwright.py` | SEC-01/02 三用例、AW-02 专项实验、`test_browser_launch_disables_loopback_proxy_bypass` | 有效；URL 策略与浏览器 DNS 之间的 TOCTOU 由固定出口代理解除 |
 | L3 人工审批 | fail-closed（默认超时=任务 failed；`AW_APPROVAL_TIMEOUT_ACTION=reject` 可跳过该次调用）；单 pending 新替旧；载荷**键名 + 字符串值级秘密掩码** + 真实 risk_level；`approval.decided` 记录决定与操作者；前端二次确认；待审批项落库（`approvals` 表）并在重启后恢复 | `core/approval.py`、`security/redact.py` | INJ-02 + SEC-04 + FUNC-10 用例 | 基本收口；`operator` 由服务端认证面推导（`api-key` / `local-user`），调用方不能自报身份，但不是强身份审计；decide 以 deadline 线性化，迟到决策不假成功；重启后对恢复审批的预先决策不生效——resume 重放工具调用时重新请求审批（fail-closed） |
 | L4 出网检测 | 工具参数启发式：`sk-` 等带连字符密钥、Stripe 风格密钥、`Bearer` token、大块高熵 base64（>1KB，含按行折行，且字符集密度/熵达标）、长裸/折行 hex（64+ 且字符多样）、URL 查询参数中的凭据（`?token=` / `&api_key=` / `?signature=` 等）。**仅针对凭据形态和高熵字符串，不做 PII（邮箱/手机号/身份证号等）识别或掩码**。落盘/展示与结构化日志共用 `observability/redaction.py` 的键名 + 值级掩码 | `security/egress.py`、`security/redact.py`、`observability/redaction.py` | INJ-03 + 第二轮出网规则回归 | 有效但仍是启发式，存在误报与漏报（SEC-11）；命中计入 `egress.blocked` 统计 |
-| L5 角色白名单 | 注册表先于执行拒绝越权；schema 也按角色裁剪 | `core/registry.py` | INJ-01 | 有效 |
+| L5 角色/自定义白名单 | 注册表先于执行拒绝越权；schema 按内置角色或自定义定义内显式所选工具裁剪；自定义工具 `custom_accessible=true` 才可选 | `core/registry.py`、`agents/custom.py` | INJ-01 + `test_custom_agents.py` | 有效；平台安全规则在用户提示词之后追加 |
 | L6 代码沙箱 | docker：network=none、只读根、tmpfs、内存/CPU/pids 上限、非 root、cap_drop ALL、no-new-privileges、超时 kill、用完即删；task_id 由 ToolContext 注入（模型不可提供）+ resolve_safe；compose 启动前默认预下载沙箱镜像，app 等待预下载成功 | `tools/sandbox/runner.py`、`ops/docker-compose.yml` | 禁网用例（CI 实际执行，镜像 digest 固定）+ SEC-03/08 用例 | P0/P1 已收口；运行期错误文案尚未区分镜像下载失败与 daemon 不可用（见 OPERATIONS 排障） |
 
 ## 4. 注入回归用例（INJ）
@@ -76,8 +80,15 @@ P0 新增回归：file:// 拦截、内网地址拦截、重定向目标拦截、
 | browser.extract | low | | ✓ | | ✓ |
 | sandbox.run_python | high | | | ✓ | |
 
-（以 `src/agent_workbench/tools/` 各 Tool 的 `allowed_roles` 为准；角色固定，不支持用户自定义 Agent。
-SEC-05/06 已收口：artifact 读写限本任务目录（ToolContext 注入），trace.jsonl 与 *.db 不可读/不列出；write_report 限 `{task_id}/report/` 且版本化不覆盖。）
+（以 `src/agent_workbench/tools/` 各 Tool 的 `allowed_roles` 为准；内置四角色只读预设与默认行为保持不变。）
+
+**自定义 Agent 工具开放范围**：所有已注册且 `custom_accessible=true` 的工具（当前为 builtin.*、browser.*、sandbox.run_python 与启动时连接的 mcp.*）都可在自定义 Agent 定义中显式选择；系统不开放任何绕过白名单的「超级工具」。无论是否自定义：
+- 未在定义内选择的工具不会出现在模型可见 schema 中，模型强行调用时由 `ToolRegistry.call(..., allowlist=...)` 返回 `not_permitted`（记 `injection.blocked`）且不触发审批；
+- 高风险工具（`builtin.write_report`、`sandbox.run_python`、默认 `risk=high` 的 MCP 工具）即使已被选择仍必须经 `ApprovalGate` 审批，超时按 fail-closed 拒绝；
+- 浏览器工具仍受 URL 策略与固定出口代理约束，沙箱仍受 docker 隔离约束，所有工具参数仍经过出网/密钥形态检测；
+- 试运行（dry-run）中 `ApprovalGate` 超时为 0，高风险调用自动拒绝。
+
+SEC-05/06 已收口：artifact 读写限本任务目录（ToolContext 注入），trace.jsonl 与 *.db 不可读/不列出；write_report 限 `{task_id}/report/` 且版本化不覆盖。
 
 ## 6. 生产部署安全基线（建议，生产强制）
 
@@ -123,6 +134,7 @@ AW_RETENTION_DAYS=30
 - **单机单用户**：API 认证仅是可选单 API key，无租户隔离；多副本不在支持范围内（内存态任务表 + SQLite）；
 - **MCP 信任边界**：stdio MCP server 是受信任的扩展代码，六层防线约束的是模型发起的工具调用；子进程只继承最小白名单环境变量（`mcp/transport.py::minimal_subprocess_env`），不会拿到父进程的 LLM API key，但 server 自身进程行为不在沙箱内；
 - **备份与依赖更新**：数据库与产物无内置副本，需按 OPERATIONS.md 第 6 节冷备；依赖与镜像需持续更新（Docker 构建固定工具版本并校验锁文件哈希）。
-- **长期记忆**：只在评审通过后写入；提供查看、单条删除与清空全部记忆的接口与页面入口；仍是单共享命名空间（无多用户隔离）。
+- **长期记忆**：研究模式只在评审通过后写入；提供查看、单条删除与清空全部记忆的接口与页面入口；默认命名空间仍是单共享（无多用户隔离），自定义 Agent 可显式开启并选择命名空间（非 `default` 映射到 `agent:<namespace>`，命名空间之间隔离但所有访问者仍可见/可经试运行触发检索）。记忆注入模型上下文时始终经 `<untrusted_source url="memory://longterm">` 隔离；
+- **自定义 Agent 的信任边界**：定义与已发布版本在单实例内对所有使用者可见、以明文存入 `workbench.db` 且随任务快照写入；没有按用户/角色的权限控制；提示词中的疑似密钥扫描（`frontend/src/lib/agentSecretScan.ts`）是前端建议性警告，不替代部署侧凭据管理；模型提供方必须与部署 `AW_LLM_PROVIDER` 一致（不能把部署密钥用于未配置的提供方）；Supervisor 不可替换，OpenAI/Anthropic/Ollama 适配与密钥仍由部署配置控制。
 
 详见 [AUDIT.md](AUDIT.md) 与 [ROADMAP.md](ROADMAP.md)。

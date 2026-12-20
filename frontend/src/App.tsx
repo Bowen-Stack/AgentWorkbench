@@ -12,6 +12,7 @@ import { TaskList } from './pages/TaskList'
 
 const TaskDetail = lazy(() => import('./pages/TaskDetail'))
 const Report = lazy(() => import('./pages/Report'))
+const Agents = lazy(() => import('./pages/Agents'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -191,6 +192,15 @@ function Header() {
             ))}
             <li>
               <Link
+                to="/agents"
+                onClick={() => setMenuOpen(false)}
+                className="block rounded-md px-3 py-2.5 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+              >
+                Agent 管理
+              </Link>
+            </li>
+            <li>
+              <Link
                 to="/memories"
                 onClick={() => setMenuOpen(false)}
                 className="block rounded-md px-3 py-2.5 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
@@ -233,6 +243,12 @@ function Rail() {
         ),
       )}
       <Link
+        to="/agents"
+        className="rounded-md px-3 py-2 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+      >
+        Agent 管理
+      </Link>
+      <Link
         to="/memories"
         className="rounded-md px-3 py-2 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
       >
@@ -270,6 +286,7 @@ function Layout() {
                 <Route path="/task/:id" element={<TaskDetail />} />
                 <Route path="/task/:id/report" element={<Report />} />
                 <Route path="/memories" element={<Memories />} />
+                <Route path="/agents" element={<Agents />} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>

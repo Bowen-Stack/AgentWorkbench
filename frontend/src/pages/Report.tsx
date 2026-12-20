@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Link, useParams } from 'react-router-dom'
+import { TaskAgentUsage } from '../components/AgentUsage'
 import { RunModeBanner } from '../components/RunModeBanner'
 import { TransitDiagram } from '../components/TransitDiagram'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -259,6 +260,7 @@ export function Report() {
           <div className="min-w-0 flex-1">
             <p className="micro">终点站报告 · {id.slice(0, 8)}</p>
             <h1 className="display mt-1 text-lg font-bold text-ink">研究结论报告</h1>
+            {task && <TaskAgentUsage task={task} />}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="btn ghost" onClick={handleCopy}>

@@ -165,12 +165,16 @@ class OpenAICompatibleProvider(LLMProvider):
         protocol: Literal["native", "json"] = "native",
         stream_usage: Literal["auto", "on", "off"] = "auto",
         timeout_s: float = 120.0,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=2)
         self._model = model
         self._protocol = protocol
         self._stream_usage = stream_usage
         self._timeout_s = timeout_s
+        self._temperature = temperature
+        self._max_tokens = max_tokens
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -319,6 +323,10 @@ class OpenAICompatibleProvider(LLMProvider):
         internal_to_wire = {internal: wire for wire, internal in wire_to_internal.items()}
         sdk_messages = _to_sdk_messages(messages, internal_to_wire)
         kwargs: dict[str, Any] = {"model": self._model, "messages": sdk_messages}
+        if self._temperature is not None:
+            kwargs["temperature"] = self._temperature
+        if self._max_tokens is not None:
+            kwargs["max_tokens"] = self._max_tokens
         wired_tools: list[dict[str, Any]] = []
         for tool in tools or []:
             function = tool["function"]

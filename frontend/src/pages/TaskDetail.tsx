@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
+import { TaskAgentUsage } from '../components/AgentUsage'
 import { EventStream } from '../components/EventStream'
 import { StatusIcon } from '../components/transit'
 import { TransitDiagram } from '../components/TransitDiagram'
@@ -378,6 +379,7 @@ export function TaskDetail() {
             任务 · {task.mode} · SSE {CONNECTION_LABEL[connection]}
           </p>
           <h1 className="display mt-1 truncate text-lg font-bold text-ink">{task.title}</h1>
+          <TaskAgentUsage task={task} />
         </div>
         <span className="status-mark rounded-md border border-hud px-2.5 py-1 text-ink-soft">
           <StatusIcon status={status} />

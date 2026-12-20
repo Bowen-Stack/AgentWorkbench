@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # 单次模型调用（含重试、流式读取全部增量）的总超时（秒）。默认 120s：
     # 足够长回答/工具调用完成，又能防止流挂起或重试叠加无限等待；超时按模型不可用处理。
     llm_timeout_s: float = Field(default=120.0, gt=0)
+    # 自定义 Agent 覆盖的生成参数；None = 不显式下发（保持内置角色既有请求契约）
+    llm_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    llm_max_tokens: int | None = Field(default=None, ge=16, le=32_768)
 
     max_steps: int = Field(default=20, ge=1)
     # M11：研究模式的步数上限。研究模式规划 + 全部子任务 + 汇总 + 评审 + 修订

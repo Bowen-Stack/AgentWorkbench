@@ -16,6 +16,7 @@ from typing import Any, cast
 
 _REPORT_PATH = re.compile(r"^/api/v1/tasks/[^/]+/report/?$")
 _TASK_MUTATION_PATH = re.compile(r"^/api/v1/tasks(?:/[^/]+/(?:start|resume))?/?$")
+_AGENT_DRY_RUN_PATH = re.compile(r"^/api/v1/agents/[^/]+/dry-run/?$")
 # 限流分桶表超过该规模时清理过期桶，防止大量源地址撑爆内存
 _MAX_RATE_LIMIT_BUCKETS = 1024
 
@@ -179,7 +180,10 @@ class RateLimitMiddleware:
         if (
             scope["type"] == "http"
             and scope.get("method") == "POST"
-            and _TASK_MUTATION_PATH.match(scope.get("path", ""))
+            and (
+                _TASK_MUTATION_PATH.match(scope.get("path", ""))
+                or _AGENT_DRY_RUN_PATH.match(scope.get("path", ""))
+            )
         ):
             key = self.client_address(scope)
             allowed, retry_after = self._hit(key, time.monotonic())

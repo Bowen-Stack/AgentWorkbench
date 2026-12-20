@@ -2,7 +2,7 @@
 
 > 逐项对照 `src/agent_workbench/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
 > PLAN.md 附录 A 与 `ops/env/local.env.example`。
-> AgentWorkbench 定位为**多 Agent 研究与评测平台**：单实例部署、单用户口径，不支持用户自定义 Agent，没有多用户体系。
+> AgentWorkbench 定位为**多 Agent 研究与评测平台**：单实例部署、单用户口径，支持用户自定义 Agent（单实例内对所有使用者可见），没有多用户体系。
 
 ## 1. 环境要求
 
@@ -61,6 +61,8 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_LLM_REPLAY_FILE | artifacts/llm_replay.jsonl | 路径 | record/replay 轨迹文件 |
 | AW_LLM_STREAM_USAGE | auto | auto\|on\|off | 流式 usage 请求策略 |
 | AW_LLM_TIMEOUT_S | 120 | >0 | 单次模型调用总超时（含重试与流式读取），超时按模型不可用处理 |
+| AW_LLM_TEMPERATURE | None | 0~2 | 自定义 Agent 覆盖的温度；None=不显式下发请求参数（保持内置角色既有行为） |
+| AW_LLM_MAX_TOKENS | None | 16–32768 | 自定义 Agent 覆盖的最大输出 token；None=不显式下发 |
 | AW_TOOL_PROTOCOL | native | native\|json | 工具调用双通道 |
 | AW_MAX_STEPS | 20 | ≥1 | 单 runner 步数上限 |
 | AW_RESEARCH_MAX_STEPS | 40 | ≥1 | 研究模式共享步数上限 |
@@ -68,7 +70,7 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_BUDGET_RESERVATION_TOKENS | 1000 | ≥1 | 在途模型调用 token 预占估计（不超过剩余预算，结算多退少补） |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_MAX_CONCURRENT_TASKS | 4 | ≥1 | 全局同时运行的任务上限，超出在信号量上排队 |
-| AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复的单 IP 每分钟上限，超出 429 + Retry-After（先鉴权再限流） |
+| AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复与自定义 Agent 试运行（dry-run）的单 IP 每分钟上限，超出 429 + Retry-After（先鉴权再限流） |
 | AW_TRUSTED_PROXIES | "" | 逗号分隔 IP/CIDR | 可信反向代理列表；默认空=始终按 TCP 对端地址计数，不信任 X-Forwarded-For；仅当对端属于列表时取 XFF 右侧首个非可信地址 |
 | AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
 | AW_APPROVAL_TIMEOUT_ACTION | fail | fail\|reject | reject=超时跳过该次调用继续任务 |
@@ -113,6 +115,18 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_ENV_FILE | — | 路径（meta） | CLI --env-file 内部使用，非 Settings 字段 |
 
 已删除的死配置：`AW_BROWSER_ALLOW_CLICK`、`AW_LLMFUSE_ENABLED`（P0 FUNC-06）；`AW_TRACE_RETENTION_DAYS`（C-H-004：从未接入生产清理，误设会在 extra=forbid 下报错提醒清理）。
+### 4.1 自定义 Agent 运维
+
+- **页面入口**：`/agents`（「Agent 管理」）。内置四个只读预设（`preset-supervisor` / `preset-researcher` / `preset-coder` / `preset-reviewer`）与自定义 Agent 分组展示；支持新建、基于预设新建、保存草稿、发布、发布指定草稿、版本历史、回滚、复制、导入/导出 JSON、删除与对话式试运行。
+- **存储**：`workbench.db` 迁移 v6 新增 `agent_definitions`、`agent_versions` 两张表，并在 `tasks` 表新增 `agent_json` / `role_agents_json` 快照列。任务创建时把所选定义版本冻结进任务行；之后定义被修改、回滚或删除都不影响历史任务查看与回放，`POST /tasks/{id}/resume` 仍按快照执行。
+- **版本规则**：每次保存草稿生成新草稿版本，旧的活动草稿标记 `superseded`；发布把草稿固化为 `published`（已发布版本不可修改/重复发布）；回滚以历史版本内容创建一个新的 `published` 版本，不改写历史。
+- **删除保护**：被运行中任务引用的定义删除返回 409；内置预设不可修改/发布/回滚/删除（409）。完成任务后定义可删，任务快照保留。
+- **模型配置**：`model.provider` 取 `deployment`（沿用部署 provider）或与部署一致的 `openai` / `anthropic` / `ollama`，不一致时保存/发布返回 422；模型名留空沿用 `AW_LLM_MODEL`；温度与最大输出 token 由 `AW_LLM_TEMPERATURE` / `AW_LLM_MAX_TOKENS` 作为默认覆盖值（定义内可逐 Agent 指定）。**密钥只来自部署配置（`AW_LLM_API_KEY`）**，定义/导出 JSON 均不保存密钥，后端对请求体 `extra=forbid` 拒绝未知字段。
+- **工具与记忆**：自定义 Agent 可显式选择任意 `custom_accessible=true` 的已注册工具（内置、浏览器、沙箱、启动时连接的 MCP 工具）；高风险工具仍需人工审批，浏览器 URL 策略与出网检测照常生效。`memory.enabled=true` 时：`namespace=default` 使用部署默认长期记忆命名空间，其他命名空间映射到 `agent:<namespace>` 独立存储；`GET /api/v1/memories` 仍只展示默认命名空间。
+- **试运行**：`POST /api/v1/agents/{id}/dry-run` 为 SSE，使用独立内存事件总线与临时任务 id，不写任务表/事件表/产物目录/长期记忆；状态码 `404`（定义或版本不存在）、`422`（选择器/字段非法）；计入任务限流配额；试运行中高风险工具因 `approval_timeout_s=0` 自动超时拒绝（`approval.timeout` + `tool.failed`），不会等待人工审批。
+- **可观测**：事件载荷 `agent_definition`（单 Agent 在 `agent.step` / `model.called` / `tool.*` / `task.completed`，研究模式替换角色在 `agent.started` / `agent.step` / `model.called` / `tool.*` / `agent.completed`）标记 `id/version_id/version/name/role`；`GET /api/v1/tasks/{id}/replay` 的步骤与 `summary.agent_definitions` 保留这些引用；`/api/v1/stats` 返回 `agent_definitions` 聚合；`/metrics` 新增 `aw_agent_definition_tasks` 与 `aw_agent_definition_tokens`（标签 `id/name/version`）。
+- **备份**：自定义 Agent 表与任务快照都在 `workbench.db` 内，按第 6 节冷备 `workbench.db`（含 WAL/SHM）即一并备份；无需额外目录。
+
 
 ## 5. 部署
 

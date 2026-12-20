@@ -1,5 +1,16 @@
+import { SSEParser } from './sse'
 import type {
+  AgentContent,
+  AgentCreateBody,
+  AgentDetail,
+  AgentEvent,
+  AgentExport,
+  AgentImportBody,
+  AgentListResponse,
+  AgentRuntimeInfo,
+  AgentToolInfo,
   ApprovalDecision,
+  DryRunBody,
   MemoryItem,
   ReplayExport,
   Stats,
@@ -150,6 +161,61 @@ async function requestText(path: string): Promise<string> {
   return response.text()
 }
 
+/** POST SSE used by dry-run; EventSource only supports GET, so parse fetch stream. */
+async function streamDryRun(
+  id: string,
+  body: DryRunBody,
+  onEvent: (event: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = `/api/v1/agents/${id}/dry-run`
+  const init: RequestInit = { method: 'POST', body: JSON.stringify(body), signal }
+  const load = () =>
+    fetch(path, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...apiKeyHeaders() },
+    })
+  let response = await load()
+  if (response.status === 401) {
+    const key = getApiKey() || promptForApiKey()
+    if (!key) throw new ApiError('需要 API key（未提供）', 401)
+    response = await load()
+    if (response.status === 401) {
+      setApiKey('')
+      throw new ApiError('API key 错误：请核对启动脚本打印的 AW_API_KEY（awb- 开头）', 401)
+    }
+  }
+  if (!response.ok) {
+    const failure = (await response.json().catch(() => ({}))) as { detail?: unknown }
+    throw new ApiError(
+      parseErrorDetail(failure.detail, `${response.status} ${response.statusText}`),
+      response.status,
+    )
+  }
+  if (!response.body) throw new ApiError('浏览器不支持流式读取', 500)
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const parser = new SSEParser((message) => {
+    if (message.event === 'ping' || !message.data) return
+    try {
+      onEvent(JSON.parse(message.data) as AgentEvent)
+    } catch {
+      // Ignore a malformed frame; the stream may still deliver later events.
+    }
+  })
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      parser.feed(decoder.decode(value, { stream: true }))
+    }
+    parser.feed(decoder.decode())
+    parser.finish()
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 export const api = {
   // L30：列表支持 limit/offset 分页；筛选与排序由服务端处理。
   listTasks: (params?: {
@@ -195,4 +261,40 @@ export const api = {
     }),
   clearMemories: () =>
     request<{ status: string; deleted: number }>('/api/v1/memories', { method: 'DELETE' }),
+
+  // ---- Custom agent definitions ----
+  listAgents: () => request<AgentListResponse>('/api/v1/agents'),
+  getAgent: (id: string) => request<AgentDetail>(`/api/v1/agents/${id}`),
+  listAgentTools: () => request<AgentToolInfo[]>('/api/v1/agents/tools'),
+  getAgentRuntime: () => request<AgentRuntimeInfo>('/api/v1/agents/runtime'),
+  createAgent: (body: AgentCreateBody) =>
+    request<AgentDetail>('/api/v1/agents', { method: 'POST', body: JSON.stringify(body) }),
+  updateAgent: (id: string, body: AgentContent) =>
+    request<AgentDetail>(`/api/v1/agents/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  publishAgent: (id: string, versionId?: string) =>
+    request<AgentDetail>(`/api/v1/agents/${id}/publish`, {
+      method: 'POST',
+      body: JSON.stringify(versionId ? { version_id: versionId } : {}),
+    }),
+  rollbackAgent: (id: string, version: number) =>
+    request<AgentDetail>(`/api/v1/agents/${id}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    }),
+  copyAgent: (id: string, name?: string) =>
+    request<AgentDetail>(`/api/v1/agents/${id}/copy`, {
+      method: 'POST',
+      body: JSON.stringify(name ? { name } : {}),
+    }),
+  deleteAgent: (id: string) =>
+    request<{ status: string; agent_id: string }>(`/api/v1/agents/${id}`, { method: 'DELETE' }),
+  exportAgent: (id: string) => request<AgentExport>(`/api/v1/agents/${id}/export`),
+  importAgent: (body: AgentImportBody) =>
+    request<AgentDetail>('/api/v1/agents/import', { method: 'POST', body: JSON.stringify(body) }),
+  dryRunAgent: (
+    id: string,
+    body: DryRunBody,
+    onEvent: (event: AgentEvent) => void,
+    signal?: AbortSignal,
+  ) => streamDryRun(id, body, onEvent, signal),
 }

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from agent_workbench.agents.context import ContextProjector
+from agent_workbench.api.agent_service import AgentService
 from agent_workbench.api.service import TaskService
 from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
@@ -25,7 +26,7 @@ from agent_workbench.mcp.integration import (
 )
 from agent_workbench.memory.checkpoint import CheckpointStore
 from agent_workbench.memory.longterm import LongTermMemory
-from agent_workbench.memory.persistence import EventStore, TaskRepository
+from agent_workbench.memory.persistence import AgentRepository, EventStore, TaskRepository
 from agent_workbench.observability.metrics import HTTPMetrics, LLMMetrics, RuntimeHealth
 from agent_workbench.skill.registry import SkillRegistry
 from agent_workbench.tools import build_registry
@@ -61,6 +62,7 @@ class AppContainer:
         db_path = settings.state_db or settings.artifacts_dir / "workbench.db"
         self.repository = TaskRepository(db_path)
         self.event_store = EventStore(db_path)
+        self.agent_repository = AgentRepository(db_path)
         # LLM 每调用延迟/tokens 增量记账；enricher 把同协程最近一次
         # LLM 调用的明细挂到 agent.step 事件载荷（duration_ms / tokens）
         self.llm_metrics = LLMMetrics()
@@ -114,6 +116,7 @@ class AppContainer:
         self.shared_provider: LLMProvider | None = (
             build_provider(settings, "run") if settings.llm_api_key is not None else None
         )
+        self.agent_service = AgentService(self)
         self.service = TaskService(self)
 
     def _enrich_step_event(self, event: AgentEvent) -> None:
@@ -159,3 +162,4 @@ class AppContainer:
         # M2：关闭持久层缓存的长连接
         await self.event_store.aclose()
         await self.repository.aclose()
+        await self.agent_repository.aclose()

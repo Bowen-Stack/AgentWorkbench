@@ -10,7 +10,7 @@
 | GET | `/livez` | 存活探针（OBS-03） | 200 |
 | GET | `/readyz` | 就绪探针，反映真实依赖（DB 可写 + 总线 writer + 任务持久化，OBS-03） | 200 / 503 |
 | GET | `/api/v1/stats` | 全量统计（见下） | 200 |
-| POST | `/api/v1/tasks` | 创建任务。body：`title`(1–200)、`goal`(1–32768)、`mode`(run\|research) | 201 / 422 |
+| POST | `/api/v1/tasks` | 创建任务。body：`title`(1–200)、`goal`(1–32768)、`mode`(run\|research)；可选 `agent_id`(+`agent_version`) 仅 run 模式指定已发布自定义 Agent，`role_agents: {researcher/coder/reviewer: {agent_id, version?}}` 仅 research 模式按工作角色替换；不指定时行为不变。任务保存定义版本快照，引用不存在的 Agent 404、未发布/模式非法 422 | 201 / 404 / 422 |
 | GET | `/api/v1/tasks` | 任务列表；支持 `limit`/`offset`/`status`/`mode` 过滤与 `sort`（`created_asc` 默认 / `created_desc`），由服务端过滤排序后分页 | 200 / 422 |
 | GET | `/api/v1/tasks/{id}` | 单任务（含执行轴 `status` 与质量轴 `quality_status`） | 200 / 404 |
 | POST | `/api/v1/tasks/{id}/start` | 启动 runner；仅 pending 可启动 | 200 / 404 / 409 |
@@ -24,7 +24,20 @@
 | GET | `/api/v1/tasks/{id}/replay` | 导出可审计执行步骤（模型调用/工具调用的时间、耗时、token；见下） | 200 / 404 |
 | GET | `/api/v1/tasks/{id}/events` | SSE 事件流（见下） | 200 / 400 / 404 |
 | POST | `/api/v1/admin/gc` | 按保留天数清理超期终态任务、孤儿产物目录、过期记忆与超期回放记录（HYG-05） | 200 |
-| GET | `/api/v1/memories` | 查看长期记忆条目 | 200 |
+| GET | `/api/v1/agents` | 自定义 Agent 列表：`{presets: AgentSummary[], custom: AgentSummary[]}`（摘要含发布/草稿版本号、是否未发布、更新时间） | 200 |
+| GET | `/api/v1/agents/tools` | 可注册工具目录（name/description/risk/category/custom_accessible） | 200 |
+| GET | `/api/v1/agents/runtime` | 当前部署提供的模型 provider/默认模型/是否 mock（不含密钥） | 200 |
+| POST | `/api/v1/agents` | 创建自定义 Agent（首个 draft v1）。body 含可选 `name/description/icon/category/spec/preset_id`；基于预设时可只传 `preset_id` 与覆盖项 | 201 / 404 / 422 |
+| GET | `/api/v1/agents/{id}` | 定义详情（`published`/`draft`/`versions`）；预设返回只读版本 1 | 200 / 404 |
+| PUT | `/api/v1/agents/{id}` | 保存草稿（每次生成新 draft 版本，旧活动草稿标记 superseded）；预设只读 | 200 / 404 / 409 / 422 |
+| POST | `/api/v1/agents/{id}/publish` | 发布草稿；body 可选 `{version_id}`，省略时发布当前草稿；已发布/被替代版本不可再发布 | 200 / 404 / 409 / 422 |
+| POST | `/api/v1/agents/{id}/rollback` | body `{version: int}`；以历史版本内容创建新的已发布版本（不改写历史） | 200 / 404 / 409 / 422 |
+| POST | `/api/v1/agents/{id}/copy` | 复制为新的自定义 Agent 草稿（body 可选 `{name}`；支持预设与自定义） | 201 / 404 / 409 / 422 |
+| DELETE | `/api/v1/agents/{id}` | 删除定义；被运行中任务引用返回 409，预设不可删 409 | 200 / 404 / 409 |
+| GET | `/api/v1/agents/{id}/export` | 导出 `{format: "agent-workbench.agent/v1", exported_at, agent: AgentContent}`（不含内部 id 与密钥字段） | 200 / 404 |
+| POST | `/api/v1/agents/import` | body `{format: "agent-workbench.agent/v1", agent: AgentContent}`；严格校验结构与字段、工具已注册、模型提供方一致 | 201 / 422 |
+| POST | `/api/v1/agents/{id}/dry-run` | 流式试运行（SSE）。body `{message(1–32768), history?: [{role: user\|assistant, content}], version_id? \| version?}`；省略版本时优先当前草稿，否则已发布版本；不写任务/事件/记忆，高风险工具自动超时拒绝（`approval.timeout` + `tool.failed`）；计入任务写接口限流 | 200 / 404 / 422 / 429 |
+| GET | `/api/v1/memories` | 查看长期记忆条目（默认命名空间；自定义 Agent 的其他命名空间通过 `agent:<namespace>` 隔离存储） | 200 |
 | DELETE | `/api/v1/memories/{memory_id}` | 删除单条长期记忆 | 200 / 404 |
 | DELETE | `/api/v1/memories` | 清空全部长期记忆，返回 `{status, deleted}` | 200 |
 | GET | `/metrics` | Prometheus 文本：HTTP 请求量/状态码/延迟直方图、任务与排队、SSE 连接数、审批与预算、按模型调用统计、进程内存与运行时长、事件写入失败等（见 OPERATIONS.md 第 8 节） | 200 |
@@ -51,6 +64,7 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 | `tokens` / `steps` | State 预算记账（权威来源） |
 | `events` / `tool_calls` / `injections` / `egress_blocked` / `approvals` | 总线计数器 |
 | `per_agent` | `{agent: {steps, tools, done}}` |
+| `agent_definitions` | 按 Agent 定义版本聚合 `{ "<definition_id>@<version>": {id, name, version, roles[], tasks, tokens} }`；只包含任务显式引用的自定义 Agent |
 | `latencies` | 最近 12 条工具延迟 `{name, ms}` |
 | `recent` | 最近 14 条事件摘要 `{task_id, type, agent, seq, ts}` |
 | `uptime_s` / `budget_tokens` / `max_steps` / `concurrency` | 进程与配置读数 |
@@ -94,18 +108,20 @@ SSE 回放可从 EventStore 恢复重启前的历史。
   "task": {"id": "...", "title": "...", "goal": "...", "mode": "research", "status": "completed"},
   "steps": [
     {"seq": 2, "kind": "model_call", "ts": "...", "agent": "supervisor", "model": "...", "step": 1,
-     "duration_ms": 120, "tokens": 300, "input_tokens": 200, "output_tokens": 100, "tool_calls": []},
+     "duration_ms": 120, "tokens": 300, "input_tokens": 200, "output_tokens": 100, "tool_calls": [],
+     "agent_definition": {"id": "...", "version_id": "...", "version": 1, "name": "助手", "role": "agent"}},
     {"seq": 3, "kind": "tool_call", "ts": "...", "agent": "researcher", "tool_call_id": "...",
      "name": "browser.fetch_page", "arguments": {"url": "..."}, "status": "ok",
      "duration_ms": 85, "completed_ts": "...", "error": null, "error_code": null,
-     "risk_level": "low", "approval": null}
+     "risk_level": "low", "approval": null, "agent_definition": null}
   ],
   "summary": {"model_calls": 1, "tool_calls": 1, "tokens": 300, "input_tokens": 200,
-              "output_tokens": 100, "model_duration_ms": 120, "tool_duration_ms": 85, "events_total": 12}
+              "output_tokens": 100, "model_duration_ms": 120, "tool_duration_ms": 85, "events_total": 12,
+              "agent_definitions": [{"id": "...", "version_id": "...", "version": 1, "name": "助手", "role": "agent"}]}
 }
 ```
 
-`steps` 覆盖该任务的全部模型调用（Supervisor 规划/汇总、Reviewer、worker 每次模型调用均有 `model.called` 事件，见第 3 节）与工具调用；没有 `model.called` 的历史任务回退到 `agent.step` 事件。工具参数与错误字段经脱敏/截断；报告中提供「导出执行步骤」按钮下载该 JSON。
+`steps` 覆盖该任务的全部模型调用（Supervisor 规划/汇总、Reviewer、worker 每次模型调用均有 `model.called` 事件，见第 3 节）与工具调用；没有 `model.called` 的历史任务回退到 `agent.step` 事件。工具参数与错误字段经脱敏/截断；使用了自定义 Agent 时，`model_call` / `tool_call` 步骤带 `agent_definition` 引用，`summary.agent_definitions` 汇总任务内出现的定义版本；`task` 字段包含创建时冻结的 `agent` / `role_agents` 快照。报告中提供「导出执行步骤」按钮下载该 JSON。
 
 ## 2. SSE 事件流
 
@@ -123,46 +139,82 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 
 | type | 载荷要点 |
 |---|---|
-| agent.started | agent；worker 带 subtask_id |
-| agent.step | step、tokens_used、content、tool_calls(名称列表)、duration_ms、tokens、input_tokens、output_tokens、model（后四项为计量富化字段） |
-| model.called | agent、step、model、duration_ms、tokens、input_tokens、output_tokens、tool_calls(名称列表)；每次经计量的模型调用（含 Supervisor 规划/汇总与 Reviewer 直接调用）发出，供 `/replay` 导出完整模型调用步骤 |
+| agent.started | agent；worker 带 subtask_id；自定义角色带 `agent_definition` |
+| agent.step | step、tokens_used、content、tool_calls(名称列表)、duration_ms、tokens、input_tokens、output_tokens、model（后四项为计量富化字段）；自定义 Agent 带 `agent_definition` |
+| model.called | agent、step、model、duration_ms、tokens、input_tokens、output_tokens、tool_calls(名称列表)；每次经计量的模型调用（含 Supervisor 规划/汇总与 Reviewer 直接调用）发出，供 `/replay` 导出完整模型调用步骤；自定义 Agent 带 `agent_definition` |
 | plan.revised | 重规划记录（轮次/原因/保留与新增子任务） |
 | agent.stream | delta、tokens、done（P3 §4 token 级流式；连续事件聚合为一段实时文本）。**瞬态 UI 信号：仅内存/SSE 广播，不落盘**（AW-P2-003），seq 仍连续分配 |
 | agent.completed | agent；worker 带 subtask_id |
 | agent.failed | error |
-| tool.called | tool_call_id、name、arguments |
-| tool.result / tool.failed | tool_call_id、name、result/error、risk_level、approval、duration_ms |
+| tool.called | tool_call_id、name、arguments；自定义 Agent 带 `agent_definition` |
+| tool.result / tool.failed | tool_call_id、name、result/error、risk_level、approval、duration_ms；自定义 Agent 带 `agent_definition` |
 | state.transition | from、to（AgentPhase） |
 | budget.exceeded | tokens_used（投影/已用）、budget_tokens |
 | approval.required | approval_id、tool_call_id、name、**risk_level、arguments（脱敏）**（P0 SEC-04） |
 | approval.decided | approval_id、name、decision(approved\|rejected)、operator（api-key / local-user / timeout / superseded） |
 | approval.timeout | approval_id、name、operator=timeout |
-| injection.blocked | name、role、reason |
-| egress.blocked | name、role、reason |
-| task.completed | output |
+| injection.blocked | name、role、reason；自定义 Agent 带 `agent_definition` |
+| egress.blocked | name、role、reason；自定义 Agent 带 `agent_definition` |
+| task.completed | output、execution_status、quality_status；自定义单 Agent 带 `agent_definition` |
 | task.failed | error |
 | task.cancelled | — |
 
 不变量：seq 按 task 单调递增；**终态事件是最后一个事件**（终态后的 publish 被总线丢弃）。
 
-## 4. 工具目录（模型可见 schema 按角色裁剪）
+## 4. 工具目录（模型可见 schema 按角色或自定义白名单裁剪）
 
-| name | 参数 | 风险 | 角色 |
-|---|---|---|---|
-| builtin.read_artifact | path | low | 全部 |
-| builtin.list_artifacts | subdir | low | 全部 |
-| builtin.write_report | path、content | high | supervisor |
-| browser.fetch_page | url | low | researcher、reviewer |
-| browser.search | query | low | researcher |
-| browser.extract | url、selector | low | researcher、reviewer |
-| sandbox.run_python | task_id(32 hex)、code | high | coder |
+| name | 参数 | 风险 | 内置角色 | 自定义 Agent |
+|---|---|---|---|---|
+| builtin.read_artifact | path | low | 全部 | 可选 |
+| builtin.list_artifacts | subdir | low | 全部 | 可选 |
+| builtin.write_report | content、filename | high | supervisor | 可选（仍需审批） |
+| browser.fetch_page | url | low | researcher、reviewer | 可选 |
+| browser.search | query | low | researcher | 可选（playwright 模式） |
+| browser.extract | url、selector | low | researcher、reviewer | 可选 |
+| sandbox.run_python | code | high | coder | 可选（仍需审批） |
+| mcp.<server_tool>（启动时连接） | 由 MCP schema 生成 | high（默认） | supervisor | 可选（仍需审批） |
 
 浏览器实现按 `AW_BROWSER_MODE` 选 fake / playwright；playwright 模式经本机固定出口代理受统一 URL 策略约束
-（见 SECURITY.md L2）。sandbox 按 `AW_SANDBOX_MODE` 选 docker / local。角色固定，不支持自定义 Agent。
+（见 SECURITY.md L2）。sandbox 按 `AW_SANDBOX_MODE` 选 docker / local。
+自定义 Agent 的工具开放范围：所有注册且 `custom_accessible=true` 的工具均可在定义中显式选择（当前即内置、浏览器、沙箱与已连接的 MCP 工具）；未在定义内选择的工具不会下发给模型，模型越权调用先于执行被拒；高风险工具始终经 `ApprovalGate` 人工审批，出网检测、URL 策略与沙箱隔离照常生效。定义保存/发布时校验工具名必须已注册。
 
 ## 5. AgentEvent / Task 模型
 
-见 `src/agent_workbench/core/models.py`（§7.3）：AgentEvent{id, task_id, type, agent, payload, seq, ts}；
-Task{id, title, goal, mode, status, quality_status, created_at, updated_at}；
+见 `src/agent_workbench/core/models.py`（§7.3）：AgentEvent{id, task_id, type, agent, payload, seq, run, ts}；
+Task{id, title, goal, mode, status, quality_status, run, error_retryable, agent, role_agents, created_at, updated_at}；
 status ∈ pending/running/completed/failed/cancelled/interrupted；
-quality_status ∈ not_evaluated/passed/failed/needs_human_review。
+quality_status ∈ not_evaluated/passed/failed/needs_human_review；
+`agent`（单 Agent 快照，`null` 表示默认平台行为）与 `role_agents`（`researcher`/`coder`/`reviewer` → 快照）在任务创建时冻结，历史任务与回放永久保留。
+
+## 6. 自定义 Agent 定义与版本
+
+### 6.1 模型
+
+- `AgentContent`：`name`(1–80)、`description`(≤500)、`icon`/`category`（`^[a-z0-9_-]{1,32}$`）、`spec`。
+- `AgentSpec`：
+  - `system_prompt`：1–20000 字符，不可全空白；
+  - `model`：`provider` ∈ `deployment|openai|anthropic|ollama`（非 `deployment` 必须等于部署 `AW_LLM_PROVIDER`，否则 422）、`model`（空=部署默认）、`temperature`(0–2，默认 0.7)、`max_tokens`(16–32768 或 null)；
+  - `tools`：≤64 个、不重复、必须已注册；
+  - `memory`：`enabled` 默认 false、`namespace`（`^[a-z0-9][a-z0-9_-]{0,47}$`，`default` 用部署默认命名空间，其余映射为 `agent:<namespace>`）；
+  - `max_steps`(1–200，默认 20)、`token_budget`(500–2,000,000，默认 200000)；实际生效值为定义内上限与部署上限的较小值（单 Agent：`min(AW_MAX_STEPS, max_steps)` 与 `min(AW_BUDGET_TOKENS, token_budget)`；研究模式替换角色：`min(AW_RESEARCH_MAX_STEPS, max_steps)` 与角色 token 硬上限 `token_budget`）。
+- `AgentVersion`：`{id, agent_id, version, status: draft|published|superseded, content, created_at, published_at}`。
+- `AgentDetail` = 摘要 + `published`（当前发布版本）+ `draft`（当前活动草稿）+ `versions`（降序全量历史）。`AgentSummary` 含 `published_version`, `published_version_id`, `latest_version`, `draft_version`, `has_unpublished_changes`, `updated_at`。
+- 请求体全部 `extra="forbid"`：不允许多余字段（包括任何密钥字段），定义与导出 JSON 均不含密钥。
+
+### 6.2 版本语义
+
+1. `POST /api/v1/agents` 创建定义与草稿 v1。
+2. 每次 `PUT /api/v1/agents/{id}`（保存草稿）生成 `MAX(version)+1` 的新 draft，旧的活动 draft 置 `superseded`；已发布版本内容永不修改。
+3. `POST .../publish` 将指定 draft（或当前 draft）置为 `published` 并设为 `published_version_id`；对 `published`/`superseded` 版本再次发布返回 409；无草稿返回 409。
+4. `POST .../rollback {version}` 读取任意历史版本内容，插入一个新的 `published` 版本（版本号继续递增），同时把现有草稿置 `superseded`，不改写历史版本链。
+5. `copy` 以当前草稿（若无则已发布，再否则最新版本；预设使用其 v1）为内容创建新的自定义 Agent 草稿。
+
+### 6.3 任务选择
+
+- 单 Agent（`mode=run`）：`{"agent_id": "...", "agent_version": 1?}`；省略 `agent_version` 使用当前 `published_version_id`；只能使用 `published` 版本，草稿返回 422；预设 id 不能直接选用（422，需先复制）。
+- 研究模式（`mode=research`）：`role_agents` 仅接受 `researcher|coder|reviewer` 键；Supervisor 规划/派发/汇总保持不变；未指定的角色使用内置默认实现。两种选择互斥且与模式匹配，否则 422。
+- 删除保护：仅当无活跃 runner 引用该定义时可删；完成后历史任务的快照仍可读取与 resume。
+
+### 6.4 试运行事件
+
+`POST /api/v1/agents/{id}/dry-run` 返回 `text/event-stream`，事件结构与任务事件一致（`event:` + `data: AgentEvent JSON`，`task_id` 为 `dryrun-*` 临时 id），包含 `state.transition`、`agent.started`、`agent.step`、`model.called`、`agent.stream`、`tool.called`/`tool.result`/`tool.failed`、`approval.required`/`approval.timeout`（高风险自动拒绝）与 `task.completed`/`task.failed`/`task.cancelled`；同样经 `redact_event_payload` 脱敏。试运行不写入任务表、事件表、产物轨迹或长期记忆，15s 无事件发送 `:ping` 注释。
