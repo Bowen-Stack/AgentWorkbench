@@ -271,7 +271,9 @@ class AnthropicProvider(LLMProvider):
                 call.name = wire_to_internal.get(call.name, call.name)
             result.tool_calls = calls
         usage = data.get("usage", {})
-        result.tokens = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        result.input_tokens = int(usage.get("input_tokens", 0) or 0)
+        result.output_tokens = int(usage.get("output_tokens", 0) or 0)
+        result.tokens = result.input_tokens + result.output_tokens
         return result
 
     async def generate_stream(
@@ -340,7 +342,13 @@ class AnthropicProvider(LLMProvider):
                 call.wire_name = call.name
                 call.name = wire_to_internal.get(call.name, call.name)
             tool_calls = calls
-        return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)
+        return LLMResponse(
+            content=content,
+            tool_calls=tool_calls,
+            tokens=total_tokens,
+            input_tokens=input_tokens,
+            output_tokens=max(0, total_tokens - input_tokens),
+        )
 
     async def _iter_stream_events(
         self, payload: dict[str, Any]

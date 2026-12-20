@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agent_workbench.core.models import utcnow
 from agent_workbench.mcp.client import CallToolResult
 from agent_workbench.mcp.tool import MCPToolCallable
 
@@ -54,6 +55,7 @@ class RecordingMCPCall:
             "name": name,
             "arguments": arguments,
             "result": result.model_dump(),
+            "ts": utcnow().isoformat(),
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a", encoding="utf-8") as fh:

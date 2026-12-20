@@ -80,8 +80,12 @@ def register_task_routes(app: FastAPI, service: TaskService) -> None:
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
         status: TaskStatus | None = None,
+        mode: Literal["run", "research"] | None = None,
+        sort: Literal["created_asc", "created_desc"] = "created_asc",
     ) -> list[Task]:
-        return await service.list_tasks(limit=limit, offset=offset, status=status)
+        return await service.list_tasks(
+            limit=limit, offset=offset, status=status, mode=mode, sort=sort
+        )
 
     @app.get("/api/v1/tasks/{task_id}", response_model=Task)
     async def get_task(task_id: str) -> Task:
@@ -153,6 +157,24 @@ def register_admin_routes(app: FastAPI, service: TaskService) -> None:
         """按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）."""
         return await service.gc(retention_days=body.retention_days if body else None)
 
+    @app.get("/api/v1/memories")
+    async def list_memories() -> list[dict[str, Any]]:
+        """查看长期记忆条目（跨任务沉淀，单共享命名空间）."""
+        return await service.list_memories()
+
+    @app.delete("/api/v1/memories")
+    async def clear_memories() -> dict[str, Any]:
+        """清空全部长期记忆."""
+        deleted = await service.clear_memories()
+        return {"status": "cleared", "deleted": deleted}
+
+    @app.delete("/api/v1/memories/{memory_id}")
+    async def delete_memory(memory_id: str) -> dict[str, str]:
+        """删除单条长期记忆."""
+        if not await service.delete_memory(memory_id):
+            raise HTTPException(status_code=404, detail="memory not found")
+        return {"status": "deleted", "memory_id": memory_id}
+
 
 def register_output_routes(app: FastAPI, service: TaskService) -> None:
     @app.get("/api/v1/tasks/{task_id}/report")
@@ -179,6 +201,14 @@ def register_output_routes(app: FastAPI, service: TaskService) -> None:
         return FileResponse(
             path, media_type="application/x-ndjson", filename=f"{task_id}-trace.jsonl"
         )
+
+    @app.get("/api/v1/tasks/{task_id}/replay")
+    async def get_replay(task_id: str) -> dict[str, Any]:
+        """按任务导出可审计执行步骤（模型调用/工具调用的时间、耗时、token）."""
+        try:
+            return await service.replay_steps(task_id)
+        except TaskNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
 
 
 def register_event_routes(  # noqa: PLR0915 -- SSE 路由组装集中在一处

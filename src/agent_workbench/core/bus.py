@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import os
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from datetime import datetime
@@ -35,6 +36,8 @@ COUNTER_KEYS = (
     "approvals",
     "steps",
     "tokens",
+    "budget_exceeded",
+    "approval_timeout",
 )
 
 _TYPE_COUNTERS: dict[EventType, str] = {
@@ -43,6 +46,8 @@ _TYPE_COUNTERS: dict[EventType, str] = {
     EventType.EGRESS_BLOCKED: "egress_blocked",
     EventType.APPROVAL_REQUIRED: "approvals",
     EventType.AGENT_STEP: "steps",
+    EventType.BUDGET_EXCEEDED: "budget_exceeded",
+    EventType.APPROVAL_TIMEOUT: "approval_timeout",
 }
 
 _RECENT_LIMIT = 14
@@ -73,6 +78,7 @@ class MessageBus:
         subscriber_queue_size: int = 256,
         write_queue_size: int = 10_000,
         write_failure_threshold: int = 50,
+        trace_max_bytes: int = 10 * 1024 * 1024,
         enricher: Callable[[AgentEvent], None] | None = None,
     ) -> None:
         self._artifacts_dir = Path(artifacts_dir)
@@ -98,6 +104,8 @@ class MessageBus:
         self._terminal_idle = asyncio.Event()
         self._terminal_idle.set()
         self._write_failure_threshold = write_failure_threshold
+        # 单个 trace.jsonl 的上限（0=不轮转）；超过后把当前文件滚到 trace.jsonl.1
+        self._trace_max_bytes = max(0, trace_max_bytes)
         self._writer_task: asyncio.Task[None] | None = None
         self._write_failures = 0
         self._consecutive_write_failures = 0
@@ -225,6 +233,10 @@ class MessageBus:
 
     def terminal_published(self, task_id: str) -> bool:
         return task_id in self._terminal
+
+    def active_subscribers(self) -> int:
+        """当前订阅中的事件流连接数（SSE 等）."""
+        return sum(len(queues) for queues in self._subscribers.values())
 
     def events_after(self, task_id: str, seq: int, run: int | None = None) -> list[AgentEvent]:
         return [
@@ -499,5 +511,14 @@ class MessageBus:
         task_dir = self._artifacts_dir / event.task_id
         task_dir.mkdir(parents=True, exist_ok=True)
         # model_dump_json 已是 UTF-8 JSON，省去 loads/dumps 往返
-        with (task_dir / "trace.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(event.model_dump_json() + "\n")
+        line = event.model_dump_json() + "\n"
+        trace = task_dir / "trace.jsonl"
+        if self._trace_max_bytes > 0:
+            try:
+                size = trace.stat().st_size
+            except OSError:
+                size = 0
+            if size > 0 and size + len(line.encode("utf-8")) > self._trace_max_bytes:
+                os.replace(trace, task_dir / "trace.jsonl.1")
+        with trace.open("a", encoding="utf-8") as fh:
+            fh.write(line)

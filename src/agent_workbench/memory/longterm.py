@@ -154,13 +154,25 @@ class LongTermMemory:
             rows = await cursor.fetchall()
         return [_item_from_row(row) for row in rows]
 
-    async def remove(self, item_id: str) -> None:
+    async def remove(self, item_id: str) -> bool:
+        """删除单条记忆；返回是否确实删除了条目（不存在/跨命名空间返回 False）."""
         async with self._connect() as db:
-            await db.execute(
+            cursor = await db.execute(
                 "DELETE FROM memory_items WHERE id = ? AND user_id IS ?",
                 (item_id, self._user_id),
             )
             await db.commit()
+            return cursor.rowcount > 0
+
+    async def clear(self) -> int:
+        """清空当前命名空间的全部记忆，返回删除条数."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "DELETE FROM memory_items WHERE user_id IS ?",
+                (self._user_id,),
+            )
+            await db.commit()
+            return cursor.rowcount
 
     async def forget_task(self, task_id: str) -> int:
         """删除引用指定任务的记忆条目（任务删除/清理时调用），返回删除条数."""

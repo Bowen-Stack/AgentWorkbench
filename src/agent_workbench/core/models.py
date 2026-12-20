@@ -64,6 +64,9 @@ class LLMResponse(BaseModel):
     content: str | None = None
     tool_calls: list[ToolCall] = []
     tokens: int = 0
+    # 输入/输出 token 拆分（旧录制文件/部分端点可能缺失，默认 0）
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 class StreamChunk(BaseModel):

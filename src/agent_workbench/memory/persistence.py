@@ -521,7 +521,9 @@ class EventStore(_Store):
                 "SUM(CASE WHEN type = 'agent.step' THEN 1 ELSE 0 END), "
                 "COALESCE(SUM(CASE WHEN type = 'agent.step' THEN "
                 "CASE WHEN json_type(payload_json, '$.tokens') = 'integer' "
-                "THEN json_extract(payload_json, '$.tokens') ELSE 0 END ELSE 0 END), 0) "
+                "THEN json_extract(payload_json, '$.tokens') ELSE 0 END ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN type = 'budget.exceeded' THEN 1 ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN type = 'approval.timeout' THEN 1 ELSE 0 END), 0) "
                 "FROM events GROUP BY task_id"
             )
             rows = await cursor.fetchall()

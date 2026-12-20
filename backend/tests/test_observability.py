@@ -41,21 +41,25 @@ def test_tracing_noop_when_disabled() -> None:
         assert ctx is None or hasattr(ctx, "__enter__")
 
 
-def test_logging_renders_exception_traceback_in_json(capsys) -> None:  # type: ignore[no-untyped-def]
-    """log.exception 必须把完整堆栈渲染进 JSON 的 exception 字段."""
+def test_logging_renders_sanitized_exception_summary_in_json(capsys) -> None:  # type: ignore[no-untyped-def]
+    """log.exception 只记录异常类型与脱敏摘要，不输出完整堆栈."""
     configure_logging("INFO")
     log = structlog.get_logger("probe.exception")
     try:
-        raise ValueError("boom")
+        raise ValueError("boom password=hunter2 Bearer " + "x" * 24)
     except ValueError:
-        log.exception("run failed", task_id="t1")
+        log.exception("run failed", task_id="t1", api_key="sk-secret-value-1234567890")
     line = capsys.readouterr().out.strip().splitlines()[-1]
     payload = json.loads(line)
     assert payload["event"] == "run failed"
     assert payload["task_id"] == "t1"
     assert payload["level"] == "error"
-    assert "Traceback" in payload["exception"]
-    assert "ValueError: boom" in payload["exception"]
+    assert payload["api_key"] == "***redacted***"
+    assert payload["exception"].startswith("ValueError:")
+    assert "Traceback" not in payload["exception"]
+    assert "hunter2" not in payload["exception"]
+    assert "x" * 24 not in payload["exception"]
+    assert "***redacted***" in payload["exception"]
 
 
 def test_tracing_otlp_endpoint_configures() -> None:
