@@ -41,7 +41,7 @@ class ApprovalTimeoutError(Exception):
 
 
 class RunContext:
-    def __init__(
+    def __init__(  # noqa: PLR0913 -- 运行上下文依赖一并注入
         self,
         state: State,
         bus: MessageBus,
@@ -49,11 +49,15 @@ class RunContext:
         role: str = "supervisor",
         *,
         terminal_persist: Callable[[State], Awaitable[None]] | None = None,
+        agent_ref: dict[str, Any] | None = None,
     ) -> None:
         self.state = state
         self._bus = bus
         self._settings = settings
         self._role = role
+        # 自定义 Agent 引用（定义 id / 版本 / 名称）：随模型调用事件落审计载荷，
+        # 让指标与回放能够区分使用了哪个 Agent 定义。
+        self._agent_ref = dict(agent_ref) if agent_ref else None
         # 终态原子提交点：发终态事件前先经此回调落库（回调内部带重试）。
         # core 不依赖存储层，由服务层注入；未注入时退化为「事件先行 + finalizer 兜底」。
         self._terminal_persist = terminal_persist
@@ -171,19 +175,22 @@ class RunContext:
         # 每次经计量的模型调用都发审计事件（含 Supervisor/Reviewer 直接调用），
         # 供 /replay 覆盖全部模型调用；耗时与模型名由计量层 ContextVar 补齐。
         call = LLMMetrics.peek_last(self.state.task.id)
+        payload: dict[str, Any] = {
+            "step": step,
+            "model": call.model if call is not None else None,
+            "duration_ms": call.duration_ms if call is not None else None,
+            "tokens": response.tokens,
+            "input_tokens": response.input_tokens,
+            "output_tokens": response.output_tokens,
+            "tool_calls": [c.name for c in response.tool_calls],
+        }
+        if self._agent_ref is not None:
+            payload["agent_definition"] = self._agent_ref
         await self._bus.publish(
             self.state.task.id,
             EventType.MODEL_CALLED,
             agent=agent,
-            payload={
-                "step": step,
-                "model": call.model if call is not None else None,
-                "duration_ms": call.duration_ms if call is not None else None,
-                "tokens": response.tokens,
-                "input_tokens": response.input_tokens,
-                "output_tokens": response.output_tokens,
-                "tool_calls": [c.name for c in response.tool_calls],
-            },
+            payload=payload,
         )
 
     async def complete(self, output: str) -> None:
@@ -209,6 +216,8 @@ class RunContext:
         }
         if self.state.review is not None:
             payload["review_approved"] = self.state.review.approved
+        if self._agent_ref is not None:
+            payload["agent_definition"] = self._agent_ref
         await self._bus.publish(self.state.task.id, EventType.TASK_COMPLETED, payload=payload)
 
     async def fail(self, reason: str, *, retryable: bool = False) -> State:

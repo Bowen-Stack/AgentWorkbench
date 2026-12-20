@@ -66,8 +66,9 @@ class ContextProjector:
         return messages
 
     @staticmethod
-    def worker(state: State, subtask: SubTask) -> list[Message]:
-        system_prompt = ContextProjector._system(ROLE_PROMPTS[subtask.assignee])
+    def worker(state: State, subtask: SubTask, system_prompt: str | None = None) -> list[Message]:
+        prompt = system_prompt or ROLE_PROMPTS[subtask.assignee]
+        system_prompt = ContextProjector._system(prompt)
         messages = [
             Message(role="system", content=system_prompt),
             Message(role="user", content=f"任务背景（一句话）：{state.task.goal[:100]}"),
@@ -94,10 +95,11 @@ class ContextProjector:
         return messages
 
     @staticmethod
-    def reviewer(state: State, draft: str) -> list[Message]:
+    def reviewer(state: State, draft: str, system_prompt: str | None = None) -> list[Message]:
         citations = [c.model_dump() for r in state.results for c in r.citations]
+        prompt = system_prompt or ROLE_PROMPTS["reviewer"]
         return [
-            Message(role="system", content=ContextProjector._system(ROLE_PROMPTS["reviewer"])),
+            Message(role="system", content=ContextProjector._system(prompt)),
             Message(role="user", content=f"任务目标：{state.task.goal}"),
             Message(
                 role="user",

@@ -30,6 +30,8 @@ def build_provider(settings: Settings, mode: str = "run") -> LLMProvider:
                 model=settings.llm_model,
                 protocol=settings.tool_protocol,
                 timeout_s=settings.llm_timeout_s,
+                temperature=settings.llm_temperature,
+                max_tokens=settings.llm_max_tokens,
             )
         else:
             # openai / ollama 均走 OpenAI 兼容协议，仅 base_url 差异
@@ -40,6 +42,8 @@ def build_provider(settings: Settings, mode: str = "run") -> LLMProvider:
                 protocol=settings.tool_protocol,
                 stream_usage=settings.llm_stream_usage,
                 timeout_s=settings.llm_timeout_s,
+                temperature=settings.llm_temperature,
+                max_tokens=settings.llm_max_tokens,
             )
     elif not settings.mock_provider_allowed():
         # 无 key 且部署形态不允许离线 mock（对外绑定或显式关闭）：直接失败，
