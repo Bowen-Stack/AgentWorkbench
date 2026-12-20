@@ -75,7 +75,7 @@ jobs:
         run: docker build -t agent-workbench:scan .
 
       - name: Trivy 扫描镜像（SARIF）
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # 0.33.1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: agent-workbench:scan
           version: v0.77.0
@@ -92,7 +92,7 @@ jobs:
           category: container-image
 
       - name: Trivy 漏洞门禁（存在可修复的 CRITICAL/HIGH 即失败）
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # 0.33.1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: agent-workbench:scan
           version: v0.77.0
