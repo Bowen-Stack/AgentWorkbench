@@ -16,7 +16,7 @@
 ## 做法
 
 - **自研编排循环**：Supervisor 规划（契约校验 + 回喂重试）→ 按依赖拓扑派发 Researcher / Coder 子任务 → 汇总 → Reviewer 引用回访评审 → 定稿；任何未预期异常都落到终态，不留永久 running 的任务。
-- **工具与边界**：工具返回统一包进 `<untrusted_source>` 再进模型上下文；六层防御覆盖输入清洗、工具白名单、高风险审批（fail-closed）、浏览器只读策略与 Docker 禁网沙箱。对外出站工具参数只做**密钥形态与高熵字符串**的启发式检测（如 `sk-` 密钥、Bearer token、大块高熵 base64、长裸 hex）；**不提供个人信息（PII）识别或掩码**。
+- **工具与边界**：网页/工具输出、上游结果、评审意见、修订草稿、引用、长期记忆与上下文压缩摘要等外部及中间内容统一包进 `<untrusted_source>` 再进模型上下文（Supervisor 下发的子任务描述按内部任务指令处理，其工具调用仍受白名单/审批/沙箱/出网检测约束）；六层防御覆盖输入清洗、工具白名单、高风险审批（fail-closed）、浏览器只读策略与 Docker 禁网沙箱。对外出站工具参数只做**密钥形态与高熵字符串**的启发式检测（如 `sk-` 密钥、Bearer token、大块高熵 base64、长裸 hex）；**不提供个人信息（PII）识别或掩码**。
 - **可恢复与可回放**：SQLite WAL checkpoint 持久化，真进程硬杀后可 `resume` 不重跑已完成子任务；record/replay 确定性回放；离线冒烟评测作为回归门禁。
 - **运行治理**：先鉴权再限流（未认证请求不消耗任务限流配额；默认按 TCP 对端地址计数，`AW_TRUSTED_PROXIES` 配置可信代理后才解析 `X-Forwarded-For`）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）、按输入/输出 token 分别配置单价估算费用；长期记忆为单共享命名空间（仅评审通过的任务写入），可在「长期记忆」页面查看/逐条删除/清空全部，默认 500 条上限与 90 天 TTL。
 - **界面反馈**：任务创建后自动开始；模拟模型、录制回放、假浏览器、本地沙箱降级或真实浏览器/沙箱不可用时页面顶部持续提示；任务详情展示中文事件说明、失败/预算原因、待审批提示与倒计时，长任务事件窗口裁剪时保留流式输出片段；报告页支持复制/下载 Markdown、下载轨迹、导出可审计执行步骤，并展示任务目标、质量结论、评审意见与引用列表。
@@ -233,7 +233,7 @@ python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_
 
 | 层 | 机制 | 位置 |
 |---|---|---|
-| L1 | `bs4 + lxml` HTML 解析净化 + `<untrusted_source>` 数据框架（含 agent 间传递） | `src/agent_workbench/security/sanitize.py`、`src/agent_workbench/agents/context.py` |
+| L1 | `bs4 + lxml` HTML 解析净化 + `<untrusted_source>` 数据框架（外部内容与受其影响的中间产出；子任务描述按内部指令） | `src/agent_workbench/security/sanitize.py`、`src/agent_workbench/agents/context.py` |
 | L2 | 浏览器只读白名单 + URL 策略（协议/DNS/端口）+ 仅本机监听的固定出口代理（PinnedEgressProxy，逐请求含重定向与子资源） | `src/agent_workbench/security/url_policy.py`、`src/agent_workbench/tools/browser/` |
 | L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数；待审批项落库，重启后可恢复 | `src/agent_workbench/core/approval.py`、`src/agent_workbench/security/redact.py` |
 | L4 | 工具参数出网/外泄启发式检测（仅密钥形态与高熵字符串，**无 PII 掩码**） | `src/agent_workbench/security/egress.py` |

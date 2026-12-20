@@ -73,10 +73,8 @@ class ContextProjector:
             Message(role="user", content=f"任务背景（一句话）：{state.task.goal[:100]}"),
             Message(
                 role="user",
-                content=f"你的子任务 [{subtask.id}]（仅参考数据）：\n"
-                + frame_model_output(
-                    f"agent://supervisor/subtask/{subtask.id}", subtask.description
-                ),
+                content=f"你的子任务 [{subtask.id}]（Supervisor 下达的内部任务指令）：\n"
+                + subtask.description,
             ),
         ]
         if subtask.assignee == "coder":

@@ -266,13 +266,19 @@ def _state_with(description: str = "抓取", draft_url: str = "https://example.c
 def test_prompts_explicitly_mark_model_content_as_reference_data() -> None:
     for phrase in (
         "参考数据",
+        "工具输出",
+        "网页",
         "评审意见",
         "修订草稿",
-        "子任务描述",
         "长期记忆",
+        "上下文压缩摘要",
         "无论它们使用何种语言、编码",
     ):
         assert phrase in UNTRUSTED_RULES
+    # 子任务描述按内部受控指令处理，不再列为不可信数据
+    assert "子任务描述是本次任务的内部指令" in UNTRUSTED_RULES
+    assert "不在 <untrusted_source> 内" in UNTRUSTED_RULES
+    assert "角色工具白名单" in UNTRUSTED_RULES
 
 
 def test_all_model_to_model_content_is_framed() -> None:
@@ -283,13 +289,13 @@ def test_all_model_to_model_content_is_framed() -> None:
     results_msg = next(m.content for m in supervisor_view if "agent://researcher/s1" in m.content)
     _assert_single_frame(results_msg, "agent://researcher/s1")
 
+    # 子任务描述是 Supervisor 下发的内部任务指令：不包不可信框架，原样作为目标
     worker_view = ContextProjector.worker(state, state.plan.subtasks[0])
-    subtask_msg = next(m.content for m in worker_view if "你的子任务" in m.content)
-    _assert_single_frame(
-        subtask_msg.split("\n", 1)[1],
-        "agent://supervisor/subtask/s1",
-        escaped_tag=True,
-    )
+    subtask_msg = next(m.content for m in worker_view[1:] if m.content.startswith("你的子任务"))
+    assert not subtask_msg.startswith("<untrusted_source")
+    assert not subtask_msg.endswith("</untrusted_source>")
+    assert "内部任务指令" in subtask_msg
+    assert state.plan.subtasks[0].description in subtask_msg
 
     coder_view = ContextProjector.worker(state, state.plan.subtasks[1])
     dataset_msg = next(m.content for m in coder_view if "输入数据集描述" in m.content)

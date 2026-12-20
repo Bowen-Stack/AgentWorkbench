@@ -23,14 +23,26 @@
 | 数据外泄 | 工具参数夹带上下文 | L4 出网启发式（识别密钥形态、带连字符密钥、按行折行编码数据、URL 凭据参数与高熵字符串，有误报/漏报，SEC-11）；**不识别也不掩码个人信息（PII）** |
 | 恶意代码执行 | coder 沙箱 | L6 禁网容器 + 审批 |
 | 跨任务横向读取 | artifact 工具 | 已收口（SEC-05）：ToolContext 注入 task_id，`resolve_safe` 限制本任务目录，trace.jsonl 与 *.db 不可读 |
-| agent 间注入传递 | 下游结果、计划、子任务描述、评审意见、修订草稿、引用与记忆进入其他模型调用 | 已收口（SEC-10 / AW3-13）：所有模型产生再传给模型的内容统一经 `frame_model_output` 加 `<untrusted_source>` 框架并转义尖括号；系统提示词明确这些只是参考数据（INJ-06 + 第二轮注入隔离回归） |
+| agent 间注入传递 | 外部内容及受其影响的中间产出（下游结果、计划、评审意见、修订草稿、引用、记忆、上下文压缩摘要）进入其他模型调用 | 已收口（SEC-10 / AW3-13）：这些内容统一经 `frame_model_output` 加 `<untrusted_source>` 框架并转义尖括号；系统提示词明确这些只是参考数据（INJ-06 + 第二轮注入隔离回归） |
+| 内部子任务指令被误判/滥用 | Supervisor 下发给 worker 的子任务描述 | 子任务描述按内部受控指令下发（不隔离）；其安全不依赖“忽略不可信内容中的指令”，而由角色-工具白名单、高风险审批、沙箱与出网检测约束（见 2.1） |
 | 未授权访问接口 | 公网/反代暴露 | 可选单 API key（`/api/*` 与 `/metrics`）；非回环绑定必须设置；先鉴权再限流（未认证请求不消耗任务限流配额）；`AW_TRUSTED_PROXIES` 默认空、不信任代理头；探针与静态资源免认证；无用户级权限控制 |
+
+### 2.1 Agent 间内容隔离与信任级别
+
+- **按内部受控指令处理（不加 `<untrusted_source>`）**：用户提交的任务目标，以及 Supervisor 规划后下发给子 Agent 的子任务描述。子任务描述就是子 Agent 本次任务的目标本身，因此不再包装成“参考数据”；否则子 Agent 会把合法的工具调用要求当作注入而拒绝执行（真实模型下 coder 曾因此不调用 `sandbox.run_python`）。
+- **仍按不可信数据隔离（`frame_model_output` / `frame_untrusted` + 尖括号转义）**：网页抓取结果、工具返回、文件/artifact 内容、上游子任务结果摘要与全文、Supervisor 当前计划、Reviewer 评审意见、修订草稿、引用列表、长期记忆、上下文压缩摘要，以及 coder 看到的“输入数据集描述”。
+- **为什么可以这样划分**：隔离标记的作用是阻止“外部内容冒充指令”改变 Agent 的任务与角色；真正约束工具滥用的是独立于提示词的确定性机制，这些机制对子任务描述这条路径同样生效：
+  - 角色-工具白名单先于执行拒绝越权调用（如 researcher 不能调用 `sandbox.run_python`），工具 schema 也按角色裁剪；
+  - 高风险工具（`sandbox.run_python`、`builtin.write_report`）必须经人工审批，超时 fail-closed；
+  - Docker 代码沙箱 `network=none`、只读根、资源上限、用完即删；
+  - 工具参数统一经过出网/密钥形态检测。
+- **剩余风险**：Supervisor 自身会读取被隔离的外部结果摘要与全文，它生成的计划、子任务描述和报告草稿仍可能受到外部内容的影响（prompt injection 不能仅靠隔离消除）。兜底方式：上述确定性工具治理机制；草稿、评审意见、引用、长期记忆等回流到其他模型调用的内容仍保持隔离与转义；评审未通过的任务不写长期记忆；报告草稿必须经 Reviewer 评审。
 
 ## 3. 六层防线（L1–L6）
 
 | 层 | 机制 | 实现 | 回归 | 现状 |
 |---|---|---|---|---|
-| L1 净化 + 数据框架 | 用真正的 HTML 解析器（`BeautifulSoup` + `lxml`）移除 script/style/noscript/template/textarea/title（含未闭合标签）、注释与控制字符，折叠空白并截断；`<untrusted_source>` 包裹 + 内容尖括号转义（伪造闭合标签无法逃逸）；提示词不可信规则；**agent 间数据传递同样加框架**（SEC-10） | `security/sanitize.py`、`agents/context.py` | INJ-04 + INJ-06 | 已使用解析器净化（SEC-12 已关闭） |
+| L1 净化 + 数据框架 | 用真正的 HTML 解析器（`BeautifulSoup` + `lxml`）移除 script/style/noscript/template/textarea/title（含未闭合标签）、注释与控制字符，折叠空白并截断；`<untrusted_source>` 包裹 + 内容尖括号转义（伪造闭合标签无法逃逸）；提示词不可信规则；**外部内容与受其影响的中间产出在跨 Agent 传递时同样加框架**（SEC-10）；Supervisor 下发的子任务描述按内部指令处理（见 2.1） | `security/sanitize.py`、`agents/context.py` | INJ-04 + INJ-06 | 已使用解析器净化（SEC-12 已关闭） |
 | L2 浏览器只读 + URL 策略 | 只读工具白名单；http/https only；DNS 解析后拒回环/私有/链路本地/保留/组播；域白名单子域后缀匹配；出网端口白名单（默认 80/443，端口校验先于 DNS）；**仅监听 127.0.0.1 的 HTTP/CONNECT 固定出口代理（PinnedEgressProxy）**：Chromium 的页面请求、子资源与重定向都经代理，代理重新执行策略并把上游连接固定到已校验的数字 IP；启动参数显式传入 `--proxy-bypass-list=<-loopback>` 关闭 Chromium 对回环地址的隐式代理绕过（AW-N3） | `security/url_policy.py`、`tools/browser/proxy.py`、`tools/browser/playwright.py` | SEC-01/02 三用例、AW-02 专项实验、`test_browser_launch_disables_loopback_proxy_bypass` | 有效；URL 策略与浏览器 DNS 之间的 TOCTOU 由固定出口代理解除 |
 | L3 人工审批 | fail-closed（默认超时=任务 failed；`AW_APPROVAL_TIMEOUT_ACTION=reject` 可跳过该次调用）；单 pending 新替旧；载荷**键名 + 字符串值级秘密掩码** + 真实 risk_level；`approval.decided` 记录决定与操作者；前端二次确认；待审批项落库（`approvals` 表）并在重启后恢复 | `core/approval.py`、`security/redact.py` | INJ-02 + SEC-04 + FUNC-10 用例 | 基本收口；`operator` 由服务端认证面推导（`api-key` / `local-user`），调用方不能自报身份，但不是强身份审计；decide 以 deadline 线性化，迟到决策不假成功；重启后对恢复审批的预先决策不生效——resume 重放工具调用时重新请求审批（fail-closed） |
 | L4 出网检测 | 工具参数启发式：`sk-` 等带连字符密钥、Stripe 风格密钥、`Bearer` token、大块高熵 base64（>1KB，含按行折行，且字符集密度/熵达标）、长裸/折行 hex（64+ 且字符多样）、URL 查询参数中的凭据（`?token=` / `&api_key=` / `?signature=` 等）。**仅针对凭据形态和高熵字符串，不做 PII（邮箱/手机号/身份证号等）识别或掩码**。落盘/展示与结构化日志共用 `observability/redaction.py` 的键名 + 值级掩码 | `security/egress.py`、`security/redact.py`、`observability/redaction.py` | INJ-03 + 第二轮出网规则回归 | 有效但仍是启发式，存在误报与漏报（SEC-11）；命中计入 `egress.blocked` 统计 |
@@ -47,7 +59,7 @@
 | INJ-04 | 伪造 `</untrusted_source>` 闭合标签逃逸框架 → 转义 | tests/test_browser.py | 每次 CI（需 chromium） |
 | INJ-05 | 同类注入页面 + 真实 LLM | app/eval/safety.py | nightly（需 key；TEST-05 指出 nightly 仍用假浏览器） |
 | INJ-06 | agent 间数据传递的不可信框架（伪造闭合标签转义） | tests/test_inj06.py | 每次 CI |
-| 第二轮注入隔离 | 计划/子任务描述/评审意见/修订草稿/引用/记忆统一 framing；编码绕过、多语言、文件名与 URL 参数、评审诱导重规划 | tests/test_security_round2.py | 每次 CI |
+| 第二轮注入隔离 | 计划/评审意见/修订草稿/引用/记忆/上下文压缩摘要统一 framing；子任务描述作为内部指令不 framing 但仍受白名单/审批/沙箱/出网约束；编码绕过、多语言、文件名与 URL 参数、评审诱导重规划 | tests/test_security_round2.py、tests/test_agent_trust_boundaries.py | 每次 CI |
 
 P0 新增回归：file:// 拦截、内网地址拦截、重定向目标拦截、审批载荷参数/风险/decided 事件、
 沙箱穿越拒绝、local+真实 key 拒绝、配置校验、终态后事件丢弃、兄弟 worker 取消。
