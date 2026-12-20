@@ -85,6 +85,7 @@ class StreamChunk(BaseModel):
 class EventType(StrEnum):
     AGENT_STARTED = "agent.started"
     AGENT_STEP = "agent.step"
+    MODEL_CALLED = "model.called"
     PLAN_REVISED = "plan.revised"
     AGENT_STREAM = "agent.stream"
     AGENT_COMPLETED = "agent.completed"

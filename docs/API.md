@@ -105,7 +105,7 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 }
 ```
 
-工具参数与错误字段经脱敏/截断；报告中提供「导出执行步骤」按钮下载该 JSON。
+`steps` 覆盖该任务的全部模型调用（Supervisor 规划/汇总、Reviewer、worker 每次模型调用均有 `model.called` 事件，见第 3 节）与工具调用；没有 `model.called` 的历史任务回退到 `agent.step` 事件。工具参数与错误字段经脱敏/截断；报告中提供「导出执行步骤」按钮下载该 JSON。
 
 ## 2. SSE 事件流
 
@@ -125,6 +125,7 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 |---|---|
 | agent.started | agent；worker 带 subtask_id |
 | agent.step | step、tokens_used、content、tool_calls(名称列表)、duration_ms、tokens、input_tokens、output_tokens、model（后四项为计量富化字段） |
+| model.called | agent、step、model、duration_ms、tokens、input_tokens、output_tokens、tool_calls(名称列表)；每次经计量的模型调用（含 Supervisor 规划/汇总与 Reviewer 直接调用）发出，供 `/replay` 导出完整模型调用步骤 |
 | plan.revised | 重规划记录（轮次/原因/保留与新增子任务） |
 | agent.stream | delta、tokens、done（P3 §4 token 级流式；连续事件聚合为一段实时文本）。**瞬态 UI 信号：仅内存/SSE 广播，不落盘**（AW-P2-003），seq 仍连续分配 |
 | agent.completed | agent；worker 带 subtask_id |

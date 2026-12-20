@@ -827,10 +827,15 @@ class TaskService:
 
     # ---- 任务回放：按任务导出可审计执行步骤 ----
 
-    async def replay_steps(self, task_id: str) -> dict[str, Any]:
-        """导出工具调用与模型调用的时间、耗时、token 明细（脱敏后）."""
+    async def replay_steps(self, task_id: str) -> dict[str, Any]:  # noqa: PLR0915
+        """导出工具调用与模型调用的时间、耗时、token 明细（脱敏后）.
+
+        新任务以 model.called 事件为准（覆盖 Supervisor 规划/汇总、Reviewer 与 worker
+        的全部模型调用）；没有 model.called 的历史任务回退到 agent.step 事件。
+        """
         state = self.get(task_id)
         events = await self.replay(task_id, 0)
+        has_model_events = any(e.type is EventType.MODEL_CALLED for e in events)
         steps: list[dict[str, Any]] = []
         tool_calls: dict[str, dict[str, Any]] = {}
         model_calls = 0
@@ -842,7 +847,10 @@ class TaskService:
         tool_duration_ms = 0
         for event in events:
             payload = event.payload
-            if event.type is EventType.AGENT_STEP:
+            is_model_event = event.type is EventType.MODEL_CALLED or (
+                event.type is EventType.AGENT_STEP and not has_model_events
+            )
+            if is_model_event:
                 model_calls += 1
                 tokens = payload.get("tokens")
                 input_tokens = payload.get("input_tokens")

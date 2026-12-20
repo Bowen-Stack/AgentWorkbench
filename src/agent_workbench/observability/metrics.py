@@ -129,6 +129,14 @@ class LLMMetrics:
         _last_call.set(None)
         return call
 
+    @staticmethod
+    def peek_last(task_id: str | None = None) -> LLMCall | None:
+        """查看当前协程最近一次 LLM 调用（不清空，供 model.called 事件补齐耗时/模型）."""
+        call = _last_call.get()
+        if call is None or (task_id is not None and call.task_id != task_id):
+            return None
+        return call
+
     def forget(self, task_id: str) -> None:
         self._per_task.pop(task_id, None)
         self._recent = deque(

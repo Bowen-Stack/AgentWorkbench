@@ -14,12 +14,15 @@ from agent_workbench.config import Settings
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
+    AgentEvent,
     EventType,
     ReviewRecord,
     Task,
+    TaskStatus,
 )
 from agent_workbench.core.state import State
 from agent_workbench.memory.longterm import LongTermMemory, MemoryItem
+from agent_workbench.memory.persistence import EventStore, TaskRepository
 from agent_workbench.security.retention import purge_expired_replay_records
 from tests.helpers import wait_until
 
@@ -179,7 +182,65 @@ async def test_replay_endpoint_exports_model_and_tool_steps(tmp_path: Path) -> N
         assert body["summary"]["tool_calls"] == len(tool_steps)
         assert body["summary"]["tokens"] > 0
 
+        # 覆盖全部模型调用：Supervisor 规划/汇总与 Reviewer 直接调用也出现在导出中
+        stats = (await client.get("/api/v1/stats")).json()
+        assert len(model_steps) == stats["llm"]["calls"] == 7
+        assert {step["agent"] for step in model_steps} == {
+            "supervisor",
+            "researcher",
+            "coder",
+            "reviewer",
+        }
+        assert sum(1 for step in model_steps if step["agent"] == "supervisor") == 2
+        assert sum(1 for step in model_steps if step["agent"] == "reviewer") == 2
+        assert body["summary"]["tokens"] == stats["llm"]["tokens"] == stats["tokens"] == 880
+        assert all(step["step"] is not None for step in model_steps)
+        assert all(isinstance(step["duration_ms"], int) for step in model_steps)
+
         assert (await client.get("/api/v1/tasks/missing/replay")).status_code == 404
+
+
+async def test_replay_export_falls_back_to_agent_step_for_legacy_tasks(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    state = State(task=Task(title="legacy", goal="g", status=TaskStatus.COMPLETED))
+    # 构造旧版任务：只有 agent.step 计量事件，没有 model.called
+    repo = TaskRepository(settings.state_db)
+    store = EventStore(settings.state_db)
+    await repo.save(state)
+    await store.append(
+        AgentEvent(
+            task_id=state.task.id,
+            type=EventType.AGENT_STEP,
+            agent="researcher",
+            seq=1,
+            payload={
+                "step": 1,
+                "tokens": 120,
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "duration_ms": 15,
+                "model": "legacy-model",
+                "tool_calls": [],
+            },
+        )
+    )
+    await repo.aclose()
+    await store.aclose()
+
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        response = await client.get(f"/api/v1/tasks/{state.task.id}/replay")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["summary"]["model_calls"] == 1
+        assert body["summary"]["tokens"] == 120
+        assert body["summary"]["input_tokens"] == 100
+        assert body["summary"]["output_tokens"] == 20
+        assert body["summary"]["model_duration_ms"] == 15
+        step = body["steps"][0]
+        assert step["kind"] == "model_call"
+        assert step["agent"] == "researcher"
+        assert step["model"] == "legacy-model"
 
 
 async def test_task_list_supports_server_filters_and_sorting(tmp_path: Path) -> None:

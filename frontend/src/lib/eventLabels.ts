@@ -4,6 +4,7 @@ import type { AgentEvent } from './types'
 export const EVENT_LABELS: Record<string, string> = {
   'agent.started': '开始执行',
   'agent.step': '模型思考',
+  'model.called': '模型调用',
   'agent.stream': '正在生成',
   'agent.completed': '执行完成',
   'agent.failed': '执行失败',

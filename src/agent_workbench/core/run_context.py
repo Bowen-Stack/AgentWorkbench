@@ -23,6 +23,7 @@ from agent_workbench.core.models import (
     TaskStatus,
 )
 from agent_workbench.core.state import State, StateMachine
+from agent_workbench.observability.metrics import LLMMetrics
 
 logger = structlog.get_logger()
 
@@ -166,6 +167,24 @@ class RunContext:
             stats = self.state.agent_stats.setdefault(agent, AgentStats())
             stats.steps += 1
             stats.tokens += response.tokens
+            step = self.state.steps
+        # 每次经计量的模型调用都发审计事件（含 Supervisor/Reviewer 直接调用），
+        # 供 /replay 覆盖全部模型调用；耗时与模型名由计量层 ContextVar 补齐。
+        call = LLMMetrics.peek_last(self.state.task.id)
+        await self._bus.publish(
+            self.state.task.id,
+            EventType.MODEL_CALLED,
+            agent=agent,
+            payload={
+                "step": step,
+                "model": call.model if call is not None else None,
+                "duration_ms": call.duration_ms if call is not None else None,
+                "tokens": response.tokens,
+                "input_tokens": response.input_tokens,
+                "output_tokens": response.output_tokens,
+                "tool_calls": [c.name for c in response.tool_calls],
+            },
+        )
 
     async def complete(self, output: str) -> None:
         if self.state.task.status in TERMINAL_TASK_STATUSES:
