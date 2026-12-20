@@ -177,9 +177,10 @@ def _execute(goal: str, title: str | None, api: str | None, mode: str) -> None:
             "/api/v1/tasks", json={"title": title or goal[:50], "goal": goal, "mode": mode}
         ).json()
         task_id = task["id"]
-        client.post(f"/api/v1/tasks/{task_id}/start")
+        started = client.post(f"/api/v1/tasks/{task_id}/start")
+        run = started.json().get("run") if started.status_code == _HTTP_OK else None
         console.print(Panel(goal, title=f"任务 {task_id[:8]}", border_style="cyan"))
-        _stream_events(client, task_id)
+        _stream_events(client, task_id, run=run)
 
 
 def _interactive_approval(client: httpx.Client, task_id: str, payload: dict[str, Any]) -> None:
@@ -274,8 +275,9 @@ def resume(
         if resp.status_code != _HTTP_OK:
             console.print(f"[red]{resp.status_code} {resp.text}[/red]")
             raise typer.Exit(code=1)
+        run = resp.json().get("run")
         console.print(Panel(f"续跑任务 {task_id[:8]}", border_style="cyan"))
-        _stream_events(client, task_id)
+        _stream_events(client, task_id, run=run)
 
 
 @app.command()
@@ -305,11 +307,15 @@ def gc(
         console.print(f"[dim]- {task_id}[/dim]")
 
 
-def _stream_events(client: httpx.Client, task_id: str) -> None:
-    """渲染 SSE 事件流（run/resume 共用）；未到终态事件即断开时退出码 1."""
+def _stream_events(client: httpx.Client, task_id: str, run: int | None = None) -> None:
+    """渲染 SSE 事件流（run/resume 共用）；未到终态事件即断开时退出码 1.
+
+    传入 run 时只订阅该次运行的事件，忽略历史中旧运行的终态事件。
+    """
     final_output = None
     exit_code = 0
-    with client.stream("GET", f"/api/v1/tasks/{task_id}/events") as response:
+    params = {"run": run} if run is not None else None
+    with client.stream("GET", f"/api/v1/tasks/{task_id}/events", params=params) as response:
         event_type, data_lines = "", []
         for line in response.iter_lines():
             if line.startswith("event:"):

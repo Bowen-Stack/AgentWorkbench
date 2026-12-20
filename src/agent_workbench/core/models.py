@@ -113,6 +113,9 @@ class AgentEvent(BaseModel):
     agent: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
     seq: int = 0
+    # 运行编号：每次 start / resume 递增；旧事件补齐该字段时按第 1 次运行处理。
+    # 客户端据此区分「上一次运行」与「当前运行」的终态事件（末次运行结束事件在末尾）。
+    run: int = 1
     ts: datetime = Field(default_factory=utcnow)
 
 
@@ -156,6 +159,10 @@ class Task(BaseModel):
     mode: Literal["run", "research"] = "run"
     status: TaskStatus = TaskStatus.PENDING
     quality_status: QualityStatus = QualityStatus.NOT_EVALUATED
+    # 当前（或最近一次）运行编号，与 AgentEvent.run 对应；旧任务默认 1。
+    run: int = 1
+    # 失败是否可重试（模型/网络等临时错误可经 resume 续跑；逻辑/预算失败不可重试）。
+    error_retryable: bool = False
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

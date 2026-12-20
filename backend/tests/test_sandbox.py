@@ -125,6 +125,77 @@ async def test_local_sandbox_timeout_kill(tmp_path: Path) -> None:
         await tool.run(task_id="2" * 32, code="import time; time.sleep(30)")
 
 
+async def test_local_sandbox_cancel_kills_process_tree(tmp_path: Path) -> None:
+    """AW3-07：取消沙箱执行时尽快终止 local 子进程，不继续到代码结束."""
+    task_id = "9" * 32
+    workdir = tmp_path / task_id / "sandbox"
+    tool = SandboxRunPythonTool(tmp_path, mode="local", timeout_s=30)
+    code = (
+        "open('started.txt', 'w').write('1')\n"
+        "import time\n"
+        "time.sleep(10)\n"
+        "open('late.txt', 'w').write('late')\n"
+    )
+    task = asyncio.create_task(tool.run(task_id=task_id, code=code))
+    try:
+        async with asyncio.timeout(10):
+            while not (workdir / "started.txt").exists():  # noqa: ASYNC110
+                await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+    await asyncio.sleep(0.3)
+    assert not (workdir / "late.txt").exists()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not docker_available(),
+    reason="Linux container sandbox integration requires a Linux Docker daemon",
+)
+async def test_docker_sandbox_cancel_stops_container_and_cleans_volume(tmp_path: Path) -> None:
+    """AW3-07：取消 docker 沙箱执行会 kill 容器并清理卷，不留运行中容器."""
+    image = os.environ.get("AW_SANDBOX_IMAGE", "python:3.12-slim")
+    client = docker.from_env()
+    before_volumes = {v.name for v in client.volumes.list()}
+    task_id = "c" * 32
+    label_filter = {"label": f"aw.task_id={task_id}"}
+    tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=60, image=image)
+    code = (
+        "open('/tmp/started', 'w').write('1')\n"
+        "import time\n"
+        "time.sleep(30)\n"
+        "open('/tmp/late', 'w').write('late')\n"
+    )
+    task = asyncio.create_task(tool.run(task_id=task_id, code=code))
+    try:
+        async with asyncio.timeout(30):
+            while not client.containers.list(filters=label_filter):  # noqa: ASYNC110
+                await asyncio.sleep(0.1)
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            async with asyncio.timeout(20):
+                await task
+        assert client.containers.list(all=True, filters=label_filter) == []
+    finally:
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        # 兜底清理：测试失败时也不留下容器/卷
+        for container in client.containers.list(all=True, filters=label_filter):
+            container.remove(force=True)
+        for volume in client.volumes.list():
+            if volume.name not in before_volumes and volume.name.startswith("aw-sandbox-"):
+                volume.remove(force=True)
+        client.close()
+    # 取消后的产物不应被复制出来
+    assert not (tmp_path / task_id / "sandbox" / "late").exists()
+
+
 async def test_sandbox_high_risk_forces_approval(tmp_path: Path) -> None:
     settings = Settings(
         artifacts_dir=tmp_path, llm_api_key=None, sandbox_mode="local", approval_timeout_s=0
@@ -233,3 +304,50 @@ async def test_docker_sandbox_network_none(tmp_path: Path) -> None:
     assert (tmp_path / ("d" * 32) / "sandbox" / "out.txt").read_text(encoding="utf-8") == (
         "sandbox-artifact"
     )
+
+
+async def test_docker_sandbox_distinguishes_daemon_and_image_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补充需求：连接不上 Docker 与镜像缺失/下载失败给出不同明确错误."""
+    tool = SandboxRunPythonTool(tmp_path, mode="docker", timeout_s=5)
+
+    def no_daemon(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise docker.errors.DockerException("Error while fetching server API version")
+
+    monkeypatch.setattr(docker, "from_env", no_daemon)
+    with pytest.raises(RuntimeError, match="service is unavailable"):
+        await tool.run(task_id="e" * 32, code="print(1)")
+
+    class PingFailClient:
+        def ping(self) -> None:
+            raise docker.errors.DockerException("connection refused")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(docker, "from_env", PingFailClient)
+    with pytest.raises(RuntimeError, match="cannot connect to Docker daemon"):
+        await tool.run(task_id="e" * 32, code="print(1)")
+
+    class MissingImageClient:
+        class Images:
+            @staticmethod
+            def get(image: str) -> None:
+                raise docker.errors.ImageNotFound("not found")
+
+            @staticmethod
+            def pull(image: str) -> None:
+                raise docker.errors.APIError("pull failed: network unreachable")
+
+        images = Images()
+
+        def ping(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(docker, "from_env", MissingImageClient)
+    with pytest.raises(RuntimeError, match=r"image .* could not be pulled"):
+        await tool.run(task_id="e" * 32, code="print(1)")

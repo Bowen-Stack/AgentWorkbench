@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -67,21 +68,7 @@ class ReadArtifactTool(Tool):
     # args_model 驱动参数（path），task_id 来自 context_fields；见 core/tool.py 说明
     async def run(self, path: str, task_id: str) -> str:  # type: ignore[override]
         target = resolve_safe(self._root / task_id, path)
-        if _is_internal(target):
-            raise ValueError(f"internal file not readable: {path}")
-        if not target.is_file():
-            raise FileNotFoundError(f"artifact not found: {path}")
-        # L20：先检查大小，超大文件只读前 64KB 并注明截断；含 NUL 的二进制拒绝读取
-        size = target.stat().st_size
-        with target.open("rb") as fh:
-            head = fh.read(_MAX_READ_CHARS + 1)
-        if b"\x00" in head:
-            raise ValueError(f"binary file not readable: {path}")
-        truncated = len(head) > _MAX_READ_CHARS
-        text = head[:_MAX_READ_CHARS].decode("utf-8", errors="replace")
-        if truncated:
-            return f"{text}\n…[truncated, read first {_MAX_READ_CHARS} bytes of {size} total bytes]"
-        return text
+        return await asyncio.to_thread(_read_artifact, target, path)
 
 
 class ListArtifactsTool(Tool):
@@ -100,11 +87,31 @@ class ListArtifactsTool(Tool):
     async def run(self, subdir: str = "", task_id: str = "") -> str:  # type: ignore[override]
         root = (self._root / task_id).resolve()
         target = resolve_safe(root, subdir) if subdir else root
-        if not target.is_dir():
-            return "(empty)"
-        entries = sorted(
-            str(p.relative_to(root))
-            for p in target.rglob("*")
-            if p.is_file() and not _is_internal(p)
-        )
-        return "\n".join(entries) if entries else "(empty)"
+        return await asyncio.to_thread(_list_artifacts, root, target)
+
+
+def _read_artifact(target: Path, path: str) -> str:
+    if _is_internal(target):
+        raise ValueError(f"internal file not readable: {path}")
+    if not target.is_file():
+        raise FileNotFoundError(f"artifact not found: {path}")
+    # L20：先检查大小，超大文件只读前 64KB 并注明截断；含 NUL 的二进制拒绝读取
+    size = target.stat().st_size
+    with target.open("rb") as fh:
+        head = fh.read(_MAX_READ_CHARS + 1)
+    if b"\x00" in head:
+        raise ValueError(f"binary file not readable: {path}")
+    truncated = len(head) > _MAX_READ_CHARS
+    text = head[:_MAX_READ_CHARS].decode("utf-8", errors="replace")
+    if truncated:
+        return f"{text}\n…[truncated, read first {_MAX_READ_CHARS} bytes of {size} total bytes]"
+    return text
+
+
+def _list_artifacts(root: Path, target: Path) -> str:
+    if not target.is_dir():
+        return "(empty)"
+    entries = sorted(
+        str(p.relative_to(root)) for p in target.rglob("*") if p.is_file() and not _is_internal(p)
+    )
+    return "\n".join(entries) if entries else "(empty)"

@@ -21,7 +21,7 @@
 | 类型检查 | mypy strict 通过（92 个源文件） | `pyproject.toml` `[tool.mypy]`，`files = ["src/agent_workbench"]` |
 | 分层契约 | import-linter：1 contract kept, 0 broken | `.venv/Scripts/lint-imports.exe` |
 | 代码风格 | ruff 通过 | 同仓库配置 |
-| 前端单测 | Vitest 91 passed（11 files，约 33 s） | `npm test` |
+| 前端单测 | Vitest 91 passed（11 files，约 33 s；2026-12-20 复测为 137 passed / 13 files） | `npm test` |
 
 ## 2. 离线冒烟评测
 

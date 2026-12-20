@@ -12,6 +12,7 @@ from pydantic import SecretStr
 
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
+from agent_workbench.core.approval import _PendingApproval
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     ApprovalRequest,
@@ -71,6 +72,12 @@ async def test_task_lifecycle_and_sse_replay(tmp_path: Path) -> None:
             assert stats["tool_calls"] >= 1
             assert stats["per_agent"]["supervisor"]["steps"] >= 1
             assert stats["budget_tokens"] > 0
+            # 运行模式标记（供前端模拟模式提示条；不含密钥）
+            assert stats["mock_llm"] is True
+            assert stats["browser_mode"] == "fake"
+            assert stats["sandbox_mode"] == "docker"
+            assert stats["approval_timeout_s"] == 300
+            assert "api_key" not in stats and "llm_api_key" not in stats
 
 
 async def test_oversized_goal_rejected(tmp_path: Path) -> None:
@@ -227,19 +234,19 @@ async def test_delete_and_pagination(tmp_path: Path) -> None:
             assert (await client.get("/api/v1/tasks", params={"limit": 0})).status_code == 422
             assert (await client.get("/api/v1/tasks", params={"offset": -1})).status_code == 422
 
-            # 删除：仅终态；产物保留，DB 行清除
-            assert (await client.delete(f"/api/v1/tasks/{ids[1]}")).status_code == 409
+            # 删除：终态与待启动可删；产物目录与 DB 行一并清除
             deleted = await client.delete(f"/api/v1/tasks/{ids[0]}")
             assert deleted.status_code == 200
             assert deleted.json()["status"] == "deleted"
             assert (await client.get(f"/api/v1/tasks/{ids[0]}")).status_code == 404
+            assert not (tmp_path / ids[0]).exists()  # 产物目录随任务删除
+            assert (await client.delete(f"/api/v1/tasks/{ids[1]}")).status_code == 200
             assert (await client.delete("/api/v1/tasks/missing")).status_code == 404
-            assert (tmp_path / ids[0]).is_dir()  # 审计产物保留在磁盘
             container = app.state.container
             assert await container.repository.load(ids[0]) is None
             assert await container.event_store.load(ids[0]) == []
             stats = (await client.get("/api/v1/stats")).json()
-            assert stats["tasks"] == 2
+            assert stats["tasks"] == 1
             assert stats["completed"] == 0
 
 
@@ -292,6 +299,7 @@ async def test_result_and_trace_endpoints(tmp_path: Path) -> None:
             assert len(body["results"]) == 2
             assert body["review"] is not None
             assert isinstance(body["artifacts"], list)
+            assert any(str(path).endswith("s1.json") for path in body["artifacts"])
             # 质量轴随 result 端点暴露（默认评审通过的 mock 脚本）
             assert body["quality_status"] == "passed"
 
@@ -359,10 +367,13 @@ async def test_approval_operator_is_server_derived_not_client_supplied(tmp_path:
             assert spoofed.status_code == 422
 
             gate = app.state.gate
+            app.state.states[task_id].set_status(TaskStatus.RUNNING)
             request = ApprovalRequest(
                 task_id=task_id, tool_call=ToolCall(name="shell.exec", arguments={})
             )
-            gate._pending[task_id] = (request, asyncio.get_running_loop().create_future())
+            gate._pending[request.id] = _PendingApproval(
+                task_id, request, asyncio.get_running_loop().create_future()
+            )
             gate._deadlines[request.id] = time.monotonic() + 60
             ok = await client.post(
                 f"/api/v1/tasks/{task_id}/approve",
@@ -372,3 +383,17 @@ async def test_approval_operator_is_server_derived_not_client_supplied(tmp_path:
             assert ok.status_code == 200
             # operator 由 API key 认证面推导，而不是请求体
             assert gate._operators[request.id] == "api-key"
+
+
+async def test_unknown_api_get_returns_json_404_not_spa(tmp_path: Path) -> None:
+    app = create_app(
+        Settings(artifacts_dir=tmp_path, checkpoint_db=tmp_path / "ck.db", llm_api_key=None)
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for path in ("/api/v1/does-not-exist", "/api/unknown"):
+                resp = await client.get(path)
+                assert resp.status_code == 404
+                assert resp.headers["content-type"].startswith("application/json")
+                assert resp.json() == {"detail": "Not Found"}

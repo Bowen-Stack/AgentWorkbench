@@ -245,3 +245,105 @@ async def test_stdio_transport_does_not_leak_parent_env(monkeypatch: pytest.Monk
     finally:
         await transport.close()
     assert resp.result == {"aw_key": False, "dashscope_key": False, "has_path": True}
+
+
+@pytest.mark.asyncio
+async def test_stdio_overlong_line_error_is_discarded_and_reader_continues(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """AW3-08/注入 reader：超长行异常丢弃该行后继续读取后续响应."""
+    calls = 0
+
+    async def readline() -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("Separator is not found, and chunk exceed the limit")
+        if calls == 2:
+            return b'{"jsonrpc":"2.0","id":7,"result":"after"}\n'
+        await asyncio.sleep(3600)
+        return b""
+
+    async def write(data: bytes) -> None:
+        return None
+
+    transport = StdioTransport(readline=readline, write=write)
+    try:
+        response = await transport.send(Request(id=7, method="ping"))
+        assert response.result == "after"
+        assert "overlong line discarded" in capsys.readouterr().out
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_stdio_real_subprocess_accepts_large_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AW3-08：单行超过旧 64KB 上限仍可正常收发（默认上限已提高到 4MiB）."""
+    server = (
+        "import json, sys\n"
+        "line = sys.stdin.readline()\n"
+        "req = json.loads(line)\n"
+        "print(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/progress', "
+        "'params': {'data': 'x' * 100000}}), flush=True)\n"
+        "print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': 'big-ok'}), flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    transport = await stdio_transport([sys.executable, "-c", server])
+    try:
+        resp = await transport.send(Request(id=1, method="ping"))
+        assert resp.result == "big-ok"
+        assert transport._reader_task is not None
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_stdio_real_subprocess_discards_overlong_line_and_continues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AW3-08：超过上限的超长行被丢弃，后续正常响应仍可读取，连接不断开."""
+    from agent_workbench.mcp import transport as transport_module  # noqa: PLC0415
+
+    monkeypatch.setattr(transport_module, "_STDIO_LINE_LIMIT", 512)
+    server = (
+        "import json, sys\n"
+        "line = sys.stdin.readline()\n"
+        "req = json.loads(line)\n"
+        "print('y' * 5000, flush=True)\n"
+        "print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': 'after-long'}), "
+        "flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    transport = await stdio_transport([sys.executable, "-c", server])
+    try:
+        resp = await transport.send(Request(id=2, method="ping"))
+        assert resp.result == "after-long"
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_stdio_close_cancels_and_reaps_reader_task() -> None:
+    """AW3-23：close 取消并回收后台读取任务，等待中的请求得到 TransportError."""
+    started = asyncio.Event()
+
+    async def readline() -> bytes:
+        started.set()
+        await asyncio.sleep(3600)
+        return b""
+
+    async def write(data: bytes) -> None:
+        return None
+
+    transport = StdioTransport(readline=readline, write=write)
+    sender = asyncio.create_task(transport.send(Request(id=1, method="ping")))
+    await started.wait()
+    reader = transport._reader_task
+    assert reader is not None
+    await transport.close()
+    assert reader.done()
+    assert transport._reader_task is None
+    with pytest.raises(TransportError):
+        await sender

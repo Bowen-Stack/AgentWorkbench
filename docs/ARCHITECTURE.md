@@ -90,12 +90,12 @@ P1 已交付：服务层与容器、任务仓库与事件存储（interrupted/re
 | ADR-0001 | 单进程 + 进程内总线，不引消息队列 | 单机单用户规模下最简；SSE 天然适配 | 生效 |
 | ADR-0002 | 协议模型与 LLM SDK 解耦，双通道适配 | 可 mock / 可回放 / 可换端点 | 生效 |
 | ADR-0003 | checkpoint 用 SQLite WAL，编排循环独占写 | 单写者避免锁竞争 | 生效（P1 起读路径经 TaskRepository） |
-| ADR-0004 | 浏览器拦截用 Chromium CDP `Fetch.requestPaused`，不用 `page.route` | 实测 `page.route` 不拦截服务端重定向链，302 可绕过白名单（P0 SEC-02 回归证实） | 生效（P0） |
+| ADR-0004 | 浏览器出网统一经仅监听 127.0.0.1 的固定出口代理（PinnedEgressProxy），代理执行 URL 策略并把上游连接固定到已校验数字 IP；不依赖 `page.route` | `page.route` 不拦截服务端重定向链；代理逐请求覆盖重定向与子资源并关闭 URL 校验与浏览器 DNS 之间的 TOCTOU（AW-02 实测本机地址请求均经代理） | 生效（实现已从早期 CDP Fetch 演进为固定出口代理） |
 | ADR-0005 | 子任务并发用 `asyncio.TaskGroup`，失败即取消兄弟 | `gather` 留孤儿 worker，破坏终态不变量（P0 REL-02） | 生效（P0） |
 | ADR-0006 | URL 策略集中在 `security/url_policy`，入口 + 逐请求双重执行 | 单一策略源；DNS 后拒内网/保留地址；测试回环开关显式化 | 生效（P0） |
 | ADR-0007 | 配置 fail-fast：字段约束 + SecretStr + 未知变量拒绝 + 真实 key 拒 local 沙箱 | 离谱配置与危险组合在启动时被拒绝（P0 REL-05/SEC-07/FUNC-06） | 生效（P0） |
 | ADR-0008 | 审批超时默认 fail-closed，可配置 reject 跳过该次调用 | 高风险动作默认不放行；长任务可选韧性（FUNC-10） | 生效（P1） |
-| ADR-0009 | 产品形态 = 单机单用户（ROADMAP D1，负责人 2026-11-26 拍板①） | 安全护栏/持久化/认证按单机设计；出现第二个真实使用者或跨设备需求时重评 | 生效（POS-03 关闭） |
+| ADR-0009 | 产品形态 = 单实例、单用户工具，定位为多 Agent 研究与评测平台（ROADMAP D1，2026-12-20 收敛） | 安全护栏/持久化/认证按单实例设计；不支持用户自定义 Agent，不建设多用户体系 | 生效（POS-03 关闭） |
 | ADR-0010 | 任务与事件落 SQLite WAL（tasks/events + schema_version），启动标 interrupted + resume | 单机规模下最简持久化；Postgres 仅在转向多用户时考虑（D2） | 生效（P1 FUNC-04） |
 | ADR-0011 | MCP 接入**自研协议层**（JSON-RPC → transport → 能力 → sampling），不引官方 `mcp` SDK | MCP 是「协议」不是「框架」；自研才能讲清 transport 分帧、能力协商、sampling 双向性这些底层，且 MCP 工具经适配后落入既有六层安全，治理零重复 | 生效（P3 §1，2026-11-27） |
 | ADR-0012 | **Skill ≠ Tool**：Skill 是「领域能力包」（知识 + 关联工具名 + 触发描述），Tool 是「原子副作用动作」 | Skill 改变 Agent 的知识边界（注入 system prompt），Tool 是循环中可调用的函数（有 schema/治理/审批）；Skill 关联工具是「名字引用」而非「内联实现」，工具本体仍由 builtin/MCP 注册，天然复用六层安全 | 生效（P3 §2，2026-11-27） |

@@ -27,6 +27,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from agent_workbench import __version__
 from agent_workbench.mcp.rpc import Notification, Request
 from agent_workbench.mcp.transport import Transport
 
@@ -102,7 +103,7 @@ class MCPClient:
             params={
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": ClientCapabilities().model_dump(),
-                "clientInfo": {"name": "agent-workbench", "version": "0.1.1"},
+                "clientInfo": {"name": "agent-workbench", "version": __version__},
             },
         )
 

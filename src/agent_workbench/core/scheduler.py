@@ -18,6 +18,22 @@ if TYPE_CHECKING:
     from agent_workbench.agents.base import WorkerAgent
 
 
+def _first_group_exception(group: BaseExceptionGroup[BaseException]) -> BaseException:
+    """展开 BaseExceptionGroup：优先返回首个非取消异常，否则返回首个取消异常."""
+    leaves: list[BaseException] = []
+    pending: list[BaseException] = [group]
+    while pending:
+        current = pending.pop(0)
+        if isinstance(current, BaseExceptionGroup):
+            pending[0:0] = list(current.exceptions)
+        else:
+            leaves.append(current)
+    for exc in leaves:
+        if not isinstance(exc, asyncio.CancelledError):
+            return exc
+    return leaves[0] if leaves else group
+
+
 class Scheduler:
     def __init__(
         self,
@@ -62,8 +78,8 @@ class Scheduler:
             try:
                 async with asyncio.TaskGroup() as tg:
                     tasks = [tg.create_task(run_one(st)) for st in wave]
-            except ExceptionGroup as eg:
-                raise eg.exceptions[0] from eg
+            except BaseExceptionGroup as eg:
+                raise _first_group_exception(eg) from eg
             for st, task in zip(wave, tasks, strict=True):
                 ordered.append(task.result())
                 done.add(st.id)

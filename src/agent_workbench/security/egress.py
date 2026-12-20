@@ -11,6 +11,7 @@ error_code=egress_blocked）。
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -39,6 +40,26 @@ _KEY_VALUE_SECRET = re.compile(
     r"|credential|token)\s*[=:]\s*(\S+)",
     re.IGNORECASE,
 )
+# 凭据键名的词干（统一小写、去掉分隔符后比较）：忽略连字符/下划线/大小写与驼峰差异
+_SECRET_KEY_WORDS = frozenset(
+    {
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "secretkey",
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "credential",
+        "credentials",
+    }
+)
+_REDACTED = "***redacted***"
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_NON_ALNUM = re.compile(r"[^A-Za-z0-9]+")
 
 _MIN_B64_UNIQUE_CHARS = 32
 _MIN_B64_ENTROPY = 4.5
@@ -82,24 +103,80 @@ def check_arguments(arguments: dict[str, Any]) -> str | None:
     return egress_check(json.dumps(arguments, ensure_ascii=False))
 
 
-def mask_secrets(text: str) -> str:
-    """存储/展示脱敏：掩码所有命中检测模式的秘密材料.
+def is_secret_key(key: object) -> bool:
+    """判断字段名是否为凭据键：忽略连字符/下划线/大小写与驼峰差异.
 
-    与 `egress_check`（出口拦截，高精确度）不同，本函数用于**落盘与展示前的
-    最后一道掩码**，语义是「宁可多掩码、不可漏」——把正常文本误掩码只会损失
-    可读性，但漏掉一个密钥就是明文泄露。因此这里额外覆盖 egress_check 有意
-    放宽的短密钥（AWS AKIA/ASIA、GitHub ghp_、32-63 位 hex、key=value 形式）。
+    例：api_key / apiKey / x-api-key / API-KEY / accessKey 均命中；
+    tokenizer / monkey / keyboard / tokens_used 不命中。
     """
+    text = _CAMEL_BOUNDARY.sub(" ", str(key))
+    parts = [part.lower() for part in _NON_ALNUM.split(text) if part]
+    if not parts:
+        return False
+    if "".join(parts) in _SECRET_KEY_WORDS:
+        return True
+    if any(part in _SECRET_KEY_WORDS for part in parts):
+        return True
+    return any(first + second in _SECRET_KEY_WORDS for first, second in itertools.pairwise(parts))
+
+
+def _mask_text_secrets(text: str) -> str:
+    """文本级高置信度凭据掩码（不处理 JSON 结构）."""
     masked = _BASE64_RUN.sub(
-        lambda m: "***redacted***" if _is_base64_blob(m.group(0)) else m.group(0), text
+        lambda m: _REDACTED if _is_base64_blob(m.group(0)) else m.group(0), text
     )
     for _label, pattern in _PATTERNS:
-        masked = pattern.sub("***redacted***", masked)
-    masked = _BARE_HEX.sub(
-        lambda m: "***redacted***" if _is_hex_secret(m.group(0)) else m.group(0), masked
-    )
+        masked = pattern.sub(_REDACTED, masked)
     # 短密钥检测（egress_check 不覆盖，仅落盘脱敏使用）
-    masked = _AWS_KEY.sub("***redacted***", masked)
-    masked = _GITHUB_TOKEN.sub("***redacted***", masked)
+    masked = _AWS_KEY.sub(_REDACTED, masked)
+    masked = _GITHUB_TOKEN.sub(_REDACTED, masked)
     # 键值对形式的秘密：掩码「键」与「值」整体，避免短密码明文落盘
     return _KEY_VALUE_SECRET.sub(r"\1=***redacted***", masked)
+
+
+def _redact_json_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _REDACTED if is_secret_key(key) else _redact_json_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_json_value(item) for item in value]
+    if isinstance(value, str):
+        return mask_secrets(value)
+    return value
+
+
+def scrub_persisted_text(text: str) -> str:
+    """Free text is always passed through here before it is written to disk.
+
+    A thin, intent-revealing alias of `mask_secrets` for call sites that persist
+    model-generated text (reports, artifacts): what reaches the file never holds
+    credential-shaped strings.
+    """
+    return mask_secrets(text)
+
+
+def mask_secrets(text: str) -> str:
+    """存储/展示脱敏：只掩码高置信度凭据，不误伤哈希摘要/提交地址.
+
+    与 `egress_check`（出口拦截）不同，本函数用于**落盘与展示前的最后一道掩码**。
+    规则：
+    - JSON 形式的文本先解析，再按键名（忽略分隔符/大小写）与值递归处理；
+    - 文本形式掩码高置信度模式：高熵 base64、sk-、Bearer、AWS AKIA、GitHub ghp_、
+      password=/token= 等键值对；
+    - **不**把普通 64 位十六进制摘要或提交地址（裸 hex）当作密钥，避免报告/任务目标
+      在重启前后被改写。
+    """
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            redacted = _redact_json_value(parsed)
+            if "\n" in text:
+                return json.dumps(redacted, ensure_ascii=False, indent=2)
+            return json.dumps(redacted, ensure_ascii=False)
+    return _mask_text_secrets(text)

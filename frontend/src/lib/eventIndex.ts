@@ -37,3 +37,11 @@ export function isApprovalResolved(event: AgentEvent, index: EventIndex): boolea
   }
   return false
 }
+
+/** AW-15: approval.required events that have no later decision/outcome yet. */
+export function pendingApprovals(events: AgentEvent[]): AgentEvent[] {
+  const index = buildEventIndex(events)
+  return events.filter(
+    (event) => event.type === 'approval.required' && !isApprovalResolved(event, index),
+  )
+}

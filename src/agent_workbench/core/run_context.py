@@ -13,6 +13,7 @@ import structlog
 
 from agent_workbench.config import Settings
 from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.errors import RetryableTaskError
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentPhase,
@@ -58,11 +59,12 @@ class RunContext:
         # 本上下文是否持有一笔未结算预留：reviewer/supervisor 直接 account（无 reserve），
         # 不得误释放并发 worker 的预留，否则步数门禁会少算在途调用。
         self._holds_reservation = False
+        self._reserved_token_amount = 0
 
-    async def _commit_terminal(self, status: TaskStatus) -> None:
-        """终态先持久化再发事件；落库耗尽重试只告警，finalizer 仍会兜底重试.
+    async def _commit_status(self, status: TaskStatus) -> None:
+        """状态落库（终态/中断共用）；落库耗尽重试只告警，finalizer 仍会兜底重试.
 
-        用带终态的快照落库，内存状态在终态事件发布后才置位：publish 不出让
+        用带目标状态的快照落库，内存状态在事件发布后才置位：publish 不出让
         事件循环，外部观察到终态时终态事件必已发布，SSE 不会悬等一个被取消
         打断的「半完成」终态。
         """
@@ -75,10 +77,14 @@ class RunContext:
             await asyncio.shield(self._terminal_persist(snapshot))
         except Exception:  # noqa: BLE001 -- 终态事件仍要发布；持久化由 finalizer 兜底
             logger.critical(
-                "terminal persistence failed before terminal event; finalize will retry",
+                "state persistence failed before terminal event; finalize will retry",
                 task_id=self.state.task.id,
                 status=status.value,
             )
+
+    async def _commit_terminal(self, status: TaskStatus) -> None:
+        """终态先持久化再发事件（兼容旧调用名）."""
+        await self._commit_status(status)
 
     async def transition(self, target: AgentPhase) -> None:
         machine = StateMachine(self.state.phase)
@@ -96,19 +102,28 @@ class RunContext:
         await self._bus.publish(self.state.task.id, EventType.AGENT_STARTED, agent=self._role)
 
     async def reserve(self, agent: str, max_steps: int | None = None) -> None:
-        """生成前原子预留一步，避免并发 worker 同时通过 steps 检查."""
+        """生成前原子预留一步，避免并发 worker 同时通过 steps 检查.
+
+        真实 token 只有响应后才知道：按 budget_reservation_tokens 估算预占
+        （不超过剩余预算），结算时按实际 usage 多退少补，防止并发调用合计超支。
+        """
         limit = max_steps if max_steps is not None else self._settings.max_steps
         async with self.state._account_lock:
             if self.state.steps + self.state._reserved_steps >= limit:
                 raise MaxStepsError("max steps reached")
-            if self.state.tokens_used + self.state._reserved_tokens >= self._settings.budget_tokens:
-                projected = self.state.tokens_used + self.state._reserved_tokens
-                await self._publish_budget_exceeded(agent, projected)
+            budget = self._settings.budget_tokens
+            used = self.state.tokens_used
+            reserved = self.state._reserved_tokens
+            if used + reserved >= budget:
+                await self._publish_budget_exceeded(agent, used + reserved)
                 raise BudgetExceededError("token budget exceeded")
+            estimate = max(
+                1, min(self._settings.budget_reservation_tokens, budget - used - reserved)
+            )
             self.state._reserved_steps += 1
-            # 真实 token 只有响应后才知道；先占最小单位，结算时按实际 usage 判超支。
-            self.state._reserved_tokens += 1
+            self.state._reserved_tokens += estimate
             self._holds_reservation = True
+            self._reserved_token_amount = estimate
 
     async def release(self) -> None:
         """生成异常时释放未结算预留，不能让失败调用永久消耗步数."""
@@ -121,7 +136,10 @@ class RunContext:
         self._holds_reservation = False
         if self.state._reserved_steps > 0:
             self.state._reserved_steps -= 1
-            self.state._reserved_tokens = max(0, self.state._reserved_tokens - 1)
+        amount = self._reserved_token_amount
+        self._reserved_token_amount = 0
+        if amount:
+            self.state._reserved_tokens = max(0, self.state._reserved_tokens - amount)
 
     async def _publish_budget_exceeded(self, agent: str, projected: int) -> None:
         await self._bus.publish(
@@ -161,6 +179,7 @@ class RunContext:
         await self.transition(AgentPhase.COMPLETED)
         # 原子提交点：终态快照先落库（重试），再置内存终态并发布终态事件
         await self._commit_terminal(TaskStatus.COMPLETED)
+        self.state.task.error_retryable = False
         self.state.set_status(TaskStatus.COMPLETED)
         await self._bus.publish(self.state.task.id, EventType.AGENT_COMPLETED, agent=self._role)
         payload: dict[str, Any] = {
@@ -173,7 +192,7 @@ class RunContext:
             payload["review_approved"] = self.state.review.approved
         await self._bus.publish(self.state.task.id, EventType.TASK_COMPLETED, payload=payload)
 
-    async def fail(self, reason: str) -> State:
+    async def fail(self, reason: str, *, retryable: bool = False) -> State:
         if self.state.task.status in TERMINAL_TASK_STATUSES:
             logger.warning(
                 "terminal state is immutable; failure ignored",
@@ -183,6 +202,7 @@ class RunContext:
             )
             return self.state
         self.state.error = reason
+        self.state.task.error_retryable = retryable
         await self.transition(AgentPhase.FAILED)
         await self._commit_terminal(TaskStatus.FAILED)
         self.state.set_status(TaskStatus.FAILED)
@@ -206,6 +226,13 @@ class RunContext:
                 status=self.state.task.status.value,
             )
             return
+        if not self.state._user_cancel_requested:
+            # 非用户主动取消（服务关闭 / 内部取消）：任务标记为 interrupted 并持久化，
+            # 不发布 task.cancelled 终态事件，允许后续 resume 继续。
+            await self._commit_status(TaskStatus.INTERRUPTED)
+            self.state.set_status(TaskStatus.INTERRUPTED)
+            self.state.phase = AgentPhase.PENDING
+            return
         await self._commit_terminal(TaskStatus.CANCELLED)
         self.state.set_status(TaskStatus.CANCELLED)
         self.state.phase = AgentPhase.CANCELLED
@@ -222,4 +249,5 @@ class RunContext:
             return await self.fail(str(exc))
         except Exception as exc:
             logger.exception("run failed", task_id=self.state.task.id)
-            return await self.fail(f"{type(exc).__name__}: {exc}")
+            retryable = isinstance(exc, (RetryableTaskError, ConnectionError, TimeoutError))
+            return await self.fail(f"{type(exc).__name__}: {exc}", retryable=retryable)

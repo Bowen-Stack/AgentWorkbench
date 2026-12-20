@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AgentEvent } from '../lib/types'
-import { useStreamStore } from './streamStore'
+import { MAX_STREAM_EVENTS, useStreamStore } from './streamStore'
 
-function event(seq: number, type = 'agent.step'): AgentEvent {
+function event(seq: number, type = 'agent.step', run?: number): AgentEvent {
   return {
     id: `e${seq}`,
     task_id: 't1',
@@ -10,6 +10,7 @@ function event(seq: number, type = 'agent.step'): AgentEvent {
     agent: 'supervisor',
     payload: {},
     seq,
+    run,
     ts: '2026-11-26T00:00:00Z',
   }
 }
@@ -63,6 +64,31 @@ describe('streamStore.append', () => {
     state().append([event(1, 'agent.completed')])
     expect(state().terminal).toBe(false)
   })
+
+  it('ignores a terminal event from an older run than the current one', () => {
+    state().reset(2)
+    state().append([event(1, 'task.completed', 1)])
+    expect(state().terminal).toBe(false)
+    state().append([event(2, 'agent.step', 2)])
+    expect(state().terminal).toBe(false)
+    state().append([event(3, 'task.completed', 2)])
+    expect(state().terminal).toBe(true)
+  })
+
+  it('treats legacy events without a run number as matching the current run', () => {
+    state().reset(2)
+    state().append([event(1, 'task.completed')])
+    expect(state().terminal).toBe(true)
+  })
+
+  it('caps the retained list so long runs do not grow memory or copy cost', () => {
+    const batch = Array.from({ length: MAX_STREAM_EVENTS + 500 }, (_, i) => event(i + 1))
+    state().append(batch)
+    expect(state().events).toHaveLength(MAX_STREAM_EVENTS)
+    expect(state().events[0].seq).toBe(501)
+    expect(state().events[state().events.length - 1].seq).toBe(MAX_STREAM_EVENTS + 500)
+    expect(state().lastSeq).toBe(MAX_STREAM_EVENTS + 500)
+  })
 })
 
 describe('streamStore connection lifecycle', () => {
@@ -76,12 +102,13 @@ describe('streamStore connection lifecycle', () => {
   it('reset clears events, seq, terminal and connection', () => {
     state().append([event(1, 'task.completed')])
     state().setConnection('closed')
-    state().reset()
+    state().reset(3)
     expect(state()).toMatchObject({
       connection: 'connecting',
       events: [],
       lastSeq: 0,
       terminal: false,
+      currentRun: 3,
     })
   })
 })

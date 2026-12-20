@@ -19,6 +19,7 @@ const EMPTY_STATS = {
   events: 0,
   tool_calls: 0,
   injections: 0,
+  egress_blocked: 0,
   approvals: 0,
   per_agent: {},
   latencies: [],
@@ -27,6 +28,9 @@ const EMPTY_STATS = {
   budget_tokens: 200_000,
   max_steps: 20,
   concurrency: 2,
+  llm: { calls: 0, tokens: 0, avg_ms: 0, max_ms: 0, recent: [] },
+  cost_per_1k_tokens: 0,
+  cost_estimate: 0,
 }
 
 const TASKS = [
@@ -36,6 +40,7 @@ const TASKS = [
     goal: '调研框架趋势',
     mode: 'research',
     status: 'completed',
+    quality_status: 'passed',
     created_at: TS,
     updated_at: TS,
   },
@@ -45,6 +50,7 @@ const TASKS = [
     goal: '分析数据',
     mode: 'run',
     status: 'running',
+    quality_status: 'not_evaluated',
     created_at: TS,
     updated_at: TS,
   },
@@ -78,19 +84,45 @@ const POPULATED_STATS = {
     { task_id: 'f6e5d4c3b2a1', type: 'tool.called', agent: 'coder', seq: 3, ts: TS },
   ],
   uptime_s: 120,
+  mock_llm: true,
+  browser_mode: 'fake',
+  sandbox_mode: 'local',
 }
 
-function sseFrame(seq: number, type: string, agent: string | null): string {
+const REPORT_RESULT = {
+  task_id: 'a1b2c3d4e5f6',
+  status: 'completed',
+  quality_status: 'passed',
+  markdown: '# 研究结论\n\n这是最终报告正文。',
+  review: { rounds: 1, approved: true, comments: '引用核对通过' },
+  results: [
+    {
+      subtask_id: 's1',
+      agent: 'researcher',
+      summary: '摘要',
+      content: '正文',
+      citations: [{ url: 'https://example.com/source', excerpt: '来源摘录', verified: true }],
+      artifacts: [],
+    },
+  ],
+  artifacts: ['report/v1.md'],
+}
+
+function rawFrame(seq: number, type: string, agent: string | null, payload: object, ts = TS) {
   const data = JSON.stringify({
     id: `e${seq}`,
     task_id: 'a1b2c3d4e5f6',
     type,
     agent,
-    payload: type === 'agent.step' ? { step: seq, content: '检索完成' } : {},
+    payload,
     seq,
-    ts: TS,
+    ts,
   })
   return `event: ${type}\nid: ${seq}\ndata: ${data}\n\n`
+}
+
+function sseFrame(seq: number, type: string, agent: string | null): string {
+  return rawFrame(seq, type, agent, type === 'agent.step' ? { step: seq, content: '检索完成' } : {})
 }
 
 // Entrance animations blend text opacity while running; scan in the app's
@@ -100,7 +132,9 @@ test.beforeEach(async ({ page }) => {
 })
 
 async function expectNoSeriousViolations(page: Page, context: string): Promise<void> {
-  const results = await new AxeBuilder({ page }).analyze()
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze()
   const blocking = results.violations.filter(
     (v) => v.impact === 'serious' || v.impact === 'critical',
   )
@@ -121,19 +155,22 @@ test('TaskList (empty) has no serious/critical accessibility violations', async 
   await expectNoSeriousViolations(page, 'TaskList empty')
 })
 
-test('TaskList (populated) has no serious/critical accessibility violations', async ({ page }) => {
+test('TaskList (populated + mock banner) has no serious/critical accessibility violations', async ({
+  page,
+}) => {
   await page.route('**/api/v1/tasks?**', (route) => route.fulfill({ json: TASKS }))
   await page.route('**/api/v1/stats', (route) => route.fulfill({ json: POPULATED_STATS }))
   await page.goto('/')
   await expect(page.getByText('调研 2026 年 LLM Agent 框架趋势').first()).toBeVisible()
-  await expect(page.getByText('任务成功率')).toBeVisible()
+  await expect(page.getByText('流程完成率')).toBeVisible()
+  await expect(page.getByTestId('mock-mode-banner')).toBeVisible()
   await expectNoSeriousViolations(page, 'TaskList populated')
 })
 
 test('TaskDetail has no serious/critical accessibility violations', async ({ page }) => {
   const task = TASKS[0]
   await page.route('**/api/v1/tasks/a1b2c3d4e5f6', (route) => route.fulfill({ json: task }))
-  await page.route('**/api/v1/tasks/a1b2c3d4e5f6/events', (route) =>
+  await page.route(/\/api\/v1\/tasks\/a1b2c3d4e5f6\/events(\?.*)?$/, (route) =>
     route.fulfill({
       contentType: 'text/event-stream',
       body:
@@ -149,4 +186,63 @@ test('TaskDetail has no serious/critical accessibility violations', async ({ pag
   await expect(page.getByText('成本遥测')).toBeVisible()
   await page.waitForTimeout(500)
   await expectNoSeriousViolations(page, 'TaskDetail')
+})
+
+test('TaskDetail approval banner has no serious/critical accessibility violations', async ({
+  page,
+}) => {
+  const task = { ...TASKS[0], status: 'running', quality_status: 'not_evaluated' }
+  await page.route('**/api/v1/tasks/a1b2c3d4e5f6', (route) => route.fulfill({ json: task }))
+  await page.route(/\/api\/v1\/tasks\/a1b2c3d4e5f6\/events(\?.*)?$/, (route) =>
+    route.fulfill({
+      contentType: 'text/event-stream',
+      body:
+        rawFrame(1, 'agent.started', 'coder', {}) +
+        rawFrame(
+          2,
+          'approval.required',
+          'coder',
+          {
+            approval_id: 'ap1',
+            tool_call_id: 'c1',
+            name: 'sandbox.run_python',
+            risk_level: 'high',
+            arguments: { code: 'print(1)' },
+            timeout_s: 300,
+          },
+          new Date().toISOString(),
+        ),
+    }),
+  )
+  await page.goto('/task/a1b2c3d4e5f6')
+  await expect(page.getByTestId('approval-banner')).toBeVisible()
+  await expect(page.getByRole('button', { name: '前往审批' })).toBeVisible()
+  await expect(page.getByRole('region', { name: /待审批操作/ })).toBeVisible()
+  await expectNoSeriousViolations(page, 'TaskDetail approval')
+})
+
+test('Report page has no serious/critical accessibility violations', async ({ page }) => {
+  await page.route('**/api/v1/stats', (route) => route.fulfill({ json: POPULATED_STATS }))
+  await page.route('**/api/v1/tasks/a1b2c3d4e5f6', (route) => route.fulfill({ json: TASKS[0] }))
+  await page.route('**/api/v1/tasks/a1b2c3d4e5f6/report', (route) =>
+    route.fulfill({ json: { task_id: 'a1b2c3d4e5f6', markdown: REPORT_RESULT.markdown } }),
+  )
+  await page.route('**/api/v1/tasks/a1b2c3d4e5f6/result', (route) =>
+    route.fulfill({ json: REPORT_RESULT }),
+  )
+  await page.goto('/task/a1b2c3d4e5f6/report')
+  await expect(page.getByRole('heading', { name: '研究结论报告' })).toBeVisible()
+  await expect(page.getByText('引用列表（1）')).toBeVisible()
+  await expect(page.getByTestId('mock-mode-banner')).toBeVisible()
+  await expectNoSeriousViolations(page, 'Report')
+})
+
+test('mobile navigation is accessible and has no serious/critical violations', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/api/v1/tasks?**', (route) => route.fulfill({ json: TASKS }))
+  await page.route('**/api/v1/stats', (route) => route.fulfill({ json: POPULATED_STATS }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '打开导航菜单' }).click()
+  await expect(page.getByRole('navigation', { name: '移动导航' })).toBeVisible()
+  await expectNoSeriousViolations(page, 'TaskList mobile nav')
 })

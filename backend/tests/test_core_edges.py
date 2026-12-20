@@ -14,7 +14,7 @@ import pytest
 from pydantic import BaseModel
 
 from agent_workbench.config import Settings
-from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.approval import ApprovalGate, _PendingApproval
 from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.loop import _COMPACT_MIN_MESSAGES, AgentRunner
 from agent_workbench.core.models import (
@@ -205,11 +205,13 @@ async def test_restore_skips_tasks_already_pending(tmp_path: Path) -> None:
     request = ApprovalRequest(task_id="t1", tool_call=ToolCall(name="edge.echo", arguments={}))
     store = FakeApprovalStore([request])
     gate = ApprovalGate(bus, timeout_s=30.0, store=store)
-    gate._pending["t1"] = (request, asyncio.get_running_loop().create_future())
+    gate._pending[request.id] = _PendingApproval(
+        "t1", request, asyncio.get_running_loop().create_future()
+    )
 
-    await gate.restore()
-    assert gate._pending["t1"][0] is request
-    assert len(gate._deadlines) == 0  # 已存在的任务未重建 deadline
+    await gate.restore(active_task_ids={"t1"})
+    assert gate._pending[request.id].request is request
+    assert len(gate._deadlines) == 0  # 已存在的审批未重建 deadline
 
 
 async def test_wait_pending_without_request_raises(tmp_path: Path) -> None:
@@ -227,11 +229,11 @@ async def test_decide_on_done_future_and_expired_deadline(tmp_path: Path) -> Non
 
     done = asyncio.get_running_loop().create_future()
     done.set_result("approved")
-    gate._pending["t1"] = (request, done)
+    gate._pending[request.id] = _PendingApproval("t1", request, done)
     assert gate.decide("t1", request.id, True) is False  # future.done() 分支
 
     pending = asyncio.get_running_loop().create_future()
-    gate._pending["t1"] = (request, pending)
+    gate._pending[request.id] = _PendingApproval("t1", request, pending)
     gate._deadlines[request.id] = 0.0  # 已过期
     assert gate.decide("t1", request.id, True) is False
     assert pending.result() == "timeout"
@@ -241,7 +243,9 @@ async def test_cleanup_task_removes_deadline_and_operator(tmp_path: Path) -> Non
     bus = MessageBus(tmp_path)
     gate = ApprovalGate(bus, timeout_s=30.0)
     request = ApprovalRequest(task_id="t1", tool_call=ToolCall(name="edge.echo"))
-    gate._pending["t1"] = (request, asyncio.get_running_loop().create_future())
+    gate._pending[request.id] = _PendingApproval(
+        "t1", request, asyncio.get_running_loop().create_future()
+    )
     gate._deadlines[request.id] = 999.0
     gate._operators[request.id] = "user"
 
@@ -394,7 +398,7 @@ def test_compaction_handles_empty_middle_and_many_excerpts(tmp_path: Path) -> No
     gate = ApprovalGate(bus, settings.approval_timeout_s)
     runner = AgentRunner(MockProvider(script=[]), _registry(), bus, settings, gate, "supervisor")
     state = _state(tmp_path)
-    state.steps = 100  # half_steps 为真，绕开 chars 阈值直接触发压缩
+    state.steps = 100  # AW3-25：步数过半不再单独触发压缩
 
     short = [
         Message(role="system", content="s"),
@@ -408,11 +412,11 @@ def test_compaction_handles_empty_middle_and_many_excerpts(tmp_path: Path) -> No
     assert len(short) >= _COMPACT_MIN_MESSAGES
     runner._COMPACT_TAIL_MESSAGES = 5  # type: ignore[attr-defined]
     runner._compress_messages(state, short)
-    assert len(short) == 7  # 中段为空，压缩直接返回
+    assert len(short) == 7  # 总字符未超阈值，即使步数过半也不压缩
 
     runner._COMPACT_TAIL_MESSAGES = 4  # type: ignore[attr-defined]
     long = [Message(role="system", content="s"), Message(role="user", content="u")]
-    long.extend(Message(role="assistant", content=f"m{i}") for i in range(20))
+    long.extend(Message(role="assistant", content=f"m{i}" + "x" * 100) for i in range(20))
     long.extend(Message(role="tool", content=f"tail{i}") for i in range(4))
     runner._compress_messages(state, long)
     summary = next(m.content for m in long if m.role == "system" and "compaction" in m.content)

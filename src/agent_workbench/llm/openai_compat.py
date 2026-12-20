@@ -6,7 +6,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import inspect
 import json
+from asyncio import timeout as _timeout
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
@@ -130,19 +133,32 @@ def _tool_calls_from_buf(
     return result
 
 
+async def _close_stream(stream: Any) -> None:
+    """关闭流式响应：兼容 close()/aclose() 同步或异步实现，错误不掩盖主异常."""
+    close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+    if close is None:
+        return
+    with contextlib.suppress(Exception):
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+
 class OpenAICompatibleProvider(LLMProvider):
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 -- provider 构造参数与配置一一对应
         self,
         api_key: str,
         model: str,
         base_url: str | None = None,
         protocol: Literal["native", "json"] = "native",
         stream_usage: Literal["auto", "on", "off"] = "auto",
+        timeout_s: float = 120.0,
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=2)
         self._model = model
         self._protocol = protocol
         self._stream_usage = stream_usage
+        self._timeout_s = timeout_s
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -177,8 +193,12 @@ class OpenAICompatibleProvider(LLMProvider):
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
     ) -> LLMResponse:
         kwargs, wire_to_internal = self._build_kwargs(messages, tools)
-        with span("llm.generate", model=self._model, protocol=self._protocol):
-            completion = await self._create(kwargs)
+        try:
+            async with _timeout(self._timeout_s):
+                with span("llm.generate", model=self._model, protocol=self._protocol):
+                    completion = await self._create(kwargs)
+        except TimeoutError as exc:
+            raise LLMUnavailableError(f"LLM call timed out after {self._timeout_s}s") from exc
         choice = completion.choices[0].message
         tokens = completion.usage.total_tokens if completion.usage else 0
         return _to_response(choice, tokens, self._protocol, wire_to_internal)
@@ -207,33 +227,44 @@ class OpenAICompatibleProvider(LLMProvider):
         tool_call_order: list[int] = []
         total_tokens = 0
 
-        with span("llm.generate_stream", model=self._model, protocol=self._protocol):
-            stream = await self._create_with_stream_fallback(kwargs)
-            async for chunk in stream:
-                if chunk.usage is not None and chunk.usage.total_tokens:
-                    total_tokens = chunk.usage.total_tokens
-                if not chunk.choices:
-                    continue
-                delta = chunk.choices[0].delta
-                text = getattr(delta, "content", None) or ""
-                if text:
-                    content_parts.append(text)
-                    if on_chunk is not None:
-                        await on_chunk(StreamChunk(delta=text, tokens=total_tokens))
-                for call in getattr(delta, "tool_calls", None) or []:
-                    index = call.index
-                    if index not in tool_call_buf:
-                        tool_call_buf[index] = {"id": call.id or "", "name": "", "arguments": ""}
-                        tool_call_order.append(index)
-                    if call.id:
-                        tool_call_buf[index]["id"] = call.id
-                    if getattr(call.function, "name", None):
-                        tool_call_buf[index]["name"] = call.function.name
-                    if getattr(call.function, "arguments", None):
-                        tool_call_buf[index]["arguments"] += call.function.arguments
+        try:
+            async with _timeout(self._timeout_s):
+                with span("llm.generate_stream", model=self._model, protocol=self._protocol):
+                    stream = await self._create_with_stream_fallback(kwargs)
+                    try:
+                        async for chunk in stream:
+                            if chunk.usage is not None and chunk.usage.total_tokens:
+                                total_tokens = chunk.usage.total_tokens
+                            if not chunk.choices:
+                                continue
+                            delta = chunk.choices[0].delta
+                            text = getattr(delta, "content", None) or ""
+                            if text:
+                                content_parts.append(text)
+                                if on_chunk is not None:
+                                    await on_chunk(StreamChunk(delta=text, tokens=total_tokens))
+                            for call in getattr(delta, "tool_calls", None) or []:
+                                index = call.index
+                                if index not in tool_call_buf:
+                                    tool_call_buf[index] = {
+                                        "id": call.id or "",
+                                        "name": "",
+                                        "arguments": "",
+                                    }
+                                    tool_call_order.append(index)
+                                if call.id:
+                                    tool_call_buf[index]["id"] = call.id
+                                if getattr(call.function, "name", None):
+                                    tool_call_buf[index]["name"] = call.function.name
+                                if getattr(call.function, "arguments", None):
+                                    tool_call_buf[index]["arguments"] += call.function.arguments
+                    finally:
+                        await _close_stream(stream)
 
-        if on_chunk is not None:
-            await on_chunk(StreamChunk(done=True, tokens=total_tokens))
+                if on_chunk is not None:
+                    await on_chunk(StreamChunk(done=True, tokens=total_tokens))
+        except TimeoutError as exc:
+            raise LLMUnavailableError(f"LLM call timed out after {self._timeout_s}s") from exc
 
         content = "".join(content_parts) or None
         tool_calls = _tool_calls_from_buf(tool_call_buf, tool_call_order, wire_to_internal)

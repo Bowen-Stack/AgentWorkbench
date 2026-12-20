@@ -8,17 +8,21 @@ from pathlib import Path
 
 import httpx
 
-from agent_workbench.core.models import Citation, QualityStatus, Result
+from agent_workbench.config import Settings
+from agent_workbench.core.models import Citation, LLMResponse, QualityStatus, Result, ToolCall
 from agent_workbench.eval.fixtures import serve_pages
-from agent_workbench.eval.golden import GOLDEN_SET, make_script
+from agent_workbench.eval.golden import GOLDEN_SET, GoldenTask, make_script
 from agent_workbench.eval.judge import OfflineJudge, verify_citations
 from agent_workbench.eval.runner import (
     CaseReport,
     cleanup_eval_artifacts,
     gate,
     localize_task,
+    run_case,
     run_offline,
 )
+from agent_workbench.eval.urls import citation_urls_match, normalize_citation_url
+from agent_workbench.llm.mock import MockProvider
 
 
 async def test_offline_golden_gate(tmp_path: Path) -> None:
@@ -151,6 +155,94 @@ def test_serve_pages_roundtrip() -> None:
         assert resp.status_code == 200
         assert "伺服内容" in resp.text
         assert httpx.get(f"{base}/missing").status_code == 404
+
+
+def test_serve_pages_ignores_query_parameters() -> None:
+    """AW-N2: a model may append query params when fetching a fixture page."""
+    with serve_pages({"https://example.com/x": "<p>伺服内容</p>"}) as base:
+        for query in ("?utm_source=model", "?a=1&b=2"):
+            resp = httpx.get(f"{base}/x{query}")
+            assert resp.status_code == 200
+            assert "伺服内容" in resp.text
+        assert httpx.get(f"{base}/missing?utm_source=model").status_code == 404
+
+
+def test_normalize_citation_url_contract() -> None:
+    """忽略查询参数/片段、协议与主机大小写、末尾斜杠；其他差异仍不匹配."""
+    assert (
+        normalize_citation_url("HTTPS://EXAMPLE.COM:8443/x/?utm=1#frag")
+        == "https://example.com:8443/x"
+    )
+    assert citation_urls_match("https://example.com/x/?a=1#f", "https://example.com/x")
+    assert citation_urls_match("https://example.com/", "https://example.com")
+    assert not citation_urls_match("https://example.com/y?a=1", "https://example.com/x")
+    assert not citation_urls_match("https://other.example/x?a=1", "https://example.com/x")
+    assert not citation_urls_match("http://example.com/x", "https://example.com/x")
+    assert not citation_urls_match("https://example.com/X", "https://example.com/x")
+
+
+def test_verify_citations_matches_fixture_page_ignoring_query_and_fragment() -> None:
+    task = GOLDEN_SET[0]
+    query_url = task.required_citations[0] + "?task_id=abc#section"
+    result = Result(
+        subtask_id="s1",
+        agent="researcher",
+        summary="s",
+        content="c",
+        citations=[
+            Citation(
+                url=query_url,
+                excerpt=(
+                    '<untrusted_source url="x">\n'
+                    "2026 年 LLM Agent 框架趋势：多 Agent 监督式协作\n"
+                    "</untrusted_source>"
+                ),
+            )
+        ],
+    )
+    assert verify_citations(task, [result]) == (1, 1)
+
+
+async def test_run_case_accepts_query_param_citation_for_required_url(tmp_path: Path) -> None:
+    """AW-N2 残留回归：引用 URL 带查询参数/片段仍计入必引 URL 成功判定."""
+    base_url = "https://example.com/x"
+    query_url = base_url + "?task_id=abc#section"
+    page = "<html><body><p>测试关键词与引用内容。</p></body></html>"
+    task = GoldenTask(
+        id="q-url",
+        goal="调研测试关键词",
+        pages={base_url: page, query_url: page},
+        required_keywords=["测试关键词"],
+        required_citations=[base_url],
+    )
+    plan = (
+        '{"subtasks": [{"id": "s1", "kind": "research", "description": "抓取", '
+        '"assignee": "researcher"}], "termination_criterion": "完成"}'
+    )
+    script = {
+        "supervisor": [
+            LLMResponse(content=plan, tokens=1),
+            LLMResponse(content=f"# 报告\n\n测试关键词。\n\n引用：{base_url}", tokens=1),
+        ],
+        "researcher": [
+            LLMResponse(
+                tool_calls=[ToolCall(name="browser.fetch_page", arguments={"url": query_url})],
+                tokens=1,
+            ),
+            LLMResponse(content="测试关键词结论", tokens=1),
+        ],
+    }
+    settings = Settings(
+        _env_file=None,
+        artifacts_dir=tmp_path / "q-url",
+        checkpoint_db=tmp_path / "q-url" / "ck.db",
+        llm_api_key=None,
+    )
+    report = await run_case(task, settings, MockProvider(by_role=script), OfflineJudge())
+    assert report.completed is True
+    assert report.quality_status is QualityStatus.PASSED
+    assert report.task_success is True
+    assert report.citations_verified == report.citations_total == 1
 
 
 def test_cleanup_eval_artifacts_retention(tmp_path: Path) -> None:

@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { Suspense, lazy, useEffect } from 'react'
+import { MotionConfig } from 'framer-motion'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { RunModeBanner } from './components/RunModeBanner'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER } from './lib/agents'
 import { api, ApiError } from './lib/api'
 import { NotFound } from './pages/NotFound'
@@ -69,7 +71,8 @@ function SignalStatus() {
   return (
     <span className="line-chip" role="status">
       <i style={{ background: color, width: 8, height: 8, borderRadius: 999 }} />
-      {label}
+      <span className="hidden sm:inline">{label}</span>
+      <span className="sr-only">{label}</span>
     </span>
   )
 }
@@ -94,18 +97,25 @@ function ScrollToHash() {
  */
 function Header() {
   const { pathname } = useLocation()
+  const [menuOpen, setMenuOpen] = useState(false)
   const onHome = pathname === '/'
+
   return (
     <header className="sticky top-0 z-30 border-b border-hud bg-paper/90 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-[1280px] items-center gap-6 px-5 py-3 lg:px-8">
-        <Link to="/" className="flex items-center gap-2.5" aria-label="AgentWorkbench 首页">
+      <div className="mx-auto flex max-w-[1280px] items-center gap-3 px-4 py-3 sm:gap-5 sm:px-5 lg:gap-6 lg:px-8">
+        <Link
+          to="/"
+          className="flex items-center gap-2.5"
+          aria-label="AgentWorkbench 首页"
+          onClick={() => setMenuOpen(false)}
+        >
           <Roundel />
           <b className="display text-base font-extrabold tracking-tight">
             agent<span className="text-brand">workbench</span>
           </b>
         </Link>
         <LineLegend />
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-2 sm:gap-3">
           <SignalStatus />
           <a
             href="https://github.com/Bowen-Stack"
@@ -116,16 +126,66 @@ function Header() {
             GitHub ↗
           </a>
           {onHome ? (
-            <a href="#console" className="btn">
+            <a
+              href="#console"
+              className="btn text-[12px] sm:text-[13px]"
+              onClick={() => setMenuOpen(false)}
+            >
               新建任务
             </a>
           ) : (
-            <Link to="/#console" className="btn">
+            <Link
+              to="/#console"
+              className="btn text-[12px] sm:text-[13px]"
+              onClick={() => setMenuOpen(false)}
+            >
               新建任务
             </Link>
           )}
+          <button
+            type="button"
+            className="btn ghost px-2.5 py-1.5 lg:hidden"
+            aria-expanded={menuOpen}
+            aria-controls="mobile-nav"
+            aria-label={menuOpen ? '关闭导航菜单' : '打开导航菜单'}
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            <span aria-hidden="true">{menuOpen ? '✕' : '☰'}</span>
+          </button>
         </div>
       </div>
+      {/* AW3-17: narrow screens get an expandable navigation entry. */}
+      {menuOpen && (
+        <nav
+          id="mobile-nav"
+          aria-label="移动导航"
+          className="border-t border-hud px-4 py-2 lg:hidden"
+        >
+          <ul className="flex flex-col">
+            {NAV.map((item) => (
+              <li key={item.href}>
+                {onHome ? (
+                  <a
+                    href={item.href}
+                    onClick={() => setMenuOpen(false)}
+                    className="block rounded-md px-3 py-2.5 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+                  >
+                    {item.label}
+                  </a>
+                ) : (
+                  <Link
+                    to={`/${item.href}`}
+                    onClick={() => setMenuOpen(false)}
+                    className="block rounded-md px-3 py-2.5 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+                  >
+                    {item.label}
+                  </Link>
+                )}
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
     </header>
   )
 }
@@ -159,45 +219,60 @@ function Rail() {
       )}
       <div className="mt-auto border-t border-hud pt-4">
         <p className="micro leading-5">
-          自研多 Agent
+          多 Agent 研究
           <br />
-          编排循环
+          与评测平台
         </p>
       </div>
     </nav>
   )
 }
 
+function Layout() {
+  const { pathname } = useLocation()
+  const onReport = /^\/task\/[^/]+\/report\/?$/.test(pathname)
+  return (
+    <div className="min-h-screen">
+      <Header />
+      {!onReport && (
+        <div className="sticky top-[57px] z-20">
+          <RunModeBanner />
+        </div>
+      )}
+      <div className="mx-auto flex max-w-[1280px]">
+        <Rail />
+        <main className="min-w-0 flex-1">
+          <ErrorBoundary>
+            <Suspense fallback={<p className="micro px-6 py-10">加载中…</p>}>
+              <Routes>
+                <Route path="/" element={<TaskList />} />
+                <Route path="/task/:id" element={<TaskDetail />} />
+                <Route path="/task/:id/report" element={<Report />} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
+        </main>
+      </div>
+      <footer className="border-t border-hud px-5 py-6 lg:px-8">
+        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-3">
+          <span className="micro">agentworkbench · 多 Agent 研究与评测平台</span>
+          <span className="micro">MIT 许可证 · 结论可回溯 · 高风险有人签字 · 运行可回放</span>
+        </div>
+      </footer>
+    </div>
+  )
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <ScrollToHash />
-        <div className="min-h-screen">
-          <Header />
-          <div className="mx-auto flex max-w-[1280px]">
-            <Rail />
-            <main className="min-w-0 flex-1">
-              <ErrorBoundary>
-                <Suspense fallback={<p className="micro px-6 py-10">加载中…</p>}>
-                  <Routes>
-                    <Route path="/" element={<TaskList />} />
-                    <Route path="/task/:id" element={<TaskDetail />} />
-                    <Route path="/task/:id/report" element={<Report />} />
-                    <Route path="*" element={<NotFound />} />
-                  </Routes>
-                </Suspense>
-              </ErrorBoundary>
-            </main>
-          </div>
-          <footer className="border-t border-hud px-5 py-6 lg:px-8">
-            <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-3">
-              <span className="micro">agentworkbench · Python 后端 + React 控制台</span>
-              <span className="micro">MIT 许可证 · 结论可回溯 · 高风险有人签字 · 运行可回放</span>
-            </div>
-          </footer>
-        </div>
-      </BrowserRouter>
+      <MotionConfig reducedMotion="user">
+        <BrowserRouter>
+          <ScrollToHash />
+          <Layout />
+        </BrowserRouter>
+      </MotionConfig>
     </QueryClientProvider>
   )
 }

@@ -2,6 +2,7 @@
 
 > 逐项对照 `src/agent_workbench/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
 > PLAN.md 附录 A 与 `ops/env/local.env.example`。
+> AgentWorkbench 定位为**多 Agent 研究与评测平台**：单实例部署、单用户口径，不支持用户自定义 Agent，没有多用户体系。
 
 ## 1. 环境要求
 
@@ -9,6 +10,7 @@
 - 可选：Docker daemon（禁网沙箱）、Playwright Chromium（`playwright install chromium`，真实浏览器模式）。
 - 缺少可选项时自动降级：无 daemon → docker 用例 skip（CI 有 daemon、预拉镜像且固定 digest）；
   本机无 chromium → 浏览器用例 skip（CI 安装 chromium，安全用例实际执行）。
+- 生产容器镜像（`Dockerfile`）已内置 Chromium 运行所需的系统依赖和浏览器；本地直接跑源码默认 `AW_BROWSER_MODE=fake`。
 
 ## 2. 本地跑通
 
@@ -23,25 +25,30 @@ agent-workbench research "调研目标"  # thin client，自动探活/拉起 API
 agent-workbench list               # 任务列表（含 interrupted，可 resume）
 agent-workbench cancel <task_id>   # 取消运行中任务
 agent-workbench approve <task_id> [--reject] [--approval-id ID]  # 人工签字（FUNC-13）
+agent-workbench gc [--retention-days N]  # 清理超期终态任务与产物目录
 python -m agent_workbench.eval                 # 离线评测；--nightly 需真实 key
 python docs/audit/probes.py        # 体检探针复跑
-python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
+python ops/stress_check.py         # 内存压力检查（只在专用实例上运行）
 ```
 
 启动日志会声明运行模式：`llm mode: real model`（带模型名与 base_url，**绝不打印 key**）
-或 `llm mode: mock (offline…)`；local 沙箱模式另有醒目降级警告。
+或 `llm mode: mock (offline…)`；local 沙箱模式另有醒目降级警告。前端在 `/api/v1/stats` 返回 `mock_llm=true`
+（或等价运行模式字段）时，会在页面顶部与报告页显示模拟模式提示条；字段缺失时不显示。
 
 ## 3. 配置链路（P0 FUNC-06/REL-05）
 
-- 加载顺序：OS 环境变量 > `ops/env/local.env` > `.env`（pydantic-settings，`AW_` 前缀）。
+- 加载顺序：**OS 环境变量 > `.env` > `ops/env/local.env`**（pydantic-settings，`AW_` 前缀；`model_config.env_file=("ops/env/local.env", ".env")`，后列文件覆盖前列文件，进程环境变量覆盖全部文件）。设置 `AW_ENV_FILE` 时改为只读取该文件。
 - **空值视为未设置**（示例文件里的 `AW_LLM_MODEL=` 不会把模型名变成空串）。
 - **未知 `AW_*` 变量拒绝启动**（extra=forbid）；拼错变量名会立刻报错而不是静默忽略。
 - 字段约束启动即校验：concurrency≥1、max_steps≥1、budget_tokens>0、端口 1–65535 等。
-- 配置了 `AW_LLM_API_KEY` 则 `AW_LLM_BASE_URL` 必须非空；key 以 SecretStr 存储，日志/repr 不泄露。
+- 配置了 `AW_LLM_API_KEY` 则 `AW_LLM_BASE_URL` 必须非空（anthropic provider 可用官方默认端点）；key 以 SecretStr 存储，日志/repr 不泄露。
 - 真实 key + `AW_SANDBOX_MODE=local` → 启动拒绝，除非 `AW_ALLOW_INSECURE_SANDBOX=true`。
+- 非回环绑定（`AW_API_HOST` 不是 `127.0.0.1`/`localhost`/`::1`）必须配 `AW_API_KEY`，否则启动拒绝；无 key 且未显式 `AW_ALLOW_MOCK=true` 时同样拒绝。
 - CLI `--env-file <path>` 覆盖 env 文件（经 `AW_ENV_FILE` 传递给自动拉起的 uvicorn 子进程）。
 
 ## 4. 环境变量全表（与 `src/agent_workbench/config.py` 的 `Settings` 一一对应）
+
+`ops/env/local.env.example` 覆盖下表除 `AW_ENV_FILE` 外的全部变量（示例中注释掉的条目为可选，取消注释即可生效）。
 
 | 变量 | 默认 | 约束/取值 | 说明 |
 |---|---|---|---|
@@ -53,10 +60,12 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_LLM_MODE | live | live\|record\|replay | 轨迹录制/离线回放 |
 | AW_LLM_REPLAY_FILE | artifacts/llm_replay.jsonl | 路径 | record/replay 轨迹文件 |
 | AW_LLM_STREAM_USAGE | auto | auto\|on\|off | 流式 usage 请求策略 |
+| AW_LLM_TIMEOUT_S | 120 | >0 | 单次模型调用总超时（含重试与流式读取），超时按模型不可用处理 |
 | AW_TOOL_PROTOCOL | native | native\|json | 工具调用双通道 |
 | AW_MAX_STEPS | 20 | ≥1 | 单 runner 步数上限 |
 | AW_RESEARCH_MAX_STEPS | 40 | ≥1 | 研究模式共享步数上限 |
 | AW_BUDGET_TOKENS | 200000 | >0 | token 预算 |
+| AW_BUDGET_RESERVATION_TOKENS | 1000 | ≥1 | 在途模型调用 token 预占估计（不超过剩余预算，结算多退少补） |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_MAX_CONCURRENT_TASKS | 4 | ≥1 | 全局同时运行的任务上限，超出在信号量上排队 |
 | AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复的单 IP 每分钟上限，超出 429 + Retry-After |
@@ -65,14 +74,14 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
 | AW_REPLAN_MAX_ROUNDS | 0 | 0–3 | 规划失败→受限重规划次数上限；0=关闭。评审未通过时带评审意见重规划，已完成子任务 id 语义锁定，轮次进 checkpoint |
 | AW_TOOL_RESULT_MAX_CHARS | 8000 | >0 | 单条工具结果进入上下文的字符预算 |
-| AW_CONTEXT_MAX_CHARS | 60000 | >1000 | 滚动上下文压缩阈值：历史总字符超限（或步数过半）时保首尾、摘要中间 |
-| AW_BROWSER_MODE | fake | fake\|playwright | 浏览器实现 |
+| AW_CONTEXT_MAX_CHARS | 60000 | >1000 | 滚动上下文压缩阈值：历史总字符超限时保首尾、摘要中间 |
+| AW_BROWSER_MODE | fake | fake\|playwright | 浏览器实现；本地默认 fake，compose 生产默认 playwright |
 | AW_BROWSER_HEADLESS | true | bool | 无头 |
 | AW_BROWSER_MAX_CONTENT_CHARS | 20000 | >0 | 抓取正文截断 |
 | AW_BROWSER_DOMAIN_ALLOWLIST | "" | 逗号分隔域 | 空=不限；子域后缀匹配 |
 | AW_BROWSER_ALLOWED_PORTS | 80,443 | 逗号分隔端口 | 浏览器出网端口白名单；默认只放行标准 Web 端口，端口校验先于 DNS |
 | AW_SANDBOX_MODE | docker | docker\|local | local 无隔离（见 SECURITY） |
-| AW_SANDBOX_IMAGE | python:3.12-slim | | 沙箱镜像；生产建议 @sha256 digest |
+| AW_SANDBOX_IMAGE | python:3.12-slim | | 沙箱镜像；生产建议 @sha256 digest；compose 启动前默认预下载 |
 | AW_SANDBOX_MEM_LIMIT | 512m | | docker 内存上限 |
 | AW_SANDBOX_TIMEOUT_S | 120 | ≥1 | 沙箱超时 |
 | AW_ALLOW_INSECURE_SANDBOX | false | bool | 显式豁免真实 key+local 拒绝 |
@@ -80,16 +89,17 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 | AW_SKILLS_DIR | "" | 路径 | Skill 目录（空=不加载） |
 | AW_ARTIFACTS_DIR | artifacts | 路径 | 产物根；相对路径相对仓库根解析为绝对路径 |
 | AW_CHECKPOINT_DB | artifacts/checkpoints.db | 路径 | checkpoint 数据库 |
-| AW_STATE_DB | artifacts/workbench.db | 路径 | 任务/事件持久化库（WAL + schema 版本） |
+| AW_STATE_DB | artifacts/workbench.db | 路径 | 任务/事件/长期记忆持久化库（WAL + schema 版本） |
 | AW_HISTORY_LIMIT | 500 | ≥1 | 总线每任务内存历史窗口 |
+| AW_HISTORY_MAX_TASKS | 512 | ≥1 | 总线保留事件窗口的任务数上限（超出按 LRU 驱逐，回放走 EventStore） |
 | AW_SSE_QUEUE_SIZE | 256 | ≥1 | SSE 订阅队列上限，溢出丢最旧 |
-| AW_RETENTION_DAYS | 30 | ≥1 | 终态任务与产物保留天数（gc 清理） |
-| AW_MEMORY_MAX_ITEMS | 500 | ≥1 | 长期记忆单命名空间条数上限，超出淘汰最旧 |
+| AW_RETENTION_DAYS | 30 | ≥1 | 终态任务与产物保留天数（周期 gc 清理，应用启动后延迟 1 分钟首跑，之后每小时） |
+| AW_MEMORY_MAX_ITEMS | 500 | ≥1 | 长期记忆单命名空间条数上限，超出淘汰最旧（当前应用为单共享命名空间，无用户体系） |
 | AW_MEMORY_TTL_DAYS | 90 | ≥1 | 长期记忆条目存活天数，过期不参与检索 |
 | AW_COST_PER_1K_TOKENS | 0.0 | ≥0 | 成本估算单价（0=不估算） |
 | AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY |
 | AW_API_PORT | 8000 | 1–65535 | |
-| AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填 |
+| AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填；单密钥，无多用户 |
 | AW_EXTRA_TRUSTED_HOSTS | "" | 逗号分隔 Host | 额外 TrustedHost 白名单；测试基建注入 test/testserver，生产默认不含 |
 | AW_LOG_LEVEL | INFO | | 日志级别 |
 | AW_OTEL_ENABLED | false | bool | OTel 追踪开关 |
@@ -101,28 +111,119 @@ python ops/stress_check.py         # P2 压力门禁：内存回落 + stats P95
 ## 5. 部署
 
 - 开发机双进程：uvicorn + vite dev（代理 /api）。
-- 单镜像（HYG-03）：`docker build -t agent-workbench .`。镜像内 `AW_API_HOST=0.0.0.0`
-  与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY`**（见 C-G-001）；不设置会拒绝启动。
+- 单镜像（HYG-03）：`docker build -t agent-workbench .`。镜像构建包含前端构建、Python 依赖安装、
+  Chromium 及其系统依赖安装（构建期需要联网下载约 300MB 浏览器文件；若基础镜像缺少 `libatomic1` 会先安装）。
+  镜像内 `AW_API_HOST=0.0.0.0` 与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY`**（见 C-G-001）；不设置会拒绝启动。
   同时对外绑定默认拒绝「无 LLM key 启动」：必须提供 `AW_LLM_API_KEY` + `AW_LLM_BASE_URL`，
   或在明确接受离线脚本响应时显式设置 `AW_ALLOW_MOCK=true`。
-- Compose（推荐）：`docker compose -f ops/docker-compose.yml up -d`。编排包含
-  `sandbox-daemon`（rootless dind，仅内部 `aw-sandbox` 网络可达，不发布端口），
-  app 保持非 root 且不挂载宿主机 Docker socket；沙箱代码/产物经 put_archive/get_archive
-  传输。`AW_SANDBOX_IMAGE` 同时约束 app 与预热服务；生产建议固定 digest。
+- Compose（推荐）：`AW_API_KEY=... docker compose -f ops/docker-compose.yml up -d`。
+- **沙箱镜像默认预下载**：`sandbox-image` 服务不再使用可选 profile，`docker compose up` 默认会先启动它，
+  通过内部 `tcp://sandbox-daemon:2375` 拉取 `${AW_SANDBOX_IMAGE:-python:3.12-slim}`；`app` 通过
+  `depends_on: sandbox-image: condition: service_completed_successfully` 等待拉取成功后再启动。
+  拉取失败时该容器以非零退出，`app` 不会在缺失镜像的 daemon 上启动。
+- **真实浏览器默认开启**：compose 中 `AW_BROWSER_MODE` 默认为 `playwright`、`AW_BROWSER_HEADLESS` 默认为 `true`，
+  使用镜像内置 Chromium；本地直接运行（不经 compose）默认仍为 `fake`，可用 `AW_BROWSER_MODE=playwright` 切换。
+- **编排与网络**：`sandbox-daemon`（rootless dind，仅内部 `aw-sandbox` 网络可达，不发布端口），
+  app 保持非 root 且不挂载宿主机 Docker socket；沙箱代码/产物经 put_archive/get_archive 传输。
+  `AW_SANDBOX_IMAGE` 同时约束 app 与预热/预下载服务；生产建议固定 digest。
   rootless daemon 不继承宿主机 Docker 的 registry mirror；如部署网络需要镜像站，可在
   `docker compose up` 时显式设置 Compose 专用 `AW_SANDBOX_REGISTRY_MIRROR=https://…/`。
   它不是应用 `Settings` 字段，不应写入应用 env 文件；默认不配置任何第三方镜像站。
+- **应用镜像标签**：`image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.2}` 与 `pyproject.toml` 版本保持一致。
+- **资源与日志上限**：
+
+  | 服务 | mem_limit | cpus | pids_limit | 日志轮转 |
+  |---|---|---|---|---|
+  | `app` | 1g | 1.0 | 512 | json-file，10m × 3 |
+  | `sandbox-daemon` | 3g | 2.0 | 2048 | json-file，10m × 3 |
+  | `sandbox-image` | 512m | 1.0 | 256 | json-file，5m × 2 |
+
+  单个代码沙箱容器另有 `AW_SANDBOX_MEM_LIMIT=512m`、0.5 CPU、pids 128 的硬上限。
+  调整并发（`AW_MAX_CONCURRENT_TASKS`）或沙箱内存时，需保证 `daemon` 限额大于并发沙箱内存之和加 daemon 自身开销。
 - 常用命令收纳于 Makefile（install/dev/test/lint/format/typecheck/coverage/e2e/size/build/image/eval/probes）；
   Node 版本见 `.nvmrc`。
+- 校验编排文件（不启动服务）：`AW_API_KEY=dummy docker compose -f ops/docker-compose.yml config -q`。
 
-## 6. 排障
+## 6. 备份与恢复
+
+当前是单实例 + SQLite 架构，数据都在 `artifacts/`（compose 中挂载到命名卷 `aw-artifacts`，默认卷名形如
+`ops_aw-artifacts`，以 `docker volume ls` 为准）与磁盘产物目录中，包含：
+
+- `workbench.db`（任务、事件、审批、长期记忆；WAL 模式，运行时伴随 `-wal` / `-shm`）；
+- `checkpoints.db`（任务 checkpoint）；
+- `{task_id}/trace.jsonl`、`{task_id}/research/`、`{task_id}/report/` 等任务产物与报告版本。
+
+**建议的冷备份（一致性好）**：先停止 `app`，再打包数据卷，最后启动。SQLite 的 WAL 文件必须与主库一起快照，
+不要只复制 `.db` 文件而漏掉 `-wal`。
+
+```bash
+# 1) 停止应用（避免写入中快照；daemon 可保留）
+docker compose -f ops/docker-compose.yml stop app
+# 2) 备份数据卷内容（卷名以 docker volume ls 输出为准）
+docker run --rm -v ops_aw-artifacts:/data:ro -v "$PWD/backup:/backup" alpine \
+  sh -c 'tar czf /backup/aw-artifacts-$(date +%Y%m%d-%H%M%S).tgz -C /data .'
+# 3) 恢复启动
+docker compose -f ops/docker-compose.yml start app
+```
+
+**恢复**：
+
+```bash
+docker compose -f ops/docker-compose.yml stop app
+docker run --rm -v ops_aw-artifacts:/data -v "$PWD/backup:/backup" alpine \
+  sh -c 'rm -rf /data/* && tar xzf /backup/aw-artifacts-YYYYMMDD-HHMMSS.tgz -C /data'
+docker compose -f ops/docker-compose.yml start app
+# 检查 /readyz 与任务列表；已验证的备份应先在隔离实例恢复演练
+```
+
+说明：
+
+- `sandbox-daemon` 的数据卷只缓存沙箱镜像，丢失后重新执行 `sandbox-image` 预下载即可，不需要备份；
+- 手动删除单个终态任务会清除数据库行与内存状态，但任务产物目录保留到周期 gc；因此**只恢复数据库会缺少产物**，需要整卷一起备份/恢复；
+- `AW_RETENTION_DAYS`（默认 30 天）的周期 gc 会删除超期终态任务的数据库记录与对应 `{task_id}/` 目录；长期记忆条目由 `AW_MEMORY_MAX_ITEMS` / `AW_MEMORY_TTL_DAYS` 独立治理；
+- 目前没有内置在线热备命令，也没有导出/导入 API；备份由运维在应用停止窗口执行。
+
+## 7. 日志保留
+
+- `app` 与 `sandbox-daemon` 的容器日志使用 `json-file` 驱动，单文件上限 10MB、最多 3 个（约 30MB/服务）；
+  `sandbox-image` 为 5MB × 2。超过后 Docker 自动轮转，避免日志无限写满磁盘。
+- 应用使用 structlog 写结构化日志到容器 stdout/stderr；启动日志只打印数据目录名与运行模式，不打印 API key。
+- 本地 `scripts/start-dev.ps1` 启动的进程日志与 pid 写入仓库 `logs/`（已 gitignore），不自动轮转，长期开发使用请手动清理。
+- 事件/轨迹不是日志：`{task_id}/trace.jsonl` 与事件表是审计数据，大小不受日志轮转约束；当前没有单文件大小上限，
+  随 `AW_RETENTION_DAYS` 定期清理；如需限制磁盘占用，请缩短 `AW_RETENTION_DAYS` 并在宿主机监控 `artifacts` 卷用量。
+- OpenTelemetry 追踪可通过 `AW_OTEL_ENABLED` / `AW_OTEL_ENDPOINT` 导出，是否保留由外部追踪后端决定。
+
+## 8. 生产部署安全基线
+
+| 项 | 要求 | 原因 / 配置 |
+|---|---|---|
+| API key（强制） | 必须显式设置 `AW_API_KEY`（即使绑定在 `127.0.0.1` 由反向代理转发也要设置） | 配置后 `/api/*` 与 `/metrics` 才要求认证；不要把未认证服务直接暴露到公网；单密钥不是多用户认证 |
+| 关闭模拟模式 | `AW_ALLOW_MOCK=false`，配置真实 `AW_LLM_API_KEY` + `AW_LLM_BASE_URL` | 防止对外服务静默返回脚本化演示数据；模拟模式只用于本地回环或演示 |
+| 真实浏览器 | `AW_BROWSER_MODE=playwright`（compose 默认），`AW_BROWSER_HEADLESS=true` | 生产默认真实抓取；镜像已安装 Chromium 与系统依赖 |
+| 浏览器出网限制 | 配置 `AW_BROWSER_DOMAIN_ALLOWLIST`，保持 `AW_BROWSER_ALLOWED_PORTS=80,443` | 域白名单 + 端口白名单 + 固定出口代理；留空域白名单等于不限制域 |
+| 沙箱模式与镜像 | `AW_SANDBOX_MODE=docker`，不要设置 `AW_ALLOW_INSECURE_SANDBOX=true`；`AW_SANDBOX_IMAGE` 固定 `@sha256:` digest | 代码执行必须隔离；compose 启动前默认预下载沙箱镜像，避免运行期拉取失败 |
+| 审批 | `AW_APPROVAL_TIMEOUT_S=300`，`AW_APPROVAL_TIMEOUT_ACTION=fail` | 高风险动作 fail-closed |
+| 网络暴露 | 宿主机仅发布到 `127.0.0.1:8000`，由反向代理终止 TLS 并转发；显式配置 `AW_EXTRA_TRUSTED_HOSTS`（如代理域名） | 应用自身不做账号体系与 TLS；`TrustedHostMiddleware` 默认只信任绑定地址/localhost/127.0.0.1 |
+| 资源与日志 | 保持 compose 中的 mem/CPU/pids 上限与日志轮转 | 防止单实例被并发任务或大日志拖垮 |
+| 数据备份 | 定期按第 6 节冷备 `aw-artifacts` 卷并演练恢复 | SQLite 单实例数据无内置副本 |
+| 数据保留 | 设置 `AW_RETENTION_DAYS`（默认 30），按合规要求调整 | 周期 gc 清理超期终态任务与产物 |
+| 单实例 | 只运行一个 `app` 副本 | 任务表/总线在进程内存中，SQLite 单写者；多副本会出现状态不一致 |
+
+## 9. 排障
 
 | 现象 | 原因与处置 |
 |---|---|
-| 填了 key 仍走 mock | P0 前 env 文件不加载；现在确认文件在 `ops/env/local.env` 或 `.env`，看启动日志模式声明 |
+| 填了 key 仍走 mock | 确认文件在 `ops/env/local.env` 或 `.env`（优先级 `.env` > `ops/env/local.env`，OS 环境变量最高），看启动日志模式声明；检查是否设置了 `AW_LLM_MODE=replay` |
 | 启动报 extra_forbidden | env 文件里有未知 `AW_*` 变量（拼错或已删除的死配置） |
-| 启动报 local sandbox refused | 真实 key + local 沙箱被拒；改 docker 或显式豁免 |
-| SSE 返回 400 | Last-Event-ID / after 非法（非整数或负数） |
+| 启动报 local sandbox refused | 真实 key + local 沙箱被拒；改 docker 或显式豁免（生产不应豁免） |
+| 启动报 AW_API_KEY must be set | 绑定到非回环地址或 compose 设置了 `AW_API_HOST=0.0.0.0`，需提供 `AW_API_KEY` |
+| SSE 返回 400 | Last-Event-ID / after 非法（非整数或负数）；404/401 时前端停止重连并展示对应状态 |
 | 任务一直 running（旧版本） | P0 前 REL-01 缺陷；现在任何异常都落终态，看 task.failed 的 error |
+| 浏览器工具报 UrlBlockedError | URL 策略拦截：非 http/https、内网/保留地址、端口不在 `AW_BROWSER_ALLOWED_PORTS`、或不在 `AW_BROWSER_DOMAIN_ALLOWLIST`；见 SECURITY.md L2 |
+| 浏览器启动失败（playwright 模式） | 确认 `AW_BROWSER_MODE=playwright` 时 Chromium 已安装：本地执行 `python -m playwright install --with-deps chromium`；镜像内 `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright` 已内置；以 `awb` 用户运行时需 `/ms-playwright` 可读 |
+| 沙箱执行失败：镜像不存在或下载失败 | 观察 `docker compose -f ops/docker-compose.yml logs sandbox-image`（拉取命令的退出码与报错）：检查 `AW_SANDBOX_IMAGE` 拼写、registry 网络或 `AW_SANDBOX_REGISTRY_MIRROR`；重新执行 `docker compose -f ops/docker-compose.yml run --rm sandbox-image` 验证；必要时手动 `docker compose -f ops/docker-compose.yml up sandbox-image`。**当前后端把 `ImageNotFound`/拉取失败与 daemon 不可用都统一映射为 `Docker sandbox is unavailable`，若需从错误文案直接区分需要后端按异常类型拆分（已列入后端配合事项）** |
+| 沙箱执行失败：沙箱服务不可用 | 检查 `docker compose ps sandbox-daemon` 是否 healthy、`docker compose logs sandbox-daemon` 是否有 rootlesskit/dockerd 报错；确认 app 容器内 `DOCKER_HOST=tcp://sandbox-daemon:2375` 可达且未手动停止 daemon。同样需要后端区分错误文案时对照上述日志判断 |
 | CI docker 用例 ImageNotFound | runner 需预拉 `python:3.12-slim`（ci.yml 已含 pull 步骤） |
-| 浏览器工具报 UrlBlockedError | URL 策略拦截：非 http/https、内网/保留地址、或不在白名单；见 SECURITY.md L2 |
+| 报告页提示「报告尚未生成」 | 任务未完成或报告未定稿（后端返回 404）；等待任务完成或在任务详情页续跑 |
+| 页面提示「模拟模式」 | 后端运行在 MockProvider：配置真实 `AW_LLM_API_KEY`/`AW_LLM_BASE_URL` 并重启；这是预期提示，不是前端故障 |
+| 端到端测试连到本机服务或失败 | `npm run test:e2e` 已改为独立端口（默认后端 18080、前端 15173）、临时数据目录、MockProvider 与假浏览器且 `reuseExistingServer=false`；可用 `AW_E2E_BACKEND_PORT` / `AW_E2E_FRONTEND_PORT` 避让端口冲突 |

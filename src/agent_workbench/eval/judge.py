@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from agent_workbench.core.models import AgentEvent, Message, Result
 from agent_workbench.eval.golden import GoldenTask
+from agent_workbench.eval.urls import normalize_citation_url
 from agent_workbench.llm.provider import LLMProvider, extract_json_object
 from agent_workbench.security.sanitize import sanitize_html
 
@@ -60,10 +61,11 @@ def verify_citations(
 ) -> tuple[int, int]:
     verified = 0
     total = 0
+    pages = {normalize_citation_url(url): html for url, html in task.pages.items()}
     for result in results:
         for citation in result.citations:
             total += 1
-            page = task.pages.get(citation.url)
+            page = pages.get(normalize_citation_url(citation.url))
             if page is None:
                 continue
             text = _normalize_ws(sanitize_html(page, max_chars))

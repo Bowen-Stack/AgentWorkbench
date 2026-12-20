@@ -5,7 +5,7 @@
 # 代码与产物经 docker put_archive/get_archive 传输，不依赖 daemon 可见的宿主机路径。
 services:
   app:
-    image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.1}
+    image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.2}
     build:
       context: ..
       dockerfile: Dockerfile
@@ -22,6 +22,8 @@ services:
       AW_SANDBOX_MODE: docker
       # 两个服务必须使用同一镜像变量，预热与实际执行保持一致（C-E-007）
       AW_SANDBOX_IMAGE: ${AW_SANDBOX_IMAGE:-python:3.12-slim}
+      AW_SANDBOX_MEM_LIMIT: ${AW_SANDBOX_MEM_LIMIT:-512m}
+      AW_SANDBOX_TIMEOUT_S: ${AW_SANDBOX_TIMEOUT_S:-120}
       DOCKER_HOST: tcp://sandbox-daemon:2375
       AW_ARTIFACTS_DIR: /app/artifacts
       AW_CHECKPOINT_DB: /app/artifacts/checkpoints.db
@@ -39,10 +41,27 @@ services:
       AW_LLM_PROVIDER: ${AW_LLM_PROVIDER:-}
       AW_TOOL_PROTOCOL: ${AW_TOOL_PROTOCOL:-native}
       AW_ALLOW_MOCK: ${AW_ALLOW_MOCK:-false}
+      # 生产部署默认使用真实浏览器（镜像内置 Chromium）；本地开发不经过 compose，
+      # 仍由 Settings/config 默认走 fake。
+      AW_BROWSER_MODE: ${AW_BROWSER_MODE:-playwright}
+      AW_BROWSER_HEADLESS: ${AW_BROWSER_HEADLESS:-true}
+      AW_BROWSER_DOMAIN_ALLOWLIST: ${AW_BROWSER_DOMAIN_ALLOWLIST:-}
     depends_on:
       sandbox-daemon:
         condition: service_healthy
+      sandbox-image:
+        # 默认先拉取沙箱镜像，应用启动前镜像已存在（AW-N1）。
+        condition: service_completed_successfully
     restart: unless-stopped
+    # 资源与日志上限，避免单实例容器占满宿主机或被无限日志写满磁盘。
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   sandbox-daemon:
     image: docker:28-dind-rootless
@@ -82,8 +101,16 @@ services:
       retries: 30
       start_period: 30s
     restart: unless-stopped
+    mem_limit: 3g
+    cpus: 2.0
+    pids_limit: 2048
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
-  # 可选预热：在 rootless daemon 内拉取与实际执行相同的镜像。
+  # 默认预下载：在 rootless daemon 内拉取与实际执行相同的镜像，app 等它成功后再启动。
   sandbox-image:
     image: docker:28-cli
     command: ["docker", "pull", "${AW_SANDBOX_IMAGE:-python:3.12-slim}"]
@@ -93,9 +120,17 @@ services:
     depends_on:
       sandbox-daemon:
         condition: service_healthy
-    profiles: ["warmup"]
+    restart: "no"
     networks:
       - aw-sandbox
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
 
 networks:
   aw-sandbox: {}

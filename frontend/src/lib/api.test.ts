@@ -116,6 +116,35 @@ describe('api endpoints', () => {
     await expect(api.getReport('t1')).resolves.toEqual(report)
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/tasks/t1/report')
   })
+
+  it('GETs the structured result payload', async () => {
+    const result = {
+      task_id: 't1',
+      status: 'completed',
+      quality_status: 'passed',
+      markdown: '# Report',
+      review: null,
+      results: [],
+      artifacts: [],
+    }
+    const fetchMock = stubFetch(jsonResponse(result))
+    await expect(api.getResult('t1')).resolves.toEqual(result)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/tasks/t1/result')
+  })
+
+  it('fetches the trace as text with auth headers', async () => {
+    sessionStorage.setItem('aw-api-key', 'secret-key')
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => '{"seq":1}\n',
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(api.getTraceText('t1')).resolves.toBe('{"seq":1}\n')
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/tasks/t1/trace', {
+      headers: { 'x-api-key': 'secret-key' },
+    })
+  })
 })
 
 describe('api key auth (401)', () => {

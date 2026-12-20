@@ -2,11 +2,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { CountUp, Reveal } from '../components/motion'
+import { RuntimeModeReadout } from '../components/RunModeBanner'
 import { LatencyTicks, StatusIcon, TrackBar } from '../components/transit'
 import { TransitDiagram } from '../components/TransitDiagram'
+import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER, AGENT_TEXT_COLORS } from '../lib/agents'
 import { ApiError, api, resetApiKeyPrompt } from '../lib/api'
+import { extractRuntimeModes } from '../lib/runtimeMode'
 import type { TaskMode, TaskStatus } from '../lib/types'
+import { isDeletableStatus } from '../lib/types'
 
 const STATUS_COLOR: Record<TaskStatus, string> = {
   pending: '#93A3BE',
@@ -26,7 +30,13 @@ const STATUS_LABEL: Record<TaskStatus, string> = {
   interrupted: '已中断',
 }
 
-const FILTERS = ['全部', '调研', '代码', '已完成'] as const
+const FILTER_OPTIONS = [
+  { key: 'all', label: '全部' },
+  { key: 'research', label: '多 Agent (research)' },
+  { key: 'run', label: '单 Agent (run)' },
+  { key: 'completed', label: '已完成' },
+] as const
+type FilterKey = (typeof FILTER_OPTIONS)[number]['key']
 
 function StatusMark({ status }: { status: TaskStatus }) {
   return (
@@ -38,12 +48,14 @@ function StatusMark({ status }: { status: TaskStatus }) {
 }
 
 export function TaskList() {
+  useDocumentTitle('线网总览')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [goal, setGoal] = useState('')
   const [mode, setMode] = useState<TaskMode>('research')
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>('全部')
+  const [filter, setFilter] = useState<FilterKey>('all')
   const [sortDesc, setSortDesc] = useState(true)
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const pageSize = 50
   const [page, setPage] = useState(0)
 
@@ -54,17 +66,37 @@ export function TaskList() {
   })
   const stats = useQuery({ queryKey: ['stats'], queryFn: api.getStats, refetchInterval: 2000 })
 
+  // AW: creating a task starts it immediately so the user lands on a running task
+  // instead of a pending screen. A start failure is carried to the detail page.
   const create = useMutation({
-    mutationFn: (preset?: { goal: string; mode: TaskMode }) => {
+    mutationFn: async (preset?: { goal: string; mode: TaskMode }) => {
       const g = preset?.goal ?? goal
       const m = preset?.mode ?? mode
-      return api.createTask({ title: g.slice(0, 50), goal: g, mode: m })
+      const task = await api.createTask({ title: g.slice(0, 50), goal: g, mode: m })
+      try {
+        await api.startTask(task.id)
+        return { task, startError: null as string | null }
+      } catch (exc) {
+        return {
+          task,
+          startError: exc instanceof Error ? exc.message : String(exc),
+        }
+      }
     },
-    onSuccess: (task) => {
+    onSuccess: ({ task, startError }) => {
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
       void queryClient.invalidateQueries({ queryKey: ['stats'] })
       setGoal('')
-      navigate(`/task/${task.id}`)
+      navigate(`/task/${task.id}`, startError ? { state: { startError } } : undefined)
+    },
+  })
+
+  const remove = useMutation({
+    mutationFn: (taskId: string) => api.deleteTask(taskId),
+    onSuccess: () => {
+      setConfirmDelete(null)
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['stats'] })
     },
   })
 
@@ -86,10 +118,16 @@ export function TaskList() {
   }, [all, sortDesc])
 
   const filtered = useMemo(() => {
-    if (filter === '全部') return sorted
-    if (filter === '已完成') return sorted.filter((t) => t.status === 'completed')
-    if (filter === '调研') return sorted.filter((t) => t.mode === 'research')
-    return sorted.filter((t) => t.mode === 'run')
+    switch (filter) {
+      case 'completed':
+        return sorted.filter((t) => t.status === 'completed')
+      case 'research':
+        return sorted.filter((t) => t.mode === 'research')
+      case 'run':
+        return sorted.filter((t) => t.mode === 'run')
+      default:
+        return sorted
+    }
   }, [sorted, filter])
 
   const hasMore = all.length === pageSize
@@ -152,11 +190,12 @@ export function TaskList() {
             <div className="flex items-center justify-between">
               <h2 className="display text-sm font-bold">编排行车图</h2>
               <span className="micro">
-                {running ? '实时 · 列车随事件移动' : '机制示意 · 详情见任务'}
+                {running ? '多 Agent 研究模式 · 实时' : '多 Agent 研究模式 · 机制示意'}
               </span>
             </div>
             <TransitDiagram
               className="mt-1"
+              mode="research"
               progress={homeProgress}
               running={running}
               showTrain={running}
@@ -178,8 +217,8 @@ export function TaskList() {
               <div className="mt-3 space-y-3">
                 <div className="flex items-end justify-between border-b border-hud pb-3">
                   <div>
-                    <p className="micro">任务成功率</p>
-                    <p className="mt-0.5 text-[11px] text-muted">任务完成比例 · 非模型准确率</p>
+                    <p className="micro">流程完成率</p>
+                    <p className="mt-0.5 text-[11px] text-muted">执行轴完成比例 · 不等于评审通过</p>
                   </div>
                   <span className="display text-3xl font-extrabold leading-none">
                     <CountUp value={successRate} suffix="%" decimals={1} />
@@ -212,6 +251,7 @@ export function TaskList() {
                   {s.tokens.toLocaleString()} / {s.budget_tokens.toLocaleString()} tokens ·{' '}
                   {s.events} 事件
                 </p>
+                <RuntimeModeReadout modes={extractRuntimeModes(s)} />
               </div>
             ) : (
               <div className="grid h-[calc(100%-2rem)] place-items-center py-8">
@@ -229,25 +269,31 @@ export function TaskList() {
         <div id="tasks" className="order-1 mt-4 scroll-mt-20 lg:order-2 lg:mt-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="micro mr-1">筛选</span>
-            {FILTERS.map((item) => (
+            {FILTER_OPTIONS.map((item) => (
               <button
-                key={item}
-                className={`pill ${filter === item ? 'on' : ''}`}
+                key={item.key}
+                type="button"
+                aria-pressed={filter === item.key}
+                className={`pill ${filter === item.key ? 'on' : ''}`}
                 onClick={() => {
-                  setFilter(item)
+                  setFilter(item.key)
                   setPage(0)
                 }}
               >
-                {item}
+                {item.label}
               </button>
             ))}
             <button
+              type="button"
               className="pill ml-auto"
               onClick={() => setSortDesc((v) => !v)}
-              title="切换排序方向"
+              title="切换当前页排序方向"
             >
-              创建时间 {sortDesc ? '最新 ↓' : '最早 ↑'}
+              当前页创建时间 {sortDesc ? '最新 ↓' : '最早 ↑'}
             </button>
+            <p className="w-full font-mono text-[11px] text-muted" data-testid="filter-scope-note">
+              筛选与排序仅作用于当前页（每页 {pageSize} 条）；查看其他任务请翻页。
+            </p>
           </div>
 
           <Reveal className="hud-panel mt-3 overflow-hidden">
@@ -255,11 +301,12 @@ export function TaskList() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>编号</th>
-                    <th>任务</th>
-                    <th>模式</th>
-                    <th>创建时间</th>
-                    <th>状态</th>
+                    <th scope="col">编号</th>
+                    <th scope="col">任务</th>
+                    <th scope="col">模式</th>
+                    <th scope="col">创建时间</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -279,11 +326,46 @@ export function TaskList() {
                       <td>
                         <StatusMark status={task.status} />
                       </td>
+                      <td>
+                        {isDeletableStatus(task.status) ? (
+                          confirmDelete === task.id ? (
+                            <span className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                className="pill text-danger"
+                                disabled={remove.isPending}
+                                onClick={() => remove.mutate(task.id)}
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                className="pill"
+                                disabled={remove.isPending}
+                                onClick={() => setConfirmDelete(null)}
+                              >
+                                取消
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="pill"
+                              aria-label={`删除任务 ${task.title}`}
+                              onClick={() => setConfirmDelete(task.id)}
+                            >
+                              删除
+                            </button>
+                          )
+                        ) : (
+                          <span className="micro">—</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                   {filtered.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="py-6 text-center text-muted">
+                      <td colSpan={6} className="py-6 text-center text-muted">
                         暂无任务 · 在下方输入目标即可启动第一条任务
                         {!offline && (
                           <button
@@ -305,6 +387,14 @@ export function TaskList() {
                 </tbody>
               </table>
             </div>
+            {remove.isError && (
+              <p
+                role="alert"
+                className="border-t border-hud px-4 py-2 font-mono text-[12px] text-danger"
+              >
+                删除失败：{(remove.error as Error).message}
+              </p>
+            )}
             <div className="flex items-center justify-between border-t border-hud px-4 py-2.5">
               <span className="micro text-muted">
                 第 {page + 1} 页 · 每页 {pageSize} 条
@@ -330,10 +420,20 @@ export function TaskList() {
       <section id="console" className="wrap scroll-mt-20 pt-12">
         <Reveal>
           <h2 className="display text-[26px] font-extrabold tracking-tight">
-            启动一个<span className="text-brand">研究任务</span>
+            {mode === 'research' ? (
+              <>
+                启动一个<span className="text-brand">多 Agent 研究</span>任务
+              </>
+            ) : (
+              <>
+                启动一个<span className="text-brand">单 Agent</span>任务
+              </>
+            )}
           </h2>
           <p className="mt-2 max-w-[560px] text-[13px] leading-[1.7] text-muted">
-            输入研究目标，Supervisor 会规划、派发并汇总全过程；高风险动作会停下来等你签字。
+            {mode === 'research'
+              ? '输入研究目标，Supervisor 会规划、派发并汇总全过程；高风险动作会停下来等你签字。创建后自动开始。'
+              : '输入目标，单 Agent 循环会调用工具并给出最终回答；高风险动作会停下来等你签字。创建后自动开始。'}
           </p>
         </Reveal>
 
@@ -364,12 +464,12 @@ export function TaskList() {
                   onClick={() => create.mutate(undefined)}
                   className="btn ml-auto"
                 >
-                  启动 ▸
+                  {mode === 'research' ? '创建并开始研究任务' : '创建并开始单 Agent 任务'}
                 </button>
               </div>
               {create.isError && (
-                <p className="mt-2 font-mono text-[12px] text-danger">
-                  启动失败：{(create.error as Error).message}
+                <p role="alert" className="mt-2 font-mono text-[12px] text-danger">
+                  创建失败：{(create.error as Error).message}
                 </p>
               )}
             </div>
