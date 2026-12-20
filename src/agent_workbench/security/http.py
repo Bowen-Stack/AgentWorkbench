@@ -17,6 +17,7 @@ from typing import Any, cast
 _REPORT_PATH = re.compile(r"^/api/v1/tasks/[^/]+/report/?$")
 _TASK_MUTATION_PATH = re.compile(r"^/api/v1/tasks(?:/[^/]+/(?:start|resume))?/?$")
 _AGENT_DRY_RUN_PATH = re.compile(r"^/api/v1/agents/[^/]+/dry-run/?$")
+_AUTH_PATH = re.compile(r"^/api/v1/auth/(?:register|login)/?$")
 # 限流分桶表超过该规模时清理过期桶，防止大量源地址撑爆内存
 _MAX_RATE_LIMIT_BUCKETS = 1024
 
@@ -127,17 +128,21 @@ class RateLimitMiddleware:
     多副本部署时每个副本独立计数，应在网关层再设一层全局限流。
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 -- 限流参数（任务/认证两套窗口）
         self,
         app: Callable[[Scope, Receive, Send], Awaitable[None]],
         *,
         max_requests: int,
         window_s: float = 60.0,
         trusted_proxies: str | Iterable[str] = (),
+        auth_max_requests: int = 0,
+        auth_window_s: float = 60.0,
     ) -> None:
         self._app = app
         self._max_requests = max_requests
         self._window_s = window_s
+        self._auth_max_requests = auth_max_requests
+        self._auth_window_s = auth_window_s
         self._trusted = _parse_trusted_proxies(trusted_proxies)
         self._buckets: dict[str, tuple[float, int]] = {}
 
@@ -164,32 +169,53 @@ class RateLimitMiddleware:
                 return _normalize_ip(value) or value
         return peer
 
-    def _hit(self, key: str, now: float) -> tuple[bool, int]:
+    def _hit(
+        self,
+        key: str,
+        now: float,
+        *,
+        max_requests: int | None = None,
+        window_s: float | None = None,
+    ) -> tuple[bool, int]:
+        limit = self._max_requests if max_requests is None else max_requests
+        window = self._window_s if window_s is None else window_s
         window_start, count = self._buckets.get(key, (now, 0))
-        if now - window_start >= self._window_s:
+        if now - window_start >= window:
             window_start, count = now, 0
-        if count >= self._max_requests:
-            retry_after = max(1, int(self._window_s - (now - window_start)) + 1)
+        if count >= limit:
+            retry_after = max(1, int(window - (now - window_start)) + 1)
             return False, retry_after
         self._buckets[key] = (window_start, count + 1)
         if len(self._buckets) > _MAX_RATE_LIMIT_BUCKETS:
-            self._buckets = {k: v for k, v in self._buckets.items() if now - v[0] < self._window_s}
+            longest = max(self._window_s, self._auth_window_s)
+            self._buckets = {k: v for k, v in self._buckets.items() if now - v[0] < longest}
         return True, 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] == "http"
-            and scope.get("method") == "POST"
-            and (
-                _TASK_MUTATION_PATH.match(scope.get("path", ""))
-                or _AGENT_DRY_RUN_PATH.match(scope.get("path", ""))
-            )
-        ):
-            key = self.client_address(scope)
-            allowed, retry_after = self._hit(key, time.monotonic())
-            if not allowed:
-                await _send_429(send, retry_after)
-                return
+        if scope["type"] == "http" and scope.get("method") == "POST":
+            path = str(scope.get("path", ""))
+            now = time.monotonic()
+            if self._auth_max_requests > 0 and _AUTH_PATH.match(path):
+                # 注册/登录按客户端地址限流（此时还没有认证主体），防暴力尝试
+                key = f"auth:{self.client_address(scope)}"
+                allowed, retry_after = self._hit(
+                    key,
+                    now,
+                    max_requests=self._auth_max_requests,
+                    window_s=self._auth_window_s,
+                )
+                if not allowed:
+                    await _send_429(send, retry_after)
+                    return
+            elif _TASK_MUTATION_PATH.match(path) or _AGENT_DRY_RUN_PATH.match(path):
+                # 开启用户体系时认证中间件写入 user:<id>，限流按用户计数；
+                # 单用户模式保持按客户端地址计数。
+                state = scope.get("state") or {}
+                key = str(state.get("rate_limit_key") or self.client_address(scope))
+                allowed, retry_after = self._hit(key, now)
+                if not allowed:
+                    await _send_429(send, retry_after)
+                    return
         await self._app(scope, receive, send)
 
 

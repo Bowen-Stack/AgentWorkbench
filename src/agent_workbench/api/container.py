@@ -6,10 +6,13 @@ provider）在此创建一次；测试可替换 provider_factory 注入脚本化
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
+
+import structlog
 
 from agent_workbench.agents.context import ContextProjector
 from agent_workbench.api.agent_service import AgentService
@@ -27,7 +30,9 @@ from agent_workbench.mcp.integration import (
 from agent_workbench.memory.checkpoint import CheckpointStore
 from agent_workbench.memory.longterm import LongTermMemory
 from agent_workbench.memory.persistence import AgentRepository, EventStore, TaskRepository
+from agent_workbench.memory.users import UserStore
 from agent_workbench.observability.metrics import HTTPMetrics, LLMMetrics, RuntimeHealth
+from agent_workbench.security.passwords import hash_password
 from agent_workbench.skill.registry import SkillRegistry
 from agent_workbench.tools import build_registry
 
@@ -36,6 +41,8 @@ if TYPE_CHECKING:
     from agent_workbench.llm.provider import LLMProvider
     from agent_workbench.mcp.client import MCPClient
     from agent_workbench.tools.browser.playwright import PlaywrightBrowser
+
+logger = structlog.get_logger()
 
 
 def _require_optional(module: str, extra: str) -> None:
@@ -63,6 +70,7 @@ class AppContainer:
         self.repository = TaskRepository(db_path)
         self.event_store = EventStore(db_path)
         self.agent_repository = AgentRepository(db_path)
+        self.user_store = UserStore(db_path)
         # LLM 每调用延迟/tokens 增量记账；enricher 把同协程最近一次
         # LLM 调用的明细挂到 agent.step 事件载荷（duration_ms / tokens）
         self.llm_metrics = LLMMetrics()
@@ -133,6 +141,8 @@ class AppContainer:
 
     async def startup(self) -> None:
         await self.service.load_persisted()
+        if self.settings.auth_enabled:
+            await self._bootstrap_auth()
         await self.bus.start()
         # 只有仍有活跃 runner 的任务才恢复待审批项；中断任务的残留审批直接清理
         await self.gate.restore(active_task_ids=self.service.active_task_ids())
@@ -147,6 +157,23 @@ class AppContainer:
             )
         # H3：保留策略随启动调度（延迟 1 分钟首跑，之后每小时一次）
         self.service.start_gc()
+
+    async def _bootstrap_auth(self) -> None:
+        """确保用户表已迁移、初始管理员存在，并清理过期会话."""
+        await self.user_store.ensure_ready()
+        username = self.settings.auth_admin_username
+        password = self.settings.auth_admin_password
+        if username is not None and password is not None:
+            normalized = username.strip().lower()
+            existing = await self.user_store.get_by_identifier(normalized)
+            if existing is None:
+                password_hash = await asyncio.to_thread(hash_password, password.get_secret_value())
+                await self.user_store.bootstrap_admin(normalized, password_hash)
+                logger.info("bootstrap admin created", username=normalized)
+            else:
+                await self.user_store.bootstrap_admin(normalized, existing.password_hash)
+                logger.info("bootstrap admin ensured", username=normalized)
+        await self.user_store.delete_expired_sessions()
 
     async def shutdown(self) -> None:
         await self.service.aclose()
@@ -163,3 +190,4 @@ class AppContainer:
         await self.event_store.aclose()
         await self.repository.aclose()
         await self.agent_repository.aclose()
+        await self.user_store.aclose()

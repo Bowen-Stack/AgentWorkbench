@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { MotionConfig } from 'framer-motion'
 import { Suspense, lazy, useEffect, useState } from 'react'
-import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { RunModeBanner } from './components/RunModeBanner'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER } from './lib/agents'
 import { api, ApiError } from './lib/api'
+import { AuthProvider, useAuth } from './lib/auth'
+import { Login } from './pages/Login'
 import { Memories } from './pages/Memories'
 import { NotFound } from './pages/NotFound'
 import { TaskList } from './pages/TaskList'
@@ -13,6 +15,7 @@ import { TaskList } from './pages/TaskList'
 const TaskDetail = lazy(() => import('./pages/TaskDetail'))
 const Report = lazy(() => import('./pages/Report'))
 const Agents = lazy(() => import('./pages/Agents'))
+const AdminUsers = lazy(() => import('./pages/AdminUsers'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -99,6 +102,7 @@ function ScrollToHash() {
  */
 function Header() {
   const { pathname } = useLocation()
+  const auth = useAuth()
   const [menuOpen, setMenuOpen] = useState(false)
   const onHome = pathname === '/'
 
@@ -123,6 +127,16 @@ function Header() {
         </Link>
         <LineLegend />
         <div className="ml-auto flex items-center gap-2 sm:gap-3">
+          {auth.enabled && auth.user && (
+            <span
+              className="line-chip"
+              aria-label={`当前用户 ${auth.user.username}`}
+              data-testid="current-user"
+            >
+              <i style={{ background: '#0f1c33', width: 8, height: 8, borderRadius: 999 }} />
+              <span className="hidden sm:inline">{auth.user.username}</span>
+            </span>
+          )}
           <SignalStatus />
           <a
             href="https://github.com/Bowen-Stack"
@@ -148,6 +162,15 @@ function Header() {
             >
               新建任务
             </Link>
+          )}
+          {auth.enabled && auth.user && (
+            <button
+              type="button"
+              className="btn ghost text-[12px]"
+              onClick={() => void auth.logout()}
+            >
+              退出登录
+            </button>
           )}
           <button
             type="button"
@@ -208,6 +231,17 @@ function Header() {
                 长期记忆
               </Link>
             </li>
+            {auth.enabled && auth.user?.is_admin && (
+              <li>
+                <Link
+                  to="/admin/users"
+                  onClick={() => setMenuOpen(false)}
+                  className="block rounded-md px-3 py-2.5 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+                >
+                  用户管理
+                </Link>
+              </li>
+            )}
           </ul>
         </nav>
       )}
@@ -217,6 +251,7 @@ function Header() {
 
 function Rail() {
   const { pathname } = useLocation()
+  const auth = useAuth()
   const onHome = pathname === '/'
   return (
     <nav
@@ -254,6 +289,14 @@ function Rail() {
       >
         长期记忆
       </Link>
+      {auth.enabled && auth.user?.is_admin && (
+        <Link
+          to="/admin/users"
+          className="rounded-md px-3 py-2 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+        >
+          用户管理
+        </Link>
+      )}
       <div className="mt-auto border-t border-hud pt-4">
         <p className="micro leading-5">
           多 Agent 研究
@@ -287,6 +330,8 @@ function Layout() {
                 <Route path="/task/:id/report" element={<Report />} />
                 <Route path="/memories" element={<Memories />} />
                 <Route path="/agents" element={<Agents />} />
+                <Route path="/admin/users" element={<AdminUsers />} />
+                <Route path="/login" element={<Login />} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>
@@ -303,13 +348,31 @@ function Layout() {
   )
 }
 
+/** Redirect unauthenticated visitors to /login when the instance enables accounts. */
+function AuthGate() {
+  const auth = useAuth()
+  const location = useLocation()
+  if (auth.enabled && auth.loading) {
+    return <p className="micro px-6 py-10">正在验证登录状态…</p>
+  }
+  if (auth.enabled && !auth.user) {
+    if (location.pathname !== '/login') {
+      return <Navigate to="/login" replace state={{ from: location.pathname }} />
+    }
+    return <Login />
+  }
+  return <Layout />
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <MotionConfig reducedMotion="user">
         <BrowserRouter>
           <ScrollToHash />
-          <Layout />
+          <AuthProvider>
+            <AuthGate />
+          </AuthProvider>
         </BrowserRouter>
       </MotionConfig>
     </QueryClientProvider>

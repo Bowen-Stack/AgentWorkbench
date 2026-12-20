@@ -125,6 +125,24 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_key: SecretStr | None = None
+    # ---- 用户体系 / 数据隔离（默认关闭：单用户模式，行为与旧版一致） ----
+    # 开启后所有 /api/* 与 /metrics 需要登录会话或（配置了 AW_API_KEY 时）API key；
+    # 每个用户只能访问自己的任务/Agent/记忆，内置预设对所有用户只读可见。
+    auth_enabled: bool = False
+    # 是否开放自助注册；关闭后仅管理员可通过 /api/v1/admin/users 创建用户
+    auth_allow_registration: bool = True
+    # 会话令牌有效期（秒）；过期后需重新登录
+    auth_session_ttl_s: int = Field(default=7 * 24 * 3600, ge=60)
+    # 注册/登录接口的单 IP 每分钟请求上限（防暴力尝试）
+    auth_rate_limit_per_minute: int = Field(default=10, ge=1)
+    # 密码最小长度
+    auth_password_min_length: int = Field(default=8, ge=6, le=128)
+    # 初始管理员（可选）：启动时若该用户名不存在则创建；已存在则确保管理员身份。
+    # 用户名与密码必须同时配置。
+    auth_admin_username: str | None = None
+    auth_admin_password: SecretStr | None = None
+    # 开启用户体系时 AW_API_KEY 绑定的用户（用户名；默认绑定迁移生成的 default 用户）
+    auth_api_key_user: str = "default"
     # 额外 TrustedHost 白名单（逗号分隔）；测试环境由 fixture 显式注入 test/testserver。
     extra_trusted_hosts: str = ""
     log_level: str = "INFO"
@@ -177,17 +195,38 @@ class Settings(BaseSettings):
         # 更新该判据，否则 local 沙箱防线会被静默绕过。当前无 key 一律退回 MockProvider，
         # 不产生模型生成代码，故 local 沙箱此时是安全的离线开发降级。
         # Docker sets AW_API_HOST=0.0.0.0 to match its actual uvicorn bind address.
-        if self.api_host not in _LOOPBACK_HOSTS and self.api_key is None:
+        # 开启用户体系后对外绑定由登录会话保护，不再强制要求单一 AW_API_KEY。
+        if self.api_host not in _LOOPBACK_HOSTS and self.api_key is None and not self.auth_enabled:
             raise ValueError(
                 "AW_API_KEY must be set when AW_API_HOST is not a loopback address "
                 "(the API would otherwise be exposed without authentication)"
             )
+        self._check_auth()
         # 无 key 的 MockProvider 回退门禁：回放模式（replay）不需要 key，其余场景下
         # 显式关闭 mock、或对外绑定却未显式允许 mock 时，启动即失败而不是静默跑假模型。
         if self.llm_api_key is None and self.llm_mode != "replay":
             self._check_mock_fallback()
         self._check_subsystems(repo_root)
         return self
+
+    def _check_auth(self) -> None:
+        """校验用户体系相关配置（管理员凭据成对出现、用户名格式等）."""
+        admin_user = self.auth_admin_username
+        admin_password = self.auth_admin_password
+        if (admin_user is None) != (admin_password is None):
+            raise ValueError(
+                "AW_AUTH_ADMIN_USERNAME and AW_AUTH_ADMIN_PASSWORD must be set together"
+            )
+        if admin_user is not None and admin_password is not None:
+            if not admin_user.strip():
+                raise ValueError("AW_AUTH_ADMIN_USERNAME must be non-empty")
+            if len(admin_password.get_secret_value()) < self.auth_password_min_length:
+                raise ValueError(
+                    "AW_AUTH_ADMIN_PASSWORD must be at least "
+                    f"{self.auth_password_min_length} characters"
+                )
+        if not self.auth_api_key_user.strip():
+            raise ValueError("AW_AUTH_API_KEY_USER must be non-empty")
 
     def _check_mock_fallback(self) -> None:
         if self.allow_mock is False:

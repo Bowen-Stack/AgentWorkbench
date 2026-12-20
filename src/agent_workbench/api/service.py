@@ -41,6 +41,7 @@ from agent_workbench.config import Settings
 from agent_workbench.core.errors import RetryableTaskError
 from agent_workbench.core.loop import Orchestrator
 from agent_workbench.core.models import (
+    DEFAULT_OWNER_ID,
     TERMINAL_TASK_STATUSES,
     AgentEvent,
     AgentPhase,
@@ -59,6 +60,7 @@ from agent_workbench.core.models import (
 from agent_workbench.core.scheduler import Scheduler
 from agent_workbench.core.state import State
 from agent_workbench.llm.provider import LLMProvider
+from agent_workbench.memory.longterm import LongTermMemory
 from agent_workbench.observability.metrics import LLMMetrics, process_memory_bytes
 from agent_workbench.security.redact import redact_event_payload
 from agent_workbench.security.retention import (
@@ -270,23 +272,25 @@ class TaskService:
 
     # ---- 查询 ----
 
-    def get(self, task_id: str) -> State:
+    def get(self, task_id: str, owner_id: str | None = None) -> State:
+        """按 id 取任务状态；owner_id 非空时校验归属，越权与不存在同样报 404."""
         state = self.states.get(task_id)
-        if state is None:
+        if state is None or (owner_id is not None and state.task.owner_id != owner_id):
             raise TaskNotFound("task not found")
         return state
 
-    async def list_tasks(
+    async def list_tasks(  # noqa: PLR0913, PLR0917 -- 列表过滤参数
         self,
         limit: int = 50,
         offset: int = 0,
         status: TaskStatus | None = None,
         mode: Literal["run", "research"] | None = None,
         sort: Literal["created_asc", "created_desc"] = "created_asc",
+        owner_id: str | None = None,
     ) -> list[Task]:
-        """分页 + 服务端过滤（状态/模式）+ 排序，保证跨页筛选结果稳定."""
+        """分页 + 服务端过滤（状态/模式/归属）+ 排序，保证跨页筛选结果稳定."""
         states = sorted(
-            self.states.values(),
+            (s for s in self.states.values() if owner_id is None or s.task.owner_id == owner_id),
             key=lambda s: (s.task.created_at, s.task.id),
             reverse=sort == "created_desc",
         )
@@ -301,15 +305,15 @@ class TaskService:
         runner = self.runners.get(task_id)
         return runner is not None and not runner.done()
 
-    def report(self, task_id: str) -> str:
-        state = self.get(task_id)
+    def report(self, task_id: str, owner_id: str | None = None) -> str:
+        state = self.get(task_id, owner_id)
         if state.final_output is None:
             raise TaskNotFound("report not ready")
         return state.final_output
 
-    def result(self, task_id: str) -> dict[str, Any]:
+    def result(self, task_id: str, owner_id: str | None = None) -> dict[str, Any]:
         """报告 + 评审记录 + 子任务结果（含引用）+ 产物清单一次取回."""
-        state = self.get(task_id)
+        state = self.get(task_id, owner_id)
         artifacts = list(
             dict.fromkeys(
                 [
@@ -329,16 +333,20 @@ class TaskService:
             "artifacts": artifacts,
         }
 
-    def trace(self, task_id: str) -> Path:
+    def trace(self, task_id: str, owner_id: str | None = None) -> Path:
         """审计轨迹下载入口（脱敏后的落盘版本）."""
-        self.get(task_id)
+        self.get(task_id, owner_id)
         path = self._c.settings.artifacts_dir / task_id / "trace.jsonl"
         if not path.is_file():
             raise TaskNotFound("trace not found")
         return path
 
     async def replay(
-        self, task_id: str, after_seq: int, run: int | None = None
+        self,
+        task_id: str,
+        after_seq: int,
+        run: int | None = None,
+        owner_id: str | None = None,
     ) -> list[AgentEvent]:
         """SSE 回放——内存窗口足够走内存，否则读 EventStore（全量来源）.
 
@@ -346,7 +354,7 @@ class TaskService:
         保证「已发布但尚未落库」的事件不丢。`run` 非空时只返回该次运行的事件，
         客户端可忽略历史中旧运行的终态事件。
         """
-        self.get(task_id)
+        self.get(task_id, owner_id)
         retained = self.bus.history(task_id, run=run)
         if retained and after_seq >= retained[0].seq - 1:
             return self.bus.events_after(task_id, after_seq, run=run)
@@ -370,13 +378,13 @@ class TaskService:
         }
     )
 
-    async def delete(self, task_id: str) -> None:
+    async def delete(self, task_id: str, owner_id: str | None = None) -> None:
         """删除任务——DB 行（任务/事件/checkpoint）+ 产物目录 + 长期记忆 + 内存状态.
 
         允许删除终态、已中断（确认无活跃 runner）和待启动任务；产物目录只在
         确认位于产物根目录下时删除，防止路径异常误删。
         """
-        state = self.get(task_id)
+        state = self.get(task_id, owner_id)
         if state.task.status not in self._DELETABLE_STATUSES:
             raise TaskConflict("task is running and cannot be deleted")
         runner = self.runners.get(task_id)
@@ -392,7 +400,7 @@ class TaskService:
         await self._c.event_store.delete(task_id)
         await self._c.checkpoint.delete(task_id)
         await self._close_task_providers(task_id)
-        await self._c.longterm_memory.forget_task(task_id)
+        await self._memory_base_for(state.task.owner_id).forget_task(task_id)
         await asyncio.to_thread(remove_task_artifact_dir, self._c.settings.artifacts_dir, task_id)
         self._c.gate.cleanup_task(task_id)
         self.bus.forget(task_id)
@@ -471,20 +479,25 @@ class TaskService:
         agent_id: str | None = None,
         agent_version: int | None = None,
         role_agents: dict[WorkRole, tuple[str, int | None]] | None = None,
+        owner_id: str = DEFAULT_OWNER_ID,
     ) -> Task:
-        task = Task(title=title, goal=goal, mode=mode)
+        task = Task(title=title, goal=goal, mode=mode, owner_id=owner_id)
         if mode == "run":
             if role_agents:
                 raise AgentValidationError("role_agents is only supported in research mode")
             if agent_id is not None:
-                task.agent = await self._c.agent_service.resolve_snapshot(agent_id, agent_version)
+                task.agent = await self._c.agent_service.resolve_snapshot(
+                    agent_id, agent_version, owner_id
+                )
         else:
             if agent_id is not None or agent_version is not None:
                 raise AgentValidationError(
                     "agent_id is only supported in run mode; use role_agents in research mode"
                 )
             for role, (definition_id, version) in (role_agents or {}).items():
-                snapshot = await self._c.agent_service.resolve_snapshot(definition_id, version)
+                snapshot = await self._c.agent_service.resolve_snapshot(
+                    definition_id, version, owner_id
+                )
                 task.role_agents[role] = snapshot
         state = State(task=task)
         self.states[task.id] = state
@@ -506,10 +519,10 @@ class TaskService:
                 ids.add(snapshot.definition_id)
         return ids
 
-    async def start(self, task_id: str) -> Task:
+    async def start(self, task_id: str, owner_id: str | None = None) -> Task:
         lock = self._task_locks.setdefault(task_id, asyncio.Lock())
         async with lock:
-            state = self.get(task_id)
+            state = self.get(task_id, owner_id)
             if state.task.status is not TaskStatus.PENDING:
                 raise TaskConflict("task already started")
             # Own the transition before the first await: a second caller sees RUNNING.
@@ -528,7 +541,7 @@ class TaskService:
         """当前确有活跃 runner 的任务 id（供审批恢复判断）."""
         return frozenset(tid for tid in self.runners if self.is_running(tid))
 
-    async def resume(self, task_id: str) -> Task:
+    async def resume(self, task_id: str, owner_id: str | None = None) -> Task:
         """从仓库加载 plan/results，只续跑未完成的子任务."""
         # M10：并发调用串行化——若已在续跑中则直接冲突，避免第二个 runner 覆盖
         if task_id in self._resuming:
@@ -541,7 +554,7 @@ class TaskService:
             self._resuming.discard(task_id)
             raise
         try:
-            current = self.get(task_id)
+            current = self.get(task_id, owner_id)
             runner = self.runners.get(task_id)
             if runner is not None and not runner.done():
                 raise TaskConflict("task is running")
@@ -626,8 +639,8 @@ class TaskService:
         snapshot.task = task
         return snapshot
 
-    def cancel(self, task_id: str) -> None:
-        state = self.get(task_id)
+    def cancel(self, task_id: str, owner_id: str | None = None) -> None:
+        state = self.get(task_id, owner_id)
         runner = self.runners.get(task_id)
         if runner is None or runner.done():
             raise TaskConflict("task not running")
@@ -636,12 +649,20 @@ class TaskService:
         self._user_cancelled.add(task_id)
         runner.cancel()
 
-    async def approve(self, task_id: str, approval_id: str, approved: bool) -> bool:
+    async def approve(
+        self,
+        task_id: str,
+        approval_id: str,
+        approved: bool,
+        *,
+        owner_id: str | None = None,
+        operator: str | None = None,
+    ) -> bool:
         """审批决策。operator 由服务端认证面推导，调用方不能自报身份.
 
         中断任务的待审批项不可再批准：清理残留记录并返回明确冲突，续跑后重新发起。
         """
-        state = self.get(task_id)
+        state = self.get(task_id, owner_id)
         if state.task.status is TaskStatus.INTERRUPTED:
             await self._c.gate.discard_task(task_id)
             await self._c.repository.delete_approvals_for_task(task_id)
@@ -650,7 +671,8 @@ class TaskService:
             await self._c.gate.discard_task(task_id)
             await self._c.repository.delete_approvals_for_task(task_id)
             return False
-        operator = "api-key" if self._c.settings.api_key is not None else "local-user"
+        if operator is None:
+            operator = "api-key" if self._c.settings.api_key is not None else "local-user"
         ok = self._c.gate.decide(task_id, approval_id, approved, operator=operator)
         if not ok:
             # 清理可能残留的持久化行（例如过期/已结束请求）
@@ -718,13 +740,24 @@ class TaskService:
                 tracked.append(provider)
         return provider, effective.llm_model
 
-    def _build_worker(
+    def _memory_base_for(self, owner_id: str | None) -> LongTermMemory:
+        """返回指定归属用户的长期记忆基础存储（default/单用户沿用全局命名空间）.
+
+        默认用户沿用 user_id=None 的全局基础命名空间，迁移前的历史记忆仍可见；
+        其他用户使用 `user:<id>` 命名空间，与默认用户及其他用户互相隔离。
+        """
+        if owner_id is None or owner_id == DEFAULT_OWNER_ID:
+            return self._c.longterm_memory
+        return self._c.longterm_memory.scoped(f"user:{owner_id}")
+
+    def _build_worker(  # noqa: PLR0913, PLR0917 -- 构建 worker 的运行时参数
         self,
         role: WorkRole,
         snapshot: AgentSnapshot,
         task_id: str,
         mode: str,
         settings: Settings,
+        owner_id: str = DEFAULT_OWNER_ID,
     ) -> Any:
         """按快照构建替换工作角色（researcher/coder/reviewer）的 Agent 实例."""
         spec = snapshot.spec
@@ -736,7 +769,7 @@ class TaskService:
         raw_provider, model = self._build_custom_provider(task_id, effective, mode)
         provider = TimedProvider(raw_provider, task_id, self._c.llm_metrics, model=model)
         store = memory_store_for(
-            self._c.longterm_memory, spec.memory.namespace, spec.memory.enabled
+            self._memory_base_for(owner_id), spec.memory.namespace, spec.memory.enabled
         )
         common: dict[str, Any] = {
             "system_prompt": compose_custom_system_prompt(spec.system_prompt, role),
@@ -780,7 +813,9 @@ class TaskService:
                 raw_provider, task_id, self._c.llm_metrics, model=model
             )
             store = memory_store_for(
-                self._c.longterm_memory, spec.memory.namespace, spec.memory.enabled
+                self._memory_base_for(task.owner_id),
+                spec.memory.namespace,
+                spec.memory.enabled,
             )
 
             async def _pre(state_: State, messages: list[Message]) -> list[Message]:
@@ -810,19 +845,25 @@ class TaskService:
             workers["researcher"] = (
                 Researcher(provider, self._c.registry, self.bus, settings, self._c.gate)
                 if researcher_snapshot is None
-                else self._build_worker("researcher", researcher_snapshot, task_id, mode, settings)
+                else self._build_worker(
+                    "researcher", researcher_snapshot, task_id, mode, settings, task.owner_id
+                )
             )
             coder_snapshot = task.role_agents.get("coder")
             workers["coder"] = (
                 Coder(provider, self._c.registry, self.bus, settings, self._c.gate)
                 if coder_snapshot is None
-                else self._build_worker("coder", coder_snapshot, task_id, mode, settings)
+                else self._build_worker(
+                    "coder", coder_snapshot, task_id, mode, settings, task.owner_id
+                )
             )
             reviewer_snapshot = task.role_agents.get("reviewer")
             reviewer: Reviewer = (
                 Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate)
                 if reviewer_snapshot is None
-                else self._build_worker("reviewer", reviewer_snapshot, task_id, mode, settings)
+                else self._build_worker(
+                    "reviewer", reviewer_snapshot, task_id, mode, settings, task.owner_id
+                )
             )
             return Supervisor(
                 provider,
@@ -833,7 +874,7 @@ class TaskService:
                 Scheduler(workers, settings.concurrency, on_result=self._on_subtask_result),
                 reviewer,
                 self._c.checkpoint,
-                self._c.longterm_memory,
+                self._memory_base_for(task.owner_id),
                 terminal_persist=self._persist_terminal,
             )
         return Orchestrator(
@@ -987,26 +1028,28 @@ class TaskService:
 
     # ---- 长期记忆管理 ----
 
-    async def list_memories(self) -> list[dict[str, Any]]:
-        items = await self._c.longterm_memory.all()
+    async def list_memories(self, owner_id: str | None = None) -> list[dict[str, Any]]:
+        items = await self._memory_base_for(owner_id).all()
         return [item.model_dump(mode="json") for item in items]
 
-    async def delete_memory(self, memory_id: str) -> bool:
-        return await self._c.longterm_memory.remove(memory_id)
+    async def delete_memory(self, memory_id: str, owner_id: str | None = None) -> bool:
+        return await self._memory_base_for(owner_id).remove(memory_id)
 
-    async def clear_memories(self) -> int:
-        return await self._c.longterm_memory.clear()
+    async def clear_memories(self, owner_id: str | None = None) -> int:
+        return await self._memory_base_for(owner_id).clear()
 
     # ---- 任务回放：按任务导出可审计执行步骤 ----
 
-    async def replay_steps(self, task_id: str) -> dict[str, Any]:  # noqa: PLR0915
+    async def replay_steps(  # noqa: PLR0915 -- 步骤聚合逻辑集中在一处
+        self, task_id: str, owner_id: str | None = None
+    ) -> dict[str, Any]:
         """导出工具调用与模型调用的时间、耗时、token 明细（脱敏后）.
 
         新任务以 model.called 事件为准（覆盖 Supervisor 规划/汇总、Reviewer 与 worker
         的全部模型调用）；没有 model.called 的历史任务回退到 agent.step 事件。
         """
-        state = self.get(task_id)
-        events = await self.replay(task_id, 0)
+        state = self.get(task_id, owner_id)
+        events = await self.replay(task_id, 0, owner_id=owner_id)
         has_model_events = any(e.type is EventType.MODEL_CALLED for e in events)
         steps: list[dict[str, Any]] = []
         tool_calls: dict[str, dict[str, Any]] = {}
@@ -1170,10 +1213,12 @@ class TaskService:
             )
         return items
 
-    def _agent_definition_usage(self) -> dict[str, dict[str, Any]]:
+    def _agent_definition_usage(
+        self, states: list[State] | None = None
+    ) -> dict[str, dict[str, Any]]:
         """按 Agent 定义版本聚合任务用量（指标中区分使用了哪个定义）."""
         usage: dict[str, dict[str, Any]] = {}
-        for state in self.states.values():
+        for state in self.states.values() if states is None else states:
             entries: list[tuple[AgentSnapshot, str]] = []
             if state.task.agent is not None:
                 entries.append((state.task.agent, "agent"))
@@ -1198,19 +1243,25 @@ class TaskService:
                 slot["tokens"] += state.tokens_used
         return usage
 
-    def stats(self) -> dict[str, Any]:
+    def stats(self, owner_id: str | None = None, *, global_view: bool = False) -> dict[str, Any]:
         """steps/tokens 仍取 State 预算记账（权威来源，O(任务数)）.
 
         总线计数器里的 steps/tokens 是事件侧观测值（agent.step 条数 /
         每调用 tokens 合计），经 bus.totals 暴露；两者语义不同，勿混用。
+        开启用户体系后非管理员只看到自己归属的任务与事件计数。
         """
         settings = self._c.settings
-        states = list(self.states.values())
+        if owner_id is None or global_view:
+            states = list(self.states.values())
+            task_ids: set[str] | None = None
+        else:
+            states = [s for s in self.states.values() if s.task.owner_id == owner_id]
+            task_ids = {s.task.id for s in states}
         statuses = [s.task.status.value for s in states]
-        totals = self.bus.totals()
+        totals = self.bus.totals(task_ids)
         tokens = sum(s.tokens_used for s in states)
         status_counts = {status.value: statuses.count(status.value) for status in TaskStatus}
-        llm_summary = self._c.llm_metrics.summary(**self._cost_kwargs())
+        llm_summary = self._c.llm_metrics.summary(task_ids=task_ids, **self._cost_kwargs())
         return {
             "tasks": len(states),
             "completed": statuses.count("completed"),
@@ -1224,13 +1275,13 @@ class TaskService:
             "injections": totals["injections"],
             "egress_blocked": totals["egress_blocked"],
             "approvals": totals["approvals"],
-            "approvals_pending": self._c.gate.pending_count(),
+            "approvals_pending": self._c.gate.pending_count(task_ids),
             "approval_timeouts": totals["approval_timeout"],
             "budget_exceeded": totals["budget_exceeded"],
-            "per_agent": self.bus.per_agent(),
-            "agent_definitions": self._agent_definition_usage(),
-            "latencies": self.bus.latencies(),
-            "recent": self.bus.recent_events(),
+            "per_agent": self.bus.per_agent(task_ids),
+            "agent_definitions": self._agent_definition_usage(states),
+            "latencies": self.bus.latencies(task_ids),
+            "recent": self.bus.recent_events(task_ids),
             "uptime_s": round(time.monotonic() - self._c.started_at, 1),
             "memory_bytes": process_memory_bytes(),
             "sse_connections": self.bus.active_subscribers(),
@@ -1264,13 +1315,19 @@ class TaskService:
             "http": self._c.http_metrics.snapshot(),
         }
 
-    def metrics(self) -> str:
-        states = list(self.states.values())
+    def metrics(self, owner_id: str | None = None, *, global_view: bool = False) -> str:
+        if owner_id is None or global_view:
+            states = list(self.states.values())
+            task_ids: set[str] | None = None
+        else:
+            states = [s for s in self.states.values() if s.task.owner_id == owner_id]
+            task_ids = {s.task.id for s in states}
         statuses = [s.task.status.value for s in states]
-        totals = self.bus.totals()
+        totals = self.bus.totals(task_ids)
         writer = self.bus.health()
-        llm = self._c.llm_metrics.summary(**self._cost_kwargs())
-        models = self._c.llm_metrics.model_totals()
+        llm = self._c.llm_metrics.summary(task_ids=task_ids, **self._cost_kwargs())
+        models = self._c.llm_metrics.model_totals(task_ids)
+        pending_approvals = self._c.gate.pending_count(task_ids)
         lines = [
             "# HELP aw_up 1 if the AgentWorkbench process is running",
             "# TYPE aw_up gauge",
@@ -1339,7 +1396,7 @@ class TaskService:
                 ),
                 "# HELP aw_approvals_pending Pending high-risk approval requests",
                 "# TYPE aw_approvals_pending gauge",
-                f"aw_approvals_pending {self._c.gate.pending_count()}",
+                f"aw_approvals_pending {pending_approvals}",
                 "# HELP aw_approvals_timed_out_total Approval requests that timed out",
                 "# TYPE aw_approvals_timed_out_total counter",
                 f"aw_approvals_timed_out_total {totals['approval_timeout']}",
@@ -1399,7 +1456,7 @@ class TaskService:
                 lines.append(
                     f'aw_llm_model_duration_seconds_count{{model="{escaped}"}} {slot["calls"]}'
                 )
-        usage = self._agent_definition_usage()
+        usage = self._agent_definition_usage(states)
         if usage:
             lines.extend(
                 [

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -35,18 +36,101 @@ def _main(
             help="env 文件（默认 ops/env/local.env 与 .env）",
         ),
     ] = None,
+    token: Annotated[
+        str | None,
+        typer.Option("--token", envvar="AW_TOKEN", help="会话令牌（也可用 AW_TOKEN 环境变量）"),
+    ] = None,
 ) -> None:
     if env_file is not None:
         os.environ["AW_ENV_FILE"] = str(env_file.resolve())
         get_settings.cache_clear()
+    if token:
+        os.environ["AW_TOKEN"] = token
 
 
 _HTTP_OK = 200
 _HTTP_ACCEPTED = 202
 
 
-def _headers(settings: Any) -> dict[str, str]:
-    """H5：配置 AW_API_KEY 后，所有请求须带 x-api-key，否则服务端 401."""
+def _default_base_url(settings: Any) -> str:
+    return f"http://{settings.api_host}:{settings.api_port}"
+
+
+def _credentials_path() -> Path:
+    """本机凭据文件路径（默认 ~/.agent-workbench/credentials.json）."""
+    override = os.environ.get("AW_CREDENTIALS_FILE")
+    if override:
+        return Path(override)
+    return Path.home() / ".agent-workbench" / "credentials.json"
+
+
+def _load_credentials() -> dict[str, Any]:
+    path = _credentials_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _stored_token(base_url: str) -> str | None:
+    entry = _load_credentials().get(base_url)
+    if isinstance(entry, dict):
+        token = entry.get("token")
+        if isinstance(token, str) and token:
+            return token
+    return None
+
+
+def _save_token(base_url: str, token: str, username: str) -> Path:
+    """保存会话令牌到用户目录；目录 0700、文件 0600（仅本人可读）."""
+    path = _credentials_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    credentials = _load_credentials()
+    credentials[base_url] = {"token": token, "username": username}
+    payload = json.dumps(credentials, ensure_ascii=False, indent=2)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError:
+        path.write_text(payload, encoding="utf-8")
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+    try:
+        os.chmod(path, 0o600)
+        if os.name != "nt":
+            os.chmod(path.parent, 0o700)
+    except OSError:
+        return path
+    return path
+
+
+def _clear_token(base_url: str) -> None:
+    path = _credentials_path()
+    credentials = _load_credentials()
+    if base_url in credentials:
+        credentials.pop(base_url, None)
+        with contextlib.suppress(OSError):
+            path.write_text(json.dumps(credentials, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _token(settings: Any, base_url: str | None = None) -> str | None:
+    explicit = os.environ.get("AW_TOKEN")
+    if explicit:
+        return explicit
+    return _stored_token(base_url or _default_base_url(settings))
+
+
+def _headers(settings: Any, base_url: str | None = None) -> dict[str, str]:
+    """认证头：优先会话令牌（Bearer），否则回退 H5 的单密钥 AW_API_KEY."""
+    token = _token(settings, base_url)
+    if token:
+        return {"Authorization": f"Bearer {token}"}
     if settings.api_key is not None:
         return {"x-api-key": settings.api_key.get_secret_value()}
     return {}
@@ -55,7 +139,7 @@ def _headers(settings: Any) -> dict[str, str]:
 def _client(base_url: str, timeout: float = 30.0) -> httpx.Client:
     """H5：统一构造带认证头的 httpx 客户端（CLI 所有命令复用）."""
     settings = get_settings()
-    return httpx.Client(base_url=base_url, timeout=timeout, headers=_headers(settings))
+    return httpx.Client(base_url=base_url, timeout=timeout, headers=_headers(settings, base_url))
 
 
 _EVENT_STYLE = {
@@ -79,7 +163,7 @@ _EVENT_STYLE = {
 
 
 def _ensure_server(base_url: str) -> None:
-    headers = _headers(get_settings())
+    headers = _headers(get_settings(), base_url)
     try:
         httpx.get(f"{base_url}/healthz", timeout=1.0, headers=headers)
         return
@@ -308,6 +392,77 @@ def gc(
     )
     for task_id in removed:
         console.print(f"[dim]- {task_id}[/dim]")
+
+
+@app.command()
+def login(
+    username: Annotated[str | None, typer.Option("--username", "-u", help="用户名或邮箱")] = None,
+    password: Annotated[str | None, typer.Option("--password", "-p", help="密码")] = None,
+    api: str = typer.Option(None, "--api", help="API base URL"),
+    register: bool = typer.Option(False, "--register", help="注册新用户（需服务端开放注册）"),
+) -> None:
+    """登录（或 --register 注册）并把会话令牌保存到本机用户目录."""
+    settings = get_settings()
+    base_url = api or _default_base_url(settings)
+    if username is None:
+        username = typer.prompt("用户名或邮箱")
+    if password is None:
+        password = typer.prompt("密码", hide_input=True)
+    _ensure_server(base_url)
+    path = "/api/v1/auth/register" if register else "/api/v1/auth/login"
+    body = (
+        {"username": username, "password": password}
+        if register
+        else {"identifier": username, "password": password}
+    )
+    with httpx.Client(base_url=base_url, timeout=30.0) as client:
+        resp = client.post(path, json=body)
+    if resp.status_code not in (_HTTP_OK, 201):
+        detail = resp.json().get("detail", resp.text) if resp.content else resp.text
+        console.print(f"[red]{resp.status_code} {detail}[/red]")
+        raise typer.Exit(code=1)
+    data = resp.json()
+    token = str(data["token"])
+    user = data.get("user", {})
+    saved = _save_token(base_url, token, str(user.get("username", username)))
+    console.print(
+        f"[green]已登录[/green] {user.get('username', username)} "
+        f"[dim]（令牌已保存到 {saved}）[/dim]"
+    )
+
+
+@app.command()
+def logout(api: str = typer.Option(None, "--api", help="API base URL")) -> None:
+    """登出并使当前会话令牌失效，同时清除本机保存的令牌."""
+    settings = get_settings()
+    base_url = api or _default_base_url(settings)
+    token = _stored_token(base_url) or os.environ.get("AW_TOKEN")
+    if token:
+        with (
+            httpx.Client(
+                base_url=base_url, timeout=30.0, headers={"Authorization": f"Bearer {token}"}
+            ) as client,
+            contextlib.suppress(httpx.HTTPError),
+        ):
+            client.post("/api/v1/auth/logout")
+    _clear_token(base_url)
+    console.print("[green]已登出[/green]")
+
+
+@app.command()
+def whoami(api: str = typer.Option(None, "--api", help="API base URL")) -> None:
+    """显示当前令牌对应的用户."""
+    settings = get_settings()
+    base_url = api or _default_base_url(settings)
+    _ensure_server(base_url)
+    with _client(base_url) as client:
+        resp = client.get("/api/v1/auth/me")
+    if resp.status_code != _HTTP_OK:
+        console.print(f"[red]{resp.status_code} {resp.text}[/red]")
+        raise typer.Exit(code=1)
+    data = resp.json()
+    role = "管理员" if data.get("is_admin") else "用户"
+    console.print(f"{data.get('username')} [dim]({role})[/dim]")
 
 
 def _stream_events(client: httpx.Client, task_id: str, run: int | None = None) -> None:

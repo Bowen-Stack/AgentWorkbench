@@ -71,9 +71,11 @@ class ApprovalGate:
     def has_pending(self, task_id: str) -> bool:
         return any(entry.task_id == task_id for entry in self._pending.values())
 
-    def pending_count(self) -> int:
-        """当前等待审批的请求总数（供指标暴露）."""
-        return len(self._pending)
+    def pending_count(self, task_ids: set[str] | None = None) -> int:
+        """当前等待审批的请求数（可选按任务集合过滤，供用户维度指标暴露）."""
+        if task_ids is None:
+            return len(self._pending)
+        return sum(1 for entry in self._pending.values() if entry.task_id in task_ids)
 
     async def restore(self, active_task_ids: Iterable[str] = ()) -> None:
         """进程重启后只恢复属于活跃任务的未决审批，并清理其余残留记录."""

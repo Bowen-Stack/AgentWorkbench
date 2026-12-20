@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, NoReturn
+from typing import Annotated, Any, NoReturn
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from sse_starlette.sse import EventSourceResponse
 
 from agent_workbench.api.agent_service import (
@@ -19,6 +19,7 @@ from agent_workbench.api.agent_service import (
     AgentValidationError,
     DryRunBody,
 )
+from agent_workbench.api.auth import Principal, get_principal
 from agent_workbench.core.models import (
     AgentContent,
     AgentDetail,
@@ -41,87 +42,132 @@ def _raise_http(exc: Exception) -> NoReturn:
 def register_agent_routes(app: FastAPI, service: AgentService) -> None:
 
     @app.get("/api/v1/agents", response_model=AgentListResponse)
-    async def list_agents() -> AgentListResponse:
-        return await service.list_agents()
+    async def list_agents(
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> AgentListResponse:
+        return await service.list_agents(principal.user_id)
 
     @app.get("/api/v1/agents/tools", response_model=list[AgentToolInfo])
-    async def list_agent_tools() -> list[AgentToolInfo]:
+    async def list_agent_tools(
+        _principal: Annotated[Principal, Depends(get_principal)],
+    ) -> list[AgentToolInfo]:
         return await service.list_tools()
 
     @app.get("/api/v1/agents/runtime", response_model=AgentRuntimeInfo)
-    async def agent_runtime() -> AgentRuntimeInfo:
+    async def agent_runtime(
+        _principal: Annotated[Principal, Depends(get_principal)],
+    ) -> AgentRuntimeInfo:
         return AgentRuntimeInfo.model_validate(service.runtime_info())
 
     @app.post("/api/v1/agents/import", response_model=AgentDetail, status_code=201)
-    async def import_agent(body: AgentImportBody) -> AgentDetail:
+    async def import_agent(
+        body: AgentImportBody,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> AgentDetail:
         try:
-            return await service.import_agent(body)
+            return await service.import_agent(body, principal.user_id)
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
 
     @app.post("/api/v1/agents", response_model=AgentDetail, status_code=201)
-    async def create_agent(body: AgentCreateBody) -> AgentDetail:
+    async def create_agent(
+        body: AgentCreateBody,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> AgentDetail:
         try:
-            return await service.create_agent(body)
+            return await service.create_agent(body, principal.user_id)
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
 
     @app.get("/api/v1/agents/{agent_id}", response_model=AgentDetail)
-    async def get_agent(agent_id: str) -> AgentDetail:
+    async def get_agent(
+        agent_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> AgentDetail:
         try:
-            return await service.get_agent(agent_id)
+            return await service.get_agent(agent_id, principal.user_id)
         except AgentNotFound as exc:
             _raise_http(exc)
 
     @app.put("/api/v1/agents/{agent_id}", response_model=AgentDetail)
-    async def update_agent(agent_id: str, body: AgentContent) -> AgentDetail:
+    async def update_agent(
+        agent_id: str,
+        body: AgentContent,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> AgentDetail:
         try:
-            return await service.update_agent(agent_id, body)
+            return await service.update_agent(agent_id, body, principal.user_id)
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
 
     @app.post("/api/v1/agents/{agent_id}/publish", response_model=AgentDetail)
-    async def publish_agent(agent_id: str, body: AgentPublishBody | None = None) -> AgentDetail:
+    async def publish_agent(
+        agent_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+        body: AgentPublishBody | None = None,
+    ) -> AgentDetail:
         try:
             return await service.publish_agent(
-                agent_id, body.version_id if body is not None else None
+                agent_id,
+                body.version_id if body is not None else None,
+                principal.user_id,
             )
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
 
     @app.post("/api/v1/agents/{agent_id}/rollback", response_model=AgentDetail)
-    async def rollback_agent(agent_id: str, body: AgentRollbackBody) -> AgentDetail:
+    async def rollback_agent(
+        agent_id: str,
+        body: AgentRollbackBody,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> AgentDetail:
         try:
-            return await service.rollback_agent(agent_id, body.version)
+            return await service.rollback_agent(agent_id, body.version, principal.user_id)
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
 
     @app.post("/api/v1/agents/{agent_id}/copy", response_model=AgentDetail, status_code=201)
-    async def copy_agent(agent_id: str, body: AgentCopyBody | None = None) -> AgentDetail:
+    async def copy_agent(
+        agent_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+        body: AgentCopyBody | None = None,
+    ) -> AgentDetail:
         try:
-            return await service.copy_agent(agent_id, body.name if body is not None else None)
+            return await service.copy_agent(
+                agent_id, body.name if body is not None else None, principal.user_id
+            )
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
 
     @app.delete("/api/v1/agents/{agent_id}")
-    async def delete_agent(agent_id: str) -> dict[str, str]:
+    async def delete_agent(
+        agent_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> dict[str, str]:
         try:
-            await service.delete_agent(agent_id)
+            await service.delete_agent(agent_id, principal.user_id)
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
         return {"status": "deleted", "agent_id": agent_id}
 
     @app.get("/api/v1/agents/{agent_id}/export")
-    async def export_agent(agent_id: str) -> dict[str, Any]:
+    async def export_agent(
+        agent_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> dict[str, Any]:
         try:
-            return await service.export_agent(agent_id)
+            return await service.export_agent(agent_id, principal.user_id)
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
 
     @app.post("/api/v1/agents/{agent_id}/dry-run")
-    async def dry_run_agent(agent_id: str, body: DryRunBody) -> EventSourceResponse:
+    async def dry_run_agent(
+        agent_id: str,
+        body: DryRunBody,
+        principal: Annotated[Principal, Depends(get_principal)],
+    ) -> EventSourceResponse:
         try:
-            snapshot, content = await service.prepare_dry_run(agent_id, body)
+            snapshot, content = await service.prepare_dry_run(agent_id, body, principal.user_id)
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
         return EventSourceResponse(service.stream_dry_run(snapshot, content, body))

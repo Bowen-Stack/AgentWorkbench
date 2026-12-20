@@ -45,6 +45,10 @@ def new_id() -> str:
     return uuid4().hex
 
 
+# 单用户模式 / 迁移前的历史数据归属的默认用户 id（与 users 表中的内置行一致）
+DEFAULT_OWNER_ID = "default"
+
+
 class ToolCall(BaseModel):
     id: str = Field(default_factory=new_id)
     name: str
@@ -179,6 +183,8 @@ class Task(BaseModel):
     agent: AgentSnapshot | None = None
     # 多 Agent 研究模式中按工作角色替换的自定义 Agent 版本快照。
     role_agents: dict[WorkRole, AgentSnapshot] = Field(default_factory=dict)
+    # 数据归属：开启用户体系后为创建者 user id；单用户模式/历史数据为 default。
+    owner_id: str = DEFAULT_OWNER_ID
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -339,6 +345,18 @@ class AgentRuntimeInfo(BaseModel):
     model: str
     providers: list[Literal["openai", "anthropic", "ollama"]] = Field(default_factory=list)
     mock_mode: bool = False
+
+
+class UserPublic(BaseModel):
+    """对外暴露的用户信息（绝不包含密码哈希）."""
+
+    id: str
+    username: str
+    email: str | None = None
+    is_admin: bool = False
+    is_active: bool = True
+    created_at: datetime
+    updated_at: datetime
 
 
 class Plan(BaseModel):

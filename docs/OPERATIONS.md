@@ -2,7 +2,7 @@
 
 > 逐项对照 `src/agent_workbench/config.py`（P0 修复后）。新增/修改环境变量必须同步本文第 4 节、
 > PLAN.md 附录 A 与 `ops/env/local.env.example`。
-> AgentWorkbench 定位为**多 Agent 研究与评测平台**：单实例部署、单用户口径，支持用户自定义 Agent（单实例内对所有使用者可见），没有多用户体系。
+> AgentWorkbench 定位为**多 Agent 研究与评测平台**：单实例部署；默认单用户模式（行为与旧版一致），可显式开启用户体系与数据隔离（`AW_AUTH_ENABLED=true`，见 4.2 节）。仍是单实例 + SQLite 部署，不提供水平扩展或租户级配额。
 
 ## 1. 环境要求
 
@@ -22,6 +22,8 @@ cp ops/env/local.env.example ops/env/local.env   # 填 key 后走真实模型；
 agent-workbench serve              # 或 python -m uvicorn agent_workbench.api.main:create_app
 cd frontend && npm ci && npm run dev
 agent-workbench research "调研目标"  # thin client，自动探活/拉起 API
+agent-workbench login --username alice --password '...'  # 开启用户体系后登录并保存令牌（~/.agent-workbench/credentials.json，0600）
+agent-workbench whoami / logout                           # 查看当前用户 / 登出并清除本机令牌（也可用 --token 或 AW_TOKEN）
 agent-workbench list               # 任务列表（含 interrupted，可 resume）
 agent-workbench cancel <task_id>   # 取消运行中任务
 agent-workbench approve <task_id> [--reject] [--approval-id ID]  # 人工签字（FUNC-13）
@@ -43,7 +45,8 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 - 字段约束启动即校验：concurrency≥1、max_steps≥1、budget_tokens>0、端口 1–65535 等。
 - 配置了 `AW_LLM_API_KEY` 则 `AW_LLM_BASE_URL` 必须非空（anthropic provider 可用官方默认端点）；key 以 SecretStr 存储，日志/repr 不泄露。
 - 真实 key + `AW_SANDBOX_MODE=local` → 启动拒绝，除非 `AW_ALLOW_INSECURE_SANDBOX=true`。
-- 非回环绑定（`AW_API_HOST` 不是 `127.0.0.1`/`localhost`/`::1`）必须配 `AW_API_KEY`，否则启动拒绝；无 key 且未显式 `AW_ALLOW_MOCK=true` 时同样拒绝。
+- 非回环绑定（`AW_API_HOST` 不是 `127.0.0.1`/`localhost`/`::1`）必须配 `AW_API_KEY` 或开启 `AW_AUTH_ENABLED=true`（由登录会话保护），否则启动拒绝；无 key 且未显式 `AW_ALLOW_MOCK=true` 时同样拒绝。
+- 用户体系：开启后除 `/api/v1/auth/config|register|login` 外，`/api/*` 与 `/metrics` 均需有效会话令牌或绑定了用户的 `AW_API_KEY`；管理员用户名与密码必须成对配置，密码长度不小于 `AW_AUTH_PASSWORD_MIN_LENGTH`。
 - CLI `--env-file <path>` 覆盖 env 文件（经 `AW_ENV_FILE` 传递给自动拉起的 uvicorn 子进程）。
 
 ## 4. 环境变量全表（与 `src/agent_workbench/config.py` 的 `Settings` 一一对应）
@@ -99,14 +102,22 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_RETENTION_DAYS | 30 | ≥1 | 终态任务与产物保留天数（周期 gc 清理，应用启动后延迟 1 分钟首跑，之后每小时） |
 | AW_TRACE_MAX_BYTES | 10485760 | ≥0 | 单个 `trace.jsonl` 字节上限；超过后轮转为 `trace.jsonl.1`（只保留 1 个备份），0=不轮转 |
 | AW_REPLAY_RETENTION_DAYS | 30 | ≥1 | LLM 录制回放文件保留天数；周期 gc 按记录 `ts` 清理超期行（无 `ts` 的旧记录保留） |
-| AW_MEMORY_MAX_ITEMS | 500 | ≥1 | 长期记忆单命名空间条数上限，超出淘汰最旧（当前应用为单共享命名空间，无用户体系） |
+| AW_MEMORY_MAX_ITEMS | 500 | ≥1 | 长期记忆单命名空间条数上限，超出淘汰最旧（开启用户体系后按用户命名空间分别计数） |
 | AW_MEMORY_TTL_DAYS | 90 | ≥1 | 长期记忆条目存活天数，过期不参与检索 |
 | AW_COST_PER_1K_TOKENS | 0.0 | ≥0 | 旧版统一成本估算单价（未配置输入/输出分项单价时使用，0=不估算） |
 | AW_COST_INPUT_PER_1K_TOKENS | 0.0 | ≥0 | 输入 token 每 1k 单价；与输出单价任一 >0 时启用分项计费 |
 | AW_COST_OUTPUT_PER_1K_TOKENS | 0.0 | ≥0 | 输出 token 每 1k 单价；与输入单价任一 >0 时启用分项计费 |
-| AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY |
+| AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY 或开启 AW_AUTH_ENABLED |
 | AW_API_PORT | 8000 | 1–65535 | |
-| AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填；单密钥，无多用户 |
+| AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；未开启用户体系时非回环绑定必填；开启用户体系后绑定到 AW_AUTH_API_KEY_USER 对应用户（不能匿名） |
+| AW_AUTH_ENABLED | false | bool | 用户体系与数据隔离总开关；关闭时保持单用户模式，行为与旧版一致 |
+| AW_AUTH_ALLOW_REGISTRATION | true | bool | 是否开放 POST /api/v1/auth/register；关闭后仅管理员可经 /api/v1/admin/users 创建用户 |
+| AW_AUTH_SESSION_TTL_S | 604800 | ≥60 | 会话令牌有效期（秒），过期后需重新登录 |
+| AW_AUTH_RATE_LIMIT_PER_MINUTE | 10 | ≥1 | 注册/登录接口单 IP 每分钟频率上限（防暴力尝试，429 + Retry-After） |
+| AW_AUTH_PASSWORD_MIN_LENGTH | 8 | 6–128 | 注册/创建用户/改密时的密码最小长度 |
+| AW_AUTH_ADMIN_USERNAME | None | 字符串 | 初始管理员用户名（须与 AW_AUTH_ADMIN_PASSWORD 成对配置）；启动时不存在则创建，已存在则确保管理员身份（不改写密码） |
+| AW_AUTH_ADMIN_PASSWORD | None | SecretStr | 初始管理员密码（≥最小长度）；仅在建号时哈希入库，不写日志 |
+| AW_AUTH_API_KEY_USER | default | 字符串 | 开启用户体系时 AW_API_KEY 绑定的用户名（默认 default 用户；该用户默认非管理员） |
 | AW_EXTRA_TRUSTED_HOSTS | "" | 逗号分隔 Host | 额外 TrustedHost 白名单；测试基建注入 test/testserver，生产默认不含 |
 | AW_LOG_LEVEL | INFO | | 日志级别 |
 | AW_OTEL_ENABLED | false | bool | OTel 追踪开关 |
@@ -127,6 +138,17 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 - **可观测**：事件载荷 `agent_definition`（单 Agent 在 `agent.step` / `model.called` / `tool.*` / `task.completed`，研究模式替换角色在 `agent.started` / `agent.step` / `model.called` / `tool.*` / `agent.completed`）标记 `id/version_id/version/name/role`；`GET /api/v1/tasks/{id}/replay` 的步骤与 `summary.agent_definitions` 保留这些引用；`/api/v1/stats` 返回 `agent_definitions` 聚合；`/metrics` 新增 `aw_agent_definition_tasks` 与 `aw_agent_definition_tokens`（标签 `id/name/version`）。
 - **备份**：自定义 Agent 表与任务快照都在 `workbench.db` 内，按第 6 节冷备 `workbench.db`（含 WAL/SHM）即一并备份；无需额外目录。
 
+### 4.2 用户体系与数据隔离
+
+- **开关**：`AW_AUTH_ENABLED=true` 开启；默认 `false` 时保持单用户模式（所有数据归属内置 `default` 用户，接口/CLI/测试行为不变）。
+- **初始化管理员**（二选一：本项目采用环境变量方式）：设置 `AW_AUTH_ADMIN_USERNAME` 与 `AW_AUTH_ADMIN_PASSWORD`。启动时若该用户名不存在则创建为管理员；若已存在则确保其为管理员但不改写密码。未配置管理员且开放注册时，首个注册用户**不会**自动成为管理员；应在首次启动前配置，或由已有管理员经 `POST /api/v1/admin/users` 建号。
+- **注册与登录**：`POST /api/v1/auth/register`（开放注册时可关 `AW_AUTH_ALLOW_REGISTRATION=false`，改为仅管理员建号）、`POST /api/v1/auth/login`（用户名或邮箱 + 密码）、`POST /api/v1/auth/logout`、`GET /api/v1/auth/me`、`GET /api/v1/auth/config`（前端判断是否开启用户体系与是否开放注册）。密码用标准库 `hashlib.scrypt` 加盐慢哈希，明文不落库、不进日志；会话令牌为 `secrets` 生成的不透明随机串，数据库只存 SHA-256 摘要，有效期 `AW_AUTH_SESSION_TTL_S`，登出或管理员停用后立即失效。注册/登录按客户端地址限流（`AW_AUTH_RATE_LIMIT_PER_MINUTE`）；任务写入限流按用户计数。
+- **管理员能力**：`GET/POST /api/v1/admin/users`、`PATCH /api/v1/admin/users/{id}` 可列出、创建、停用/启用、调整管理员与重置密码；不能停用/降级自己。管理员在 `/api/v1/stats`、`/metrics` 看到全局汇总，普通用户只看到自己的数据。`POST /api/v1/admin/gc` 仅管理员可调用。
+- **API key 兼容**：开启用户体系后 `AW_API_KEY` 仍可作为自动化/CLI 的备用凭据，但请求绑定到 `AW_AUTH_API_KEY_USER`（默认 `default` 用户）而不是匿名；该用户被停用或不存在时 key 返回 401。`default` 用户不可用密码登录（迁移生成的密码占位符）。
+- **数据归属与隔离**：任务（含事件、审批、产物目录、报告与执行步骤导出）与自定义 Agent 定义/版本记录所属用户（`tasks.owner_id`、`agent_definitions.owner_id`，迁移前数据归属 `default`）；长期记忆按用户命名空间隔离（非 default 用户使用 `user:<id>` 前缀，并与自定义 Agent `agent:<namespace>` 组合为 `user:<id>:agent:<ns>`；`default` 用户沿用旧命名空间以兼容历史记忆）。内置四个 Agent 预设对所有用户只读可见，自定义 Agent 默认私有。越权访问统一返回 404。审批 `operator` 在开启用户体系后记录真实用户名。
+- **迁移**：`workbench.db` schema v7 新增 `users`、`sessions` 表与上述 `owner_id` 列；启动时自动迁移，可重复执行；旧库历史任务/Agent 自动归属 `default`。
+- **当前边界**：仍是单实例 + SQLite（内存态任务表 + 单写者，不支持多副本）；没有找回密码、邮箱验证或自助改密（管理员可重置密码）；没有租户级配额/计费；前端会话令牌存于浏览器 localStorage；SSE 通过 fetch 携带 `Authorization: Bearer`。关闭用户体系后回到单用户共享模式。
+
 
 ## 5. 部署
 
@@ -137,7 +159,7 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
   导出带哈希的依赖清单，`pip install --require-hashes` 在安装时校验每个包的哈希（前端 `npm ci` 同样校验
   `package-lock.json` 的完整性哈希）。基础镜像按 digest 固定，依赖更新由 Dependabot 覆盖 pip / npm /
   GitHub Actions / Dockerfile / Compose。
-  镜像内 `AW_API_HOST=0.0.0.0` 与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY`**（见 C-G-001）；不设置会拒绝启动。
+  镜像内 `AW_API_HOST=0.0.0.0` 与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY` 或开启 `AW_AUTH_ENABLED=true`**（见 C-G-001）；两者都没有会拒绝启动。开启用户体系时请同时配置 `AW_AUTH_ADMIN_USERNAME/AW_AUTH_ADMIN_PASSWORD` 以便首次登录管理。
   uvicorn 统一以 `--no-proxy-headers` 启动（镜像 CMD、`agent-workbench serve` 与 `scripts/start-dev.ps1` 均已内置）：
   uvicorn 默认会信任来自 127.0.0.1 的 `X-Forwarded-For` 并改写客户端地址，从而绕过应用自身的 `AW_TRUSTED_PROXIES` 策略；
   关闭后代理头只由鉴权后的限流中间件按配置解析。
@@ -265,8 +287,7 @@ docker compose -f ops/docker-compose.yml start app
 
 ### 8.1 指标接口
 
-- `GET /metrics` 输出 Prometheus 文本格式（配置 `AW_API_KEY` 时与 `/api/*` 一样需要认证，可用 `X-API-Key` 或
-  `Authorization: Bearer`，或在反向代理层放行内网抓取）。
+- `GET /metrics` 输出 Prometheus 文本格式（配置 `AW_API_KEY` 或开启 `AW_AUTH_ENABLED` 时与 `/api/*` 一样需要认证：可用会话 `Authorization: Bearer`、`X-API-Key`，或在反向代理层放行内网抓取）。开启用户体系后普通用户只看到自己任务相关的指标，管理员看到全局指标；Prometheus 抓取建议使用绑定管理员（或专用）用户的 `AW_API_KEY` 或管理员令牌。
 - 主要指标：
   - HTTP：`aw_http_requests_total{method,path,status}`、`aw_http_request_errors_total{status}`、
     `aw_http_error_ratio`、`aw_http_request_duration_seconds`（histogram，按秒分桶）；
@@ -328,19 +349,19 @@ rule_files:
 
 | 项 | 要求 | 原因 / 配置 |
 |---|---|---|
-| API key（强制） | 必须显式设置 `AW_API_KEY`（即使绑定在 `127.0.0.1` 由反向代理转发也要设置） | 配置后 `/api/*` 与 `/metrics` 才要求认证；不要把未认证服务直接暴露到公网；单密钥不是多用户认证 |
+| 认证（强制） | 显式设置 `AW_API_KEY`，或开启 `AW_AUTH_ENABLED=true` 并配置初始管理员；对外部署建议同时设置 `AW_API_KEY` | 非回环绑定没有认证会拒绝启动；`AW_API_KEY` 是单密钥门禁，开启用户体系后提供按用户登录/隔离，但仍不应把未认证服务直接暴露到公网 |
 | 关闭模拟模式 | `AW_ALLOW_MOCK=false`，配置真实 `AW_LLM_API_KEY` + `AW_LLM_BASE_URL` | 防止对外服务静默返回脚本化演示数据；模拟模式只用于本地回环或演示 |
 | 真实浏览器 | `AW_BROWSER_MODE=playwright`（compose 默认），`AW_BROWSER_HEADLESS=true` | 生产默认真实抓取；镜像已安装 Chromium 与系统依赖 |
 | 浏览器出网限制 | 配置 `AW_BROWSER_DOMAIN_ALLOWLIST`，保持 `AW_BROWSER_ALLOWED_PORTS=80,443` | 域白名单 + 端口白名单 + 固定出口代理；留空域白名单等于不限制域 |
 | 沙箱模式与镜像 | `AW_SANDBOX_MODE=docker`，不要设置 `AW_ALLOW_INSECURE_SANDBOX=true`；`AW_SANDBOX_IMAGE` 固定 `@sha256:` digest | 代码执行必须隔离；compose 启动前默认预下载沙箱镜像，避免运行期拉取失败 |
 | 审批 | `AW_APPROVAL_TIMEOUT_S=300`，`AW_APPROVAL_TIMEOUT_ACTION=fail` | 高风险动作 fail-closed |
-| 网络暴露 | 宿主机仅发布到 `127.0.0.1:8000`，由反向代理终止 TLS 并转发；显式配置 `AW_EXTRA_TRUSTED_HOSTS`（如代理域名） | 应用自身不做账号体系与 TLS；`TrustedHostMiddleware` 默认只信任绑定地址/localhost/127.0.0.1 |
+| 网络暴露 | 宿主机仅发布到 `127.0.0.1:8000`，由反向代理终止 TLS 并转发；显式配置 `AW_EXTRA_TRUSTED_HOSTS`（如代理域名） | 应用自身不做 TLS；账号体系为可选开关（默认关闭）；`TrustedHostMiddleware` 默认只信任绑定地址/localhost/127.0.0.1 |
 | 资源与日志 | 保持 compose 中的 mem/CPU/pids 上限与日志轮转 | 防止单实例被并发任务或大日志拖垮 |
 | 数据备份 | 定期按第 6 节冷备 `aw-artifacts` 卷并演练恢复 | SQLite 单实例数据无内置副本 |
 | 数据保留 | 设置 `AW_RETENTION_DAYS`、`AW_TRACE_MAX_BYTES`、`AW_REPLAY_RETENTION_DAYS`，按合规要求调整 | 周期 gc 清理超期终态任务/产物/记忆/回放记录；trace 按大小轮转 |
 | 限流与代理 | 反向代理后按需设置 `AW_TRUSTED_PROXIES`（代理 IP/CIDR）；默认不信任 `X-Forwarded-For` | 先鉴权再限流；仅可信代理解析真实客户端地址 |
 | 监控告警 | 抓取 `/metrics` 并加载 `ops/alerts.yml`；配置费用单价以启用费用告警 | 见第 8 节 |
-| 单实例 | 只运行一个 `app` 副本 | 任务表/总线在进程内存中，SQLite 单写者；多副本会出现状态不一致 |
+| 单实例 | 只运行一个 `app` 副本 | 任务表/总线在进程内存中，SQLite 单写者；多副本会出现状态不一致（开启用户体系后仍是单实例 + SQLite，限流计数也在进程内） |
 
 ## 10. 排障
 
@@ -349,7 +370,9 @@ rule_files:
 | 填了 key 仍走 mock | 确认文件在 `ops/env/local.env` 或 `.env`（优先级 `.env` > `ops/env/local.env`，OS 环境变量最高），看启动日志模式声明；检查是否设置了 `AW_LLM_MODE=replay` |
 | 启动报 extra_forbidden | env 文件里有未知 `AW_*` 变量（拼错或已删除的死配置） |
 | 启动报 local sandbox refused | 真实 key + local 沙箱被拒；改 docker 或显式豁免（生产不应豁免） |
-| 启动报 AW_API_KEY must be set | 绑定到非回环地址或 compose 设置了 `AW_API_HOST=0.0.0.0`，需提供 `AW_API_KEY` |
+| 启动报 AW_API_KEY must be set | 绑定到非回环地址或 compose 设置了 `AW_API_HOST=0.0.0.0`，需提供 `AW_API_KEY`，或设置 `AW_AUTH_ENABLED=true` 启用用户体系 |
+| 登录后立即 401 / 前端跳回登录页 | 会话已过期（`AW_AUTH_SESSION_TTL_S`）、已登出，或管理员停用了账户；重新登录；CLI 检查 `~/.agent-workbench/credentials.json` 或用 `--token` |
+| 注册返回 403 | `AW_AUTH_ALLOW_REGISTRATION=false`（仅管理员可建号），或未开启 `AW_AUTH_ENABLED`（返回 404） |
 | SSE 返回 400 | Last-Event-ID / after 非法（非整数或负数）；404/401 时前端停止重连并展示对应状态 |
 | 任务一直 running（旧版本） | P0 前 REL-01 缺陷；现在任何异常都落终态，看 task.failed 的 error |
 | 浏览器工具报 UrlBlockedError | URL 策略拦截：非 http/https、内网/保留地址、端口不在 `AW_BROWSER_ALLOWED_PORTS`、或不在 `AW_BROWSER_DOMAIN_ALLOWLIST`；见 SECURITY.md L2 |

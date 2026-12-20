@@ -91,6 +91,8 @@ class LLMMetrics:
     def __init__(self, recent_limit: int = 12) -> None:
         self._per_task: dict[str, dict[str, int]] = {}
         self._per_model: dict[str, dict[str, int]] = {}
+        # 任务 x 模型明细：按用户过滤统计时重建 by_model（不泄漏他人用量）
+        self._per_task_model: dict[str, dict[str, dict[str, int]]] = {}
         self._recent: deque[LLMCall] = deque(maxlen=recent_limit)
 
     def record(  # noqa: PLR0913 -- task / 耗时 / token / 模型 / 输入输出拆分
@@ -112,7 +114,8 @@ class LLMMetrics:
             output_tokens=output_tokens,
         )
         _last_call.set(call)
-        for table, key in ((self._per_task, task_id), (self._per_model, model or "unknown")):
+        model_key = model or "unknown"
+        for table, key in ((self._per_task, task_id), (self._per_model, model_key)):
             slot = table.setdefault(key, _empty_slot())
             slot["calls"] += 1
             slot["total_ms"] += duration_ms
@@ -120,6 +123,14 @@ class LLMMetrics:
             slot["tokens"] += tokens
             slot["input_tokens"] += input_tokens
             slot["output_tokens"] += output_tokens
+        task_models = self._per_task_model.setdefault(task_id, {})
+        task_slot = task_models.setdefault(model_key, _empty_slot())
+        task_slot["calls"] += 1
+        task_slot["total_ms"] += duration_ms
+        task_slot["max_ms"] = max(task_slot["max_ms"], duration_ms)
+        task_slot["tokens"] += tokens
+        task_slot["input_tokens"] += input_tokens
+        task_slot["output_tokens"] += output_tokens
         self._recent.append(call)
 
     @staticmethod
@@ -139,6 +150,7 @@ class LLMMetrics:
 
     def forget(self, task_id: str) -> None:
         self._per_task.pop(task_id, None)
+        self._per_task_model.pop(task_id, None)
         self._recent = deque(
             (call for call in self._recent if call.task_id != task_id),
             maxlen=self._recent.maxlen,
@@ -157,20 +169,48 @@ class LLMMetrics:
             "max_ms": slot["max_ms"],
         }
 
+    def _model_slots(self, task_ids: set[str] | None) -> dict[str, dict[str, int]]:
+        if task_ids is None:
+            return self._per_model
+        merged: dict[str, dict[str, int]] = {}
+        for task_id, models in self._per_task_model.items():
+            if task_id not in task_ids:
+                continue
+            for model_key, slot in models.items():
+                target = merged.setdefault(model_key, _empty_slot())
+                for key, value in slot.items():
+                    if key == "max_ms":
+                        target[key] = max(target[key], value)
+                    else:
+                        target[key] += value
+        return merged
+
+    def _scoped_recent(self, task_ids: set[str] | None) -> list[LLMCall]:
+        calls = list(self._recent)
+        if task_ids is None:
+            return calls
+        return [call for call in calls if call.task_id in task_ids]
+
     def summary(
         self,
         *,
         cost_input_per_1k: float = 0.0,
         cost_output_per_1k: float = 0.0,
         cost_per_1k: float = 0.0,
+        task_ids: set[str] | None = None,
     ) -> dict[str, Any]:
-        calls = sum(slot["calls"] for slot in self._per_task.values())
-        total_ms = sum(slot["total_ms"] for slot in self._per_task.values())
-        tokens = sum(slot["tokens"] for slot in self._per_task.values())
-        input_tokens = sum(slot["input_tokens"] for slot in self._per_task.values())
-        output_tokens = sum(slot["output_tokens"] for slot in self._per_task.values())
+        slots = [
+            slot
+            for task_id, slot in self._per_task.items()
+            if task_ids is None or task_id in task_ids
+        ]
+        calls = sum(slot["calls"] for slot in slots)
+        total_ms = sum(slot["total_ms"] for slot in slots)
+        tokens = sum(slot["tokens"] for slot in slots)
+        input_tokens = sum(slot["input_tokens"] for slot in slots)
+        output_tokens = sum(slot["output_tokens"] for slot in slots)
         by_model: dict[str, dict[str, Any]] = {}
-        for model, slot in sorted(self._per_model.items()):
+        for model, slot in sorted(self._model_slots(task_ids).items()):
             entry = self._summary_slot(slot)
             entry["cost_estimate"] = estimate_cost(
                 tokens=slot["tokens"],
@@ -187,7 +227,7 @@ class LLMMetrics:
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "avg_ms": round(total_ms / calls, 1) if calls else 0.0,
-            "max_ms": max((slot["max_ms"] for slot in self._per_task.values()), default=0),
+            "max_ms": max((slot["max_ms"] for slot in slots), default=0),
             "cost_estimate": estimate_cost(
                 tokens=tokens,
                 input_tokens=input_tokens,
@@ -206,13 +246,16 @@ class LLMMetrics:
                     "output_tokens": call.output_tokens,
                     "model": call.model,
                 }
-                for call in self._recent
+                for call in self._scoped_recent(task_ids)
             ],
         }
 
-    def model_totals(self) -> dict[str, dict[str, Any]]:
+    def model_totals(self, task_ids: set[str] | None = None) -> dict[str, dict[str, Any]]:
         """按模型的累计调用次数 / token / 耗时（供 /metrics 暴露）."""
-        return {model: self._summary_slot(slot) for model, slot in sorted(self._per_model.items())}
+        return {
+            model: self._summary_slot(slot)
+            for model, slot in sorted(self._model_slots(task_ids).items())
+        }
 
 
 def _label(value: str) -> str:

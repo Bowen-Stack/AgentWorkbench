@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from importlib import import_module
 from pathlib import Path
 
@@ -123,3 +124,105 @@ def test_approve_command_with_explicit_id_reject() -> None:
     result = runner.invoke(cli_mod.app, ["approve", "t1", "--approval-id", "a1", "--reject"])
     assert result.exit_code == 0
     assert json.loads(route.calls.last.request.content)["decision"] == "reject"
+
+
+@respx.mock
+def test_login_saves_token_and_uses_bearer_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creds = tmp_path / "creds" / "credentials.json"
+    monkeypatch.setenv("AW_CREDENTIALS_FILE", str(creds))
+    monkeypatch.delenv("AW_TOKEN", raising=False)
+    monkeypatch.delenv("AW_API_KEY", raising=False)
+    get_settings.cache_clear()
+    try:
+        respx.get(f"{API}/healthz").mock(return_value=httpx.Response(200, json={"status": "ok"}))
+        login_route = respx.post(f"{API}/api/v1/auth/login").mock(
+            return_value=httpx.Response(
+                200, json={"token": "tok-123", "user": {"username": "alice"}}
+            )
+        )
+        result = runner.invoke(
+            cli_mod.app, ["login", "--username", "alice", "--password", "pw-123456"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "alice" in result.output
+        assert "pw-123456" not in result.output
+        assert json.loads(login_route.calls.last.request.content) == {
+            "identifier": "alice",
+            "password": "pw-123456",
+        }
+        assert json.loads(creds.read_text(encoding="utf-8")) == {
+            API: {"token": "tok-123", "username": "alice"}
+        }
+        if os.name != "nt":
+            assert stat.S_IMODE(creds.stat().st_mode) == 0o600
+
+        tasks_route = respx.get(f"{API}/api/v1/tasks").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        listed = runner.invoke(cli_mod.app, ["list"])
+        assert listed.exit_code == 0
+        assert tasks_route.calls.last.request.headers["authorization"] == "Bearer tok-123"
+
+        # --token 参数优先于本地凭据文件
+        explicit = runner.invoke(cli_mod.app, ["--token", "explicit-tok", "list"])
+        assert explicit.exit_code == 0
+        assert tasks_route.calls.last.request.headers["authorization"] == "Bearer explicit-tok"
+    finally:
+        os.environ.pop("AW_TOKEN", None)
+        get_settings.cache_clear()
+
+
+@respx.mock
+def test_login_register_failure_and_whoami_logout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creds = tmp_path / "credentials.json"
+    monkeypatch.setenv("AW_CREDENTIALS_FILE", str(creds))
+    monkeypatch.delenv("AW_TOKEN", raising=False)
+    try:
+        respx.get(f"{API}/healthz").mock(return_value=httpx.Response(200, json={"status": "ok"}))
+        register_route = respx.post(f"{API}/api/v1/auth/register").mock(
+            return_value=httpx.Response(
+                201, json={"token": "reg-tok", "user": {"username": "newbie"}}
+            )
+        )
+        result = runner.invoke(
+            cli_mod.app,
+            ["login", "--register", "--username", "newbie", "--password", "pw-123456"],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(register_route.calls.last.request.content) == {
+            "username": "newbie",
+            "password": "pw-123456",
+        }
+        assert json.loads(creds.read_text(encoding="utf-8"))[API]["token"] == "reg-tok"
+
+        respx.get(f"{API}/api/v1/auth/me").mock(
+            return_value=httpx.Response(200, json={"username": "newbie", "is_admin": False})
+        )
+        who = runner.invoke(cli_mod.app, ["whoami"])
+        assert who.exit_code == 0
+        assert "newbie" in who.output
+        assert "用户" in who.output
+
+        logout_route = respx.post(f"{API}/api/v1/auth/logout").mock(
+            return_value=httpx.Response(200, json={"status": "logged_out"})
+        )
+        out = runner.invoke(cli_mod.app, ["logout"])
+        assert out.exit_code == 0
+        assert logout_route.calls.last.request.headers["authorization"] == "Bearer reg-tok"
+        assert json.loads(creds.read_text(encoding="utf-8")) == {}
+
+        bad = respx.post(f"{API}/api/v1/auth/login").mock(
+            return_value=httpx.Response(401, json={"detail": "invalid username or password"})
+        )
+        failed = runner.invoke(
+            cli_mod.app, ["login", "--username", "alice", "--password", "wrong-pass"]
+        )
+        assert failed.exit_code == 1
+        assert bad.called
+        assert json.loads(creds.read_text(encoding="utf-8")) == {}
+    finally:
+        os.environ.pop("AW_TOKEN", None)

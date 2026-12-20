@@ -23,6 +23,7 @@ from pydantic import TypeAdapter
 
 from agent_workbench.core.bus import COUNTER_KEYS
 from agent_workbench.core.models import (
+    DEFAULT_OWNER_ID,
     TERMINAL_TASK_STATUSES,
     AgentContent,
     AgentEvent,
@@ -137,6 +138,40 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE tasks ADD COLUMN agent_json TEXT;
     ALTER TABLE tasks ADD COLUMN role_agents_json TEXT;
     """,
+    # v7：用户体系与数据归属。users/sessions 表用于登录会话；tasks 与
+    # agent_definitions 新增 owner_id 归属列，历史数据统一归默认用户 default。
+    # 事件/审批/沙箱产物随任务归属（经 task_id 关联），长期记忆已有 user_id 列。
+    """
+    CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        email TEXT,
+        password_hash TEXT NOT NULL,
+        is_admin INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX idx_users_email ON users (email) WHERE email IS NOT NULL;
+    CREATE TABLE sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+    );
+    CREATE INDEX idx_sessions_user ON sessions (user_id);
+    CREATE INDEX idx_sessions_expires ON sessions (expires_at);
+    INSERT OR IGNORE INTO users
+        (id, username, email, password_hash, is_admin, is_active, created_at, updated_at)
+    VALUES
+        ('default', 'default', NULL, '!', 0, 1,
+         '1970-01-01T00:00:00+00:00', '1970-01-01T00:00:00+00:00');
+    ALTER TABLE tasks ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'default';
+    CREATE INDEX idx_tasks_owner ON tasks (owner_id);
+    ALTER TABLE agent_definitions ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'default';
+    CREATE INDEX idx_agent_definitions_owner ON agent_definitions (owner_id);
+    """,
 )
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
@@ -147,7 +182,7 @@ _ROLE_AGENTS_ADAPTER: TypeAdapter[dict[WorkRole, AgentSnapshot]] = TypeAdapter(
 _TASK_SELECT = (
     "SELECT id, title, goal, mode, status, quality_status, created_at, updated_at, "
     "final_output, error, plan_json, results_json, review_json, agent_stats_json, "
-    "run, error_retryable, agent_json, role_agents_json FROM tasks"
+    "run, error_retryable, agent_json, role_agents_json, owner_id FROM tasks"
 )
 
 
@@ -294,6 +329,7 @@ def _serialize_task_row(state: State) -> tuple[Any, ...]:
         int(task.error_retryable),
         task.agent.model_dump_json() if task.agent is not None else None,
         (_ROLE_AGENTS_ADAPTER.dump_json(task.role_agents).decode() if task.role_agents else None),
+        task.owner_id,
     )
 
 
@@ -322,8 +358,8 @@ class TaskRepository(_Store):
                 "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, quality_status, "
                 "created_at, updated_at, final_output, error, plan_json, results_json, "
                 "review_json, agent_stats_json, run, error_retryable, agent_json, "
-                "role_agents_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "role_agents_json, owner_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 row,
             )
             await db.commit()
@@ -412,11 +448,12 @@ class AgentDefinitionRow:
     published_version_id: str | None
     created_at: datetime
     updated_at: datetime
+    owner_id: str = DEFAULT_OWNER_ID
 
 
 _AGENT_SELECT = (
     "SELECT id, name, description, icon, category, source_preset_id, published_version_id, "
-    "created_at, updated_at FROM agent_definitions"
+    "created_at, updated_at, owner_id FROM agent_definitions"
 )
 _VERSION_SELECT = (
     "SELECT id, agent_id, version, status, content_json, created_at, published_at "
@@ -435,6 +472,7 @@ def _definition_from_row(row: sqlite3.Row) -> AgentDefinitionRow:
         published_version_id=row[6],
         created_at=datetime.fromisoformat(row[7]),
         updated_at=datetime.fromisoformat(row[8]),
+        owner_id=row[9],
     )
 
 
@@ -454,7 +492,12 @@ class AgentRepository(_Store):
     """Agent 定义与不可变版本快照的持久化（定义元数据 + 版本表）."""
 
     async def create(
-        self, agent_id: str, content: AgentContent, *, source_preset_id: str | None = None
+        self,
+        agent_id: str,
+        content: AgentContent,
+        *,
+        source_preset_id: str | None = None,
+        owner_id: str = DEFAULT_OWNER_ID,
     ) -> AgentVersion:
         now = utcnow()
         version_id = new_id()
@@ -464,8 +507,8 @@ class AgentRepository(_Store):
             try:
                 await conn.execute(
                     "INSERT INTO agent_definitions (id, name, description, icon, category, "
-                    "source_preset_id, published_version_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                    "source_preset_id, published_version_id, created_at, updated_at, owner_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
                     (
                         agent_id,
                         content.name,
@@ -475,6 +518,7 @@ class AgentRepository(_Store):
                         source_preset_id,
                         now.isoformat(),
                         now.isoformat(),
+                        owner_id,
                     ),
                 )
                 await conn.execute(
@@ -508,9 +552,15 @@ class AgentRepository(_Store):
             row = await cursor.fetchone()
         return _definition_from_row(row) if row is not None else None
 
-    async def list_definitions(self) -> list[AgentDefinitionRow]:
+    async def list_definitions(self, *, owner_id: str | None = None) -> list[AgentDefinitionRow]:
         async with self._connect() as db:
-            cursor = await db.execute(_AGENT_SELECT + " ORDER BY updated_at DESC, id")
+            if owner_id is None:
+                cursor = await db.execute(_AGENT_SELECT + " ORDER BY updated_at DESC, id")
+            else:
+                cursor = await db.execute(
+                    _AGENT_SELECT + " WHERE owner_id = ? ORDER BY updated_at DESC, id",
+                    (owner_id,),
+                )
             rows = await cursor.fetchall()
         return [_definition_from_row(row) for row in rows]
 
@@ -730,6 +780,7 @@ def _state_from_row(row: sqlite3.Row) -> State:
         error_retryable=bool(row[15]),
         agent=AgentSnapshot.model_validate_json(row[16]) if row[16] else None,
         role_agents=(_ROLE_AGENTS_ADAPTER.validate_json(row[17]) if row[17] else {}),
+        owner_id=row[18] or DEFAULT_OWNER_ID,
     )
     stats = _STATS_ADAPTER.validate_json(row[13]) if row[13] else {}
     return State(
