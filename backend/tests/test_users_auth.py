@@ -1131,3 +1131,29 @@ async def test_dry_run_approval_restricted_to_initiating_user(tmp_path: Path) ->
         holder.set_result(None)
         await session.runner
         agent_service._dry_runs.clear()
+
+
+# ---- 容器编排：用户体系设置必须能传进容器 ----
+
+
+def test_compose_passes_auth_settings_and_does_not_force_api_key() -> None:
+    """开启用户体系时容器要能收到 AW_AUTH_*；没有 AW_API_KEY 也可由登录会话保护.
+
+    compose 本身不再强制 AW_API_KEY；两者都没有的情况由应用配置校验在启动时拒绝
+    （见 test_auth_config_validation）。这里只按文本检查编排文件，不引入 YAML 依赖。
+    """
+    compose = Path(__file__).resolve().parents[2] / "ops" / "docker-compose.yml"
+    text = compose.read_text(encoding="utf-8")
+    assert "AW_API_KEY: ${AW_API_KEY:-}" in text
+    assert ":?" not in next(line for line in text.splitlines() if "AW_API_KEY: ${" in line)
+    for name in (
+        "AW_AUTH_ENABLED",
+        "AW_AUTH_ALLOW_REGISTRATION",
+        "AW_AUTH_SESSION_TTL_S",
+        "AW_AUTH_RATE_LIMIT_PER_MINUTE",
+        "AW_AUTH_PASSWORD_MIN_LENGTH",
+        "AW_AUTH_ADMIN_USERNAME",
+        "AW_AUTH_ADMIN_PASSWORD",
+        "AW_AUTH_API_KEY_USER",
+    ):
+        assert f"{name}: ${{{name}:-" in text, name
