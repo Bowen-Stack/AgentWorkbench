@@ -9,8 +9,14 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER, AGENT_TEXT_COLORS } from '../lib/agents'
 import { ApiError, api, resetApiKeyPrompt } from '../lib/api'
 import { extractRuntimeModes } from '../lib/runtimeMode'
-import type { TaskMode, TaskStatus } from '../lib/types'
+import type { TaskCreate, TaskMode, TaskStatus, WorkRole } from '../lib/types'
 import { isDeletableStatus } from '../lib/types'
+
+const WORK_ROLES: { role: WorkRole; label: string }[] = [
+  { role: 'researcher', label: '调研 Researcher' },
+  { role: 'coder', label: '编码 Coder' },
+  { role: 'reviewer', label: '评审 Reviewer' },
+]
 
 const STATUS_COLOR: Record<TaskStatus, string> = {
   pending: '#93A3BE',
@@ -53,6 +59,12 @@ export function TaskList() {
   const navigate = useNavigate()
   const [goal, setGoal] = useState('')
   const [mode, setMode] = useState<TaskMode>('research')
+  const [agentId, setAgentId] = useState('')
+  const [roleAgents, setRoleAgents] = useState<Record<WorkRole, string>>({
+    researcher: '',
+    coder: '',
+    reviewer: '',
+  })
   const [filter, setFilter] = useState<FilterKey>('all')
   const [sortDesc, setSortDesc] = useState(true)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
@@ -82,14 +94,39 @@ export function TaskList() {
     refetchInterval: 3000,
   })
   const stats = useQuery({ queryKey: ['stats'], queryFn: api.getStats, refetchInterval: 2000 })
+  const agentsQuery = useQuery({ queryKey: ['agents'], queryFn: api.listAgents })
+  const usableAgents = useMemo(
+    () => (agentsQuery.data?.custom ?? []).filter((item) => item.published_version != null),
+    [agentsQuery.data],
+  )
 
   // AW: creating a task starts it immediately so the user lands on a running task
   // instead of a pending screen. A start failure is carried to the detail page.
   const create = useMutation({
-    mutationFn: async (preset?: { goal: string; mode: TaskMode }) => {
+    mutationFn: async (preset?: {
+      goal: string
+      mode: TaskMode
+      agentId?: string
+      roleAgents?: Record<WorkRole, string>
+    }) => {
       const g = preset?.goal ?? goal
       const m = preset?.mode ?? mode
-      const task = await api.createTask({ title: g.slice(0, 50), goal: g, mode: m })
+      const chosenAgent = preset?.agentId ?? agentId
+      const chosenRoles = preset?.roleAgents ?? roleAgents
+      const body: TaskCreate = { title: g.slice(0, 50), goal: g, mode: m }
+      if (m === 'run' && chosenAgent) {
+        body.agent_id = chosenAgent
+      }
+      if (m === 'research') {
+        const selected: Record<string, { agent_id: string }> = {}
+        for (const { role } of WORK_ROLES) {
+          if (chosenRoles[role]) selected[role] = { agent_id: chosenRoles[role] }
+        }
+        if (Object.keys(selected).length > 0) {
+          body.role_agents = selected as TaskCreate['role_agents']
+        }
+      }
+      const task = await api.createTask(body)
       try {
         await api.startTask(task.id)
         return { task, startError: null as string | null }
@@ -104,6 +141,8 @@ export function TaskList() {
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
       void queryClient.invalidateQueries({ queryKey: ['stats'] })
       setGoal('')
+      setAgentId('')
+      setRoleAgents({ researcher: '', coder: '', reviewer: '' })
       navigate(`/task/${task.id}`, startError ? { state: { startError } } : undefined)
     },
   })
@@ -465,6 +504,63 @@ export function TaskList() {
                 >
                   {mode === 'research' ? '创建并开始研究任务' : '创建并开始单 Agent 任务'}
                 </button>
+              </div>
+              <div className="mt-3 rounded-md border border-hud bg-paper/40 p-3">
+                {mode === 'run' ? (
+                  <label className="block text-[12px] text-ink-soft">
+                    Agent 定义（可选）
+                    <select
+                      value={agentId}
+                      onChange={(event) => setAgentId(event.target.value)}
+                      aria-label="Agent 定义"
+                      className="mt-1 w-full rounded-md border border-hud bg-paper/60 px-3 py-2 font-mono text-[12px] text-ink-soft focus:border-brand/60"
+                    >
+                      <option value="">默认平台 Agent（行为与之前一致）</option>
+                      {usableAgents.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name} · 已发布 v{item.published_version}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <fieldset>
+                    <legend className="text-[12px] text-ink-soft">
+                      工作角色 Agent（可选；Supervisor 规划与派发保持不变）
+                    </legend>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                      {WORK_ROLES.map(({ role, label }) => (
+                        <label key={role} className="block text-[12px] text-ink-soft">
+                          {label}
+                          <select
+                            value={roleAgents[role]}
+                            onChange={(event) =>
+                              setRoleAgents((prev) => ({ ...prev, [role]: event.target.value }))
+                            }
+                            aria-label={`${label} Agent`}
+                            className="mt-1 w-full rounded-md border border-hud bg-paper/60 px-2 py-2 font-mono text-[12px] text-ink-soft focus:border-brand/60"
+                          >
+                            <option value="">默认角色</option>
+                            {usableAgents.map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.name} · v{item.published_version}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
+                {usableAgents.length === 0 && !agentsQuery.isPending && (
+                  <p className="mt-2 font-mono text-[11px] text-muted">
+                    暂无已发布的自定义 Agent；可在{' '}
+                    <Link to="/agents" className="text-brand hover:underline">
+                      Agent 管理
+                    </Link>{' '}
+                    创建并发布。
+                  </p>
+                )}
               </div>
               {create.isError && (
                 <p role="alert" className="mt-2 font-mono text-[12px] text-danger">
