@@ -36,10 +36,12 @@
 | DELETE | `/api/v1/agents/{id}` | 删除定义；被运行中任务引用返回 409，预设不可删 409 | 200 / 404 / 409 |
 | GET | `/api/v1/agents/{id}/export` | 导出 `{format: "agent-workbench.agent/v1", exported_at, agent: AgentContent}`（不含内部 id 与密钥字段） | 200 / 404 |
 | POST | `/api/v1/agents/import` | body `{format: "agent-workbench.agent/v1", agent: AgentContent}`；严格校验结构与字段、工具已注册、模型提供方一致 | 201 / 422 |
-| POST | `/api/v1/agents/{id}/dry-run` | 流式试运行（SSE）。body `{message(1–32768), history?: [{role: user\|assistant, content}], version_id? \| version?}`；省略版本时优先当前草稿，否则已发布版本；不写任务/事件/记忆，高风险工具自动超时拒绝（`approval.timeout` + `tool.failed`）；计入任务写接口限流 | 200 / 404 / 422 / 429 |
-| GET | `/api/v1/memories` | 查看长期记忆条目（默认命名空间；自定义 Agent 的其他命名空间通过 `agent:<namespace>` 隔离存储） | 200 |
-| DELETE | `/api/v1/memories/{memory_id}` | 删除单条长期记忆 | 200 / 404 |
-| DELETE | `/api/v1/memories` | 清空全部长期记忆，返回 `{status, deleted}` | 200 |
+| POST | `/api/v1/agents/{id}/dry-run` | 流式试运行（SSE）。body `{message(1–32768), history?: [{role: user\|assistant, content}], version_id? \| version?}`；省略版本时优先当前草稿，否则已发布版本；不写任务/事件/记忆，高风险工具发出 `approval.required` 后等待人工批准/拒绝（超时按 `approval_timeout_s` 跳过；`approval.timeout` + `tool.failed`）；计入任务写接口限流 | 200 / 404 / 422 / 429 |
+| POST | `/api/v1/agents/{id}/dry-run/{run_id}/approve` | 试运行中的高风险工具审批。`run_id` 为 SSE 事件的 `task_id`（`dryrun-*`）；body `{approvalId, decision: approve\|reject}`；只在对应试运行会话仍等待该审批时成功（否则 404）；`operator` 由服务端认证面推导 | 200 / 404 / 422 |
+| GET | `/api/v1/memories/namespaces` | 列出自定义 Agent 定义版本中已启用（`memory.enabled=true`）且非 `default` 的命名空间及所属 Agent：`[{namespace, agents: [{id, name}]}]` | 200 |
+| GET | `/api/v1/memories` | 查看长期记忆条目；`?namespace=` 缺省或 `default` 为默认命名空间，否则须为某个 Agent 定义已启用的合法命名空间标签（非法/未使用/带 `agent:` 等内部前缀返回 422） | 200 / 422 |
+| DELETE | `/api/v1/memories/{memory_id}` | 删除单条长期记忆；可带 `?namespace=`（校验规则同上），只能删除该命名空间内的条目，跨命名空间返回 404 | 200 / 404 / 422 |
+| DELETE | `/api/v1/memories` | 清空当前命名空间的全部记忆（`?namespace=` 规则同上），返回 `{status, deleted}` | 200 / 422 |
 | GET | `/metrics` | Prometheus 文本：HTTP 请求量/状态码/延迟直方图、任务与排队、SSE 连接数、审批与预算、按模型调用统计、进程内存与运行时长、事件写入失败等（见 OPERATIONS.md 第 8 节） | 200 |
 
 认证（SEC-09 已收口）：默认绑定 127.0.0.1；配置 `AW_API_KEY` 后 `/api/*` 与 `/metrics` 需 `X-API-Key` 或
@@ -196,7 +198,7 @@ quality_status ∈ not_evaluated/passed/failed/needs_human_review；
   - `model`：`provider` ∈ `deployment|openai|anthropic|ollama`（非 `deployment` 必须等于部署 `AW_LLM_PROVIDER`，否则 422）、`model`（空=部署默认）、`temperature`(0–2，默认 0.7)、`max_tokens`(16–32768 或 null)；
   - `tools`：≤64 个、不重复、必须已注册；
   - `memory`：`enabled` 默认 false、`namespace`（`^[a-z0-9][a-z0-9_-]{0,47}$`，`default` 用部署默认命名空间，其余映射为 `agent:<namespace>`）；
-  - `max_steps`(1–200，默认 20)、`token_budget`(500–2,000,000，默认 200000)；实际生效值为定义内上限与部署上限的较小值（单 Agent：`min(AW_MAX_STEPS, max_steps)` 与 `min(AW_BUDGET_TOKENS, token_budget)`；研究模式替换角色：`min(AW_RESEARCH_MAX_STEPS, max_steps)` 与角色 token 硬上限 `token_budget`）。
+  - `max_steps`(1–200，默认 20)、`token_budget`(500–2,000,000，默认 200000)；实际生效值为定义内上限与部署上限的较小值（单 Agent：`min(AW_MAX_STEPS, max_steps)` 与 `min(AW_BUDGET_TOKENS, token_budget)`；研究模式替换角色：`min(AW_RESEARCH_MAX_STEPS, max_steps)` 与 `min(AW_BUDGET_TOKENS, token_budget)`）。所有模型调用（Agent 工具循环、Supervisor 规划/汇总/修订、Reviewer 结论）在发起前按输入消息 + 最大输出估算 token，预计超出剩余预算时不调用模型直接按预算耗尽处理；响应返回后按实际 usage 结算。
 - `AgentVersion`：`{id, agent_id, version, status: draft|published|superseded, content, created_at, published_at}`。
 - `AgentDetail` = 摘要 + `published`（当前发布版本）+ `draft`（当前活动草稿）+ `versions`（降序全量历史）。`AgentSummary` 含 `published_version`, `published_version_id`, `latest_version`, `draft_version`, `has_unpublished_changes`, `updated_at`。
 - 请求体全部 `extra="forbid"`：不允许多余字段（包括任何密钥字段），定义与导出 JSON 均不含密钥。
@@ -217,4 +219,6 @@ quality_status ∈ not_evaluated/passed/failed/needs_human_review；
 
 ### 6.4 试运行事件
 
-`POST /api/v1/agents/{id}/dry-run` 返回 `text/event-stream`，事件结构与任务事件一致（`event:` + `data: AgentEvent JSON`，`task_id` 为 `dryrun-*` 临时 id），包含 `state.transition`、`agent.started`、`agent.step`、`model.called`、`agent.stream`、`tool.called`/`tool.result`/`tool.failed`、`approval.required`/`approval.timeout`（高风险自动拒绝）与 `task.completed`/`task.failed`/`task.cancelled`；同样经 `redact_event_payload` 脱敏。试运行不写入任务表、事件表、产物轨迹或长期记忆，15s 无事件发送 `:ping` 注释。
+`POST /api/v1/agents/{id}/dry-run` 返回 `text/event-stream`，事件结构与任务事件一致（`event:` + `data: AgentEvent JSON`，`task_id` 为 `dryrun-*` 临时 id），包含 `state.transition`、`agent.started`、`agent.step`、`model.called`、`agent.stream`、`tool.called`/`tool.result`/`tool.failed`、`approval.required`/`approval.decided`/`approval.timeout` 与 `task.completed`/`task.failed`/`task.cancelled`；同样经 `redact_event_payload` 脱敏。
+
+试运行中的高风险工具默认等待人工审批：流内出现 `approval.required`（含 `approval_id`、`timeout_s`）后，客户端调用 `POST /api/v1/agents/{id}/dry-run/{task_id}/approve` 提交 `approve` 或 `reject`；批准后工具真实执行并继续流式输出，拒绝后按现有逻辑写入 `tool.failed`（`approval rejected`）后继续；超时按 `AW_APPROVAL_TIMEOUT_ACTION`（试运行固定为 `reject`）跳过该工具并产生 `approval.timeout`。试运行不写入任务表、事件表、产物轨迹或长期记忆，审批状态只保存在内存中的临时会话，流结束即清理；15s 无事件发送 `:ping` 注释。

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -137,6 +138,24 @@ class DryRunBody(BaseModel):
         return self
 
 
+class DryRunApprovalBody(BaseModel):
+    """试运行中的高风险工具审批决策（operator 由服务端推导，不接受客户端自报）."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    approvalId: str = Field(min_length=1, max_length=128)
+    decision: Literal["approve", "reject"]
+
+
+@dataclass
+class _DryRunSession:
+    """一次进行中的试运行：仅保留在内存里的审批门与后台 runner 引用."""
+
+    agent_id: str
+    gate: ApprovalGate
+    runner: asyncio.Task[State] | None = None
+
+
 def _detail_to_summary(detail: AgentDetail) -> AgentSummary:
     return AgentSummary.model_validate(
         detail.model_dump(exclude={"published", "draft", "versions"})
@@ -146,6 +165,9 @@ def _detail_to_summary(detail: AgentDetail) -> AgentSummary:
 class AgentService:
     def __init__(self, container: AppContainer) -> None:
         self._c = container
+        # 试运行任务 id (dryrun-*) -> 会话：审批决定通过新接口写入对应 gate，
+        # 不落任务/事件/记忆库；流结束后移除。
+        self._dry_runs: dict[str, _DryRunSession] = {}
 
     @property
     def _repository(self) -> Any:
@@ -516,13 +538,13 @@ class AgentService:
             update={
                 "max_steps": content.spec.max_steps,
                 "budget_tokens": min(settings.budget_tokens, content.spec.token_budget),
-                "approval_timeout_s": 0,
+                # 试运行支持真实审批：等待人工批准/拒绝，超时后按现有 reject 逻辑跳过工具
                 "approval_timeout_action": "reject",
             }
         )
         provider = self._c.provider_factory(effective, "run")
         ephemeral_bus = MessageBus(settings.artifacts_dir)
-        gate = ApprovalGate(ephemeral_bus, timeout_s=0)
+        gate = ApprovalGate(ephemeral_bus, timeout_s=settings.approval_timeout_s)
         task_id = f"dryrun-{uuid4().hex}"
         task = Task(id=task_id, title="Agent 试运行", goal=body.message, mode="run", agent=snapshot)
         state = State(task=task)
@@ -546,7 +568,10 @@ class AgentService:
             initial_messages=initial,
         )
         queue = ephemeral_bus.subscribe(task_id)
+        session = _DryRunSession(agent_id=snapshot.definition_id, gate=gate)
+        self._dry_runs[task_id] = session
         runner = asyncio.create_task(orchestrator.run(state))
+        session.runner = runner
         try:
             while True:
                 if queue.empty() and runner.done():
@@ -574,10 +599,12 @@ class AgentService:
             if exc is not None:
                 logger.warning("dry-run runner failed", error=type(exc).__name__)
         finally:
+            self._dry_runs.pop(task_id, None)
             if not runner.done():
                 runner.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await runner
+            await gate.discard_task(task_id)
             ephemeral_bus.unsubscribe(task_id, queue)
             ephemeral_bus.forget(task_id)
             if provider is not self._c.shared_provider:
@@ -585,3 +612,28 @@ class AgentService:
                     await provider.aclose()
                 except Exception:
                     logger.exception("failed to close dry-run provider")
+
+    async def approve_dry_run(
+        self, agent_id: str, run_id: str, approval_id: str, approved: bool
+    ) -> bool:
+        """对指定试运行中的待审批工具调用作出批准/拒绝决定."""
+        session = self._dry_runs.get(run_id)
+        if session is None or session.agent_id != agent_id:
+            return False
+        if session.runner is None or session.runner.done():
+            return False
+        operator = "api-key" if self._c.settings.api_key is not None else "local-user"
+        return session.gate.decide(run_id, approval_id, approved, operator=operator)
+
+    async def aclose(self) -> None:
+        """关停时取消仍在等待的试运行并清理临时审批状态."""
+        sessions = list(self._dry_runs.items())
+        self._dry_runs.clear()
+        runners: list[asyncio.Task[State]] = []
+        for task_id, session in sessions:
+            if session.runner is not None and not session.runner.done():
+                session.runner.cancel()
+                runners.append(session.runner)
+            await session.gate.discard_task(task_id)
+        if runners:
+            await asyncio.gather(*runners, return_exceptions=True)

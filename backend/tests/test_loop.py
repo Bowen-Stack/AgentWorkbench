@@ -103,14 +103,89 @@ async def test_budget_hard_stop(tmp_path: Path) -> None:
     state, bus = await _run(tmp_path, script, budget_tokens=100)
     assert state.task.status is TaskStatus.FAILED
     assert state.error == "token budget exceeded"
-    # 超限响应先判后记：账面 tokens/steps 不写入，预算事件携带投影用量
+    # 超限响应先判后记：账面 tokens/steps 不写入；调用前估算已超预算时直接按耗尽处理
     assert state.tokens_used == 0
     assert state.steps == 0
     types = [e.type for e in bus.history(state.task.id)]
     assert EventType.BUDGET_EXCEEDED in types
     exceeded = next(e for e in bus.history(state.task.id) if e.type is EventType.BUDGET_EXCEEDED)
-    assert exceeded.payload == {"tokens_used": 120, "budget_tokens": 100}
+    assert exceeded.payload["budget_tokens"] == 100
+    assert exceeded.payload["tokens_used"] >= 100
     assert types[-1] is EventType.TASK_FAILED
+
+
+async def test_budget_precheck_skips_model_call_when_remaining_budget_is_too_small(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, budget_tokens=9500, llm_max_tokens=1000)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    provider = MockProvider(script=[LLMResponse(content="不应被调用", tokens=9567)])
+    orchestrator = Orchestrator(
+        provider, default_registry(tmp_path), bus, settings, ApprovalGate(bus, 5)
+    )
+    state = State(task=Task(title="t", goal="继续"), tokens_used=9000)
+    try:
+        await orchestrator.run(state)
+        assert provider.requests == []
+        assert state.task.status is TaskStatus.FAILED
+        assert state.error == "token budget exceeded"
+        assert state.tokens_used == 9000  # 不落账、不超预算
+        exceeded = [e for e in bus.history(state.task.id) if e.type is EventType.BUDGET_EXCEEDED]
+        assert exceeded
+        assert exceeded[0].payload["budget_tokens"] == 9500
+        assert exceeded[0].payload["tokens_used"] >= 9500
+    finally:
+        await bus.stop()
+
+
+async def test_budget_settles_actual_usage_and_stops_before_next_overshoot(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, budget_tokens=9500, llm_max_tokens=100)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    provider = MockProvider(
+        script=[
+            LLMResponse(
+                tool_calls=[ToolCall(name="builtin.list_artifacts", arguments={})], tokens=9450
+            ),
+            LLMResponse(content="不应被调用", tokens=300),
+        ]
+    )
+    orchestrator = Orchestrator(
+        provider, default_registry(tmp_path), bus, settings, ApprovalGate(bus, 5)
+    )
+    try:
+        state = State(task=Task(title="t", goal="统计文件"))
+        await orchestrator.run(state)
+        # 首轮估算允许调用，实际用量回来后按实际值结算
+        assert len(provider.requests) == 1
+        assert state.tokens_used == 9450
+        assert state.steps == 1
+        assert state.task.status is TaskStatus.FAILED
+        assert state.error == "token budget exceeded"
+        assert state.tokens_used <= 9500
+        exceeded = [e for e in bus.history(state.task.id) if e.type is EventType.BUDGET_EXCEEDED]
+        assert exceeded and exceeded[0].payload["tokens_used"] >= 9500
+    finally:
+        await bus.stop()
+
+
+async def test_budget_precheck_counts_cjk_and_ascii_input(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, budget_tokens=500, llm_max_tokens=50)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    ctx = RunContext(State(task=Task(title="t", goal="g")), bus, settings)
+    try:
+        cjk_messages = [Message(role="user", content="中文消息" * 20)]
+        ascii_messages = [Message(role="user", content="plain text " * 20)]
+        cjk_estimate = ctx.estimate_call_tokens(cjk_messages)
+        ascii_estimate = ctx.estimate_call_tokens(ascii_messages)
+        assert cjk_estimate > ascii_estimate
+        assert cjk_estimate > 50  # 输入估算 + 最大输出
+    finally:
+        await bus.stop()
 
 
 async def test_tool_message_is_wrapped_in_untrusted_frame(tmp_path: Path) -> None:

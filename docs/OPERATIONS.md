@@ -41,6 +41,7 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 - **空值视为未设置**（示例文件里的 `AW_LLM_MODEL=` 不会把模型名变成空串）。
 - **未知 `AW_*` 变量拒绝启动**（extra=forbid）；拼错变量名会立刻报错而不是静默忽略。
 - 字段约束启动即校验：concurrency≥1、max_steps≥1、budget_tokens>0、端口 1–65535 等。
+- **token 预算**：每次模型调用前用消息内容估算输入 token 加上最大输出 token（`llm_max_tokens`，未配置时为 `AW_BUDGET_RESERVATION_TOKENS`），若预计会超出剩余预算则不发起调用并直接按预算耗尽处理（`budget.exceeded`）；调用返回后按实际 usage 结算，超限响应不落账，避免明显超支。自定义 Agent 单 Agent 与研究模式角色 worker 的实际上限均为 `min(AW_BUDGET_TOKENS, token_budget)`（角色上限按该角色累计用量计）。
 - 配置了 `AW_LLM_API_KEY` 则 `AW_LLM_BASE_URL` 必须非空（anthropic provider 可用官方默认端点）；key 以 SecretStr 存储，日志/repr 不泄露。
 - 真实 key + `AW_SANDBOX_MODE=local` → 启动拒绝，除非 `AW_ALLOW_INSECURE_SANDBOX=true`。
 - 非回环绑定（`AW_API_HOST` 不是 `127.0.0.1`/`localhost`/`::1`）必须配 `AW_API_KEY`，否则启动拒绝；无 key 且未显式 `AW_ALLOW_MOCK=true` 时同样拒绝。
@@ -67,7 +68,7 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_MAX_STEPS | 20 | ≥1 | 单 runner 步数上限 |
 | AW_RESEARCH_MAX_STEPS | 40 | ≥1 | 研究模式共享步数上限 |
 | AW_BUDGET_TOKENS | 200000 | >0 | token 预算 |
-| AW_BUDGET_RESERVATION_TOKENS | 1000 | ≥1 | 在途模型调用 token 预占估计（不超过剩余预算，结算多退少补） |
+| AW_BUDGET_RESERVATION_TOKENS | 1000 | ≥1 | 在途模型调用 token 预占估计（不超过剩余预算，结算多退少补）；未配置模型最大输出 token 时也作为调用前「最大输出」估算值 |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_MAX_CONCURRENT_TASKS | 4 | ≥1 | 全局同时运行的任务上限，超出在信号量上排队 |
 | AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复与自定义 Agent 试运行（dry-run）的单 IP 每分钟上限，超出 429 + Retry-After（先鉴权再限流） |
@@ -122,8 +123,8 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 - **版本规则**：每次保存草稿生成新草稿版本，旧的活动草稿标记 `superseded`；发布把草稿固化为 `published`（已发布版本不可修改/重复发布）；回滚以历史版本内容创建一个新的 `published` 版本，不改写历史。
 - **删除保护**：被运行中任务引用的定义删除返回 409；内置预设不可修改/发布/回滚/删除（409）。完成任务后定义可删，任务快照保留。
 - **模型配置**：`model.provider` 取 `deployment`（沿用部署 provider）或与部署一致的 `openai` / `anthropic` / `ollama`，不一致时保存/发布返回 422；模型名留空沿用 `AW_LLM_MODEL`；温度与最大输出 token 由 `AW_LLM_TEMPERATURE` / `AW_LLM_MAX_TOKENS` 作为默认覆盖值（定义内可逐 Agent 指定）。**密钥只来自部署配置（`AW_LLM_API_KEY`）**，定义/导出 JSON 均不保存密钥，后端对请求体 `extra=forbid` 拒绝未知字段。
-- **工具与记忆**：自定义 Agent 可显式选择任意 `custom_accessible=true` 的已注册工具（内置、浏览器、沙箱、启动时连接的 MCP 工具）；高风险工具仍需人工审批，浏览器 URL 策略与出网检测照常生效。`memory.enabled=true` 时：`namespace=default` 使用部署默认长期记忆命名空间，其他命名空间映射到 `agent:<namespace>` 独立存储；`GET /api/v1/memories` 仍只展示默认命名空间。
-- **试运行**：`POST /api/v1/agents/{id}/dry-run` 为 SSE，使用独立内存事件总线与临时任务 id，不写任务表/事件表/产物目录/长期记忆；状态码 `404`（定义或版本不存在）、`422`（选择器/字段非法）；计入任务限流配额；试运行中高风险工具因 `approval_timeout_s=0` 自动超时拒绝（`approval.timeout` + `tool.failed`），不会等待人工审批。
+- **工具与记忆**：自定义 Agent 可显式选择任意 `custom_accessible=true` 的已注册工具（内置、浏览器、沙箱、启动时连接的 MCP 工具）；高风险工具仍需人工审批，浏览器 URL 策略与出网检测照常生效。`memory.enabled=true` 时：`namespace=default` 使用部署默认长期记忆命名空间，其他命名空间映射到 `agent:<namespace>` 独立存储；`GET /api/v1/memories` 默认展示默认命名空间，可用 `?namespace=<标签>` 查看/删除/清空某个自定义 Agent 已启用的命名空间（`GET /api/v1/memories/namespaces` 列出可用命名空间及所属 Agent；未在任何定义中启用或带 `agent:` 前缀的命名空间返回 422），前端「长期记忆」页面提供按 Agent 切换入口。
+- **试运行**：`POST /api/v1/agents/{id}/dry-run` 为 SSE，使用独立内存事件总线与临时任务 id，不写任务表/事件表/长期记忆（审批状态仅存内存会话）；状态码 `404`（定义或版本不存在）、`422`（选择器/字段非法）；计入任务限流配额。试运行中高风险工具会发出 `approval.required` 并在 `AW_APPROVAL_TIMEOUT_S` 内等待：客户端调用 `POST /api/v1/agents/{id}/dry-run/{run_id}/approve`（`run_id` 为 SSE 的 `dryrun-*` task_id）批准后工具真实执行，拒绝或超时按 `reject` 跳过（`tool.failed`），随后流继续。
 - **可观测**：事件载荷 `agent_definition`（单 Agent 在 `agent.step` / `model.called` / `tool.*` / `task.completed`，研究模式替换角色在 `agent.started` / `agent.step` / `model.called` / `tool.*` / `agent.completed`）标记 `id/version_id/version/name/role`；`GET /api/v1/tasks/{id}/replay` 的步骤与 `summary.agent_definitions` 保留这些引用；`/api/v1/stats` 返回 `agent_definitions` 聚合；`/metrics` 新增 `aw_agent_definition_tasks` 与 `aw_agent_definition_tokens`（标签 `id/name/version`）。
 - **备份**：自定义 Agent 表与任务快照都在 `workbench.db` 内，按第 6 节冷备 `workbench.db`（含 WAL/SHM）即一并备份；无需额外目录。
 
@@ -256,7 +257,7 @@ docker compose -f ops/docker-compose.yml start app
 |---|---|---|
 | 任务行、事件行、checkpoint、任务产物目录 | 终态任务超期由周期 gc 删除；删除单个任务时立即清理 | `AW_RETENTION_DAYS`、`DELETE /api/v1/tasks/{id}`、`POST /api/v1/admin/gc` |
 | `trace.jsonl` | 超过大小上限轮转为 `trace.jsonl.1`；随任务保留期删除 | `AW_TRACE_MAX_BYTES`、`AW_RETENTION_DAYS` |
-| 长期记忆 | 容量上限淘汰最旧、TTL 过期不参与检索、周期 gc 物理清理；仅评审通过的任务写入；用户可逐条删除或清空全部 | `AW_MEMORY_MAX_ITEMS`、`AW_MEMORY_TTL_DAYS`、`GET/DELETE /api/v1/memories`、前端「长期记忆」页面 |
+| 长期记忆 | 容量上限淘汰最旧、TTL 过期不参与检索、周期 gc 物理清理；仅评审通过/Agent 结论写入；按默认或 Agent 命名空间逐条删除、清空；命名空间白名单校验（仅允许定义中启用的合法标签，拒绝 `agent:` 等内部前缀） | `AW_MEMORY_MAX_ITEMS`、`AW_MEMORY_TTL_DAYS`、`GET/DELETE /api/v1/memories?namespace=`、`GET /api/v1/memories/namespaces`、前端「长期记忆」页面 |
 | 录制回放文件 | 周期 gc 按记录 `ts` 清理超期条目 | `AW_REPLAY_RETENTION_DAYS` |
 | 容器日志 | Docker `json-file` 10MB × 3 / 5MB × 2 自动轮转 | `ops/docker-compose.yml` |
 | 追踪数据 | 由外部追踪后端按自身策略保留 | `AW_OTEL_*` |

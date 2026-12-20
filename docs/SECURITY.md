@@ -29,7 +29,7 @@
 | 自定义 Agent 提示词试图关闭安全规则 | `/api/v1/agents` 定义/导入或任务创建时选择的自定义提示词 | 平台安全规则（`PLATFORM_AGENT_RULES`）与不可信数据规则由 `compose_custom_system_prompt` 追加在用户提示词之后；安全不依赖提示词服从：自定义 Agent 只能使用定义内显式选择的工具（`ToolRegistry` allowlist 分支），未选/越权工具在审批与执行前被拒；高风险工具仍走 `ApprovalGate`；出网检测、浏览器 URL 策略、沙箱隔离与不可信内容框架不变（`test_custom_agents.py` 覆盖） |
 | 定义中夹带密钥 / 越权模型提供方 | 自定义 Agent 定义、导入 JSON、任务快照 | 定义/导入 schema `extra=forbid`、无密钥字段；后端只接受与部署一致的 `AW_LLM_PROVIDER`，密钥只从部署配置读取；前端 `agentSecretScan` 对提示词中疑似密钥给出建议性警告（不阻断保存，定义明文存储）；不在事件/日志中输出提示词或密钥 |
 | 自定义 Agent 删除/版本篡改影响历史任务 | 定义编辑、回滚、删除 | 已发布版本不可修改（仅 draft 可发布）；任务创建时把定义版本完整快照写入 `tasks.agent_json/role_agents_json`，执行与 resume 只读快照；运行中任务引用的定义禁止删除（409） |
-| 试运行接口被用于绕过审批或放大消耗 | `POST /api/v1/agents/{id}/dry-run` | 临时内存总线不落盘、不写记忆；`ApprovalGate(timeout=0)` 使高风险调用自动超时拒绝；限流正则包含 dry-run，模型调用仍受函数体 `max_steps/token_budget` 与部署 `budget_tokens` 上限约束 |
+| 试运行接口被用于绕过审批或放大消耗 | `POST /api/v1/agents/{id}/dry-run`、`POST /api/v1/agents/{id}/dry-run/{run_id}/approve` | 临时内存总线不落盘、不写记忆；高风险工具必须经 `approval.required` 后在 `approval_timeout_s` 内由审批接口批准（`operator` 由服务端推导，超时按 `reject` 跳过），审批状态只在内存会话中；限流正则包含 dry-run 创建，模型调用仍受 `max_steps/token_budget` 与部署 `budget_tokens` 调用前估算约束 |
 
 ### 2.1 Agent 间内容隔离与信任级别
 
@@ -86,7 +86,7 @@ P0 新增回归：file:// 拦截、内网地址拦截、重定向目标拦截、
 - 未在定义内选择的工具不会出现在模型可见 schema 中，模型强行调用时由 `ToolRegistry.call(..., allowlist=...)` 返回 `not_permitted`（记 `injection.blocked`）且不触发审批；
 - 高风险工具（`builtin.write_report`、`sandbox.run_python`、默认 `risk=high` 的 MCP 工具）即使已被选择仍必须经 `ApprovalGate` 审批，超时按 fail-closed 拒绝；
 - 浏览器工具仍受 URL 策略与固定出口代理约束，沙箱仍受 docker 隔离约束，所有工具参数仍经过出网/密钥形态检测；
-- 试运行（dry-run）中 `ApprovalGate` 超时为 0，高风险调用自动拒绝。
+- 试运行（dry-run）中的高风险调用同样进入 `ApprovalGate` 等待人工审批：`POST /api/v1/agents/{id}/dry-run/{run_id}/approve` 提交批准/拒绝（与其余 `/api/` 一样受认证保护），超时按 `reject` 跳过；批准的工具真实执行，但试运行本身不落任务/事件/记忆，会话随流结束清理。
 
 SEC-05/06 已收口：artifact 读写限本任务目录（ToolContext 注入），trace.jsonl 与 *.db 不可读/不列出；write_report 限 `{task_id}/report/` 且版本化不覆盖。
 
@@ -134,7 +134,7 @@ AW_RETENTION_DAYS=30
 - **单机单用户**：API 认证仅是可选单 API key，无租户隔离；多副本不在支持范围内（内存态任务表 + SQLite）；
 - **MCP 信任边界**：stdio MCP server 是受信任的扩展代码，六层防线约束的是模型发起的工具调用；子进程只继承最小白名单环境变量（`mcp/transport.py::minimal_subprocess_env`），不会拿到父进程的 LLM API key，但 server 自身进程行为不在沙箱内；
 - **备份与依赖更新**：数据库与产物无内置副本，需按 OPERATIONS.md 第 6 节冷备；依赖与镜像需持续更新（Docker 构建固定工具版本并校验锁文件哈希）。
-- **长期记忆**：研究模式只在评审通过后写入；提供查看、单条删除与清空全部记忆的接口与页面入口；默认命名空间仍是单共享（无多用户隔离），自定义 Agent 可显式开启并选择命名空间（非 `default` 映射到 `agent:<namespace>`，命名空间之间隔离但所有访问者仍可见/可经试运行触发检索）。记忆注入模型上下文时始终经 `<untrusted_source url="memory://longterm">` 隔离；
+- **长期记忆**：研究模式只在评审通过后写入；提供按命名空间查看、单条删除与清空的接口与页面入口；默认命名空间仍是单共享（无多用户隔离），自定义 Agent 可显式开启并选择命名空间（非 `default` 映射到 `agent:<namespace>`，命名空间之间隔离但所有访问者仍可见/可经试运行触发检索）；管理接口的 `namespace` 只接受 `default` 或某个 Agent 定义版本中已启用的合法标签，拒绝未使用标签与 `agent:` 等内部前缀（422），不能借此访问其他内部命名空间。记忆注入模型上下文时始终经 `<untrusted_source url="memory://longterm">` 隔离；
 - **自定义 Agent 的信任边界**：定义与已发布版本在单实例内对所有使用者可见、以明文存入 `workbench.db` 且随任务快照写入；没有按用户/角色的权限控制；提示词中的疑似密钥扫描（`frontend/src/lib/agentSecretScan.ts`）是前端建议性警告，不替代部署侧凭据管理；模型提供方必须与部署 `AW_LLM_PROVIDER` 一致（不能把部署密钥用于未配置的提供方）；Supervisor 不可替换，OpenAI/Anthropic/Ollama 适配与密钥仍由部署配置控制。
 
 详见 [AUDIT.md](AUDIT.md) 与 [ROADMAP.md](ROADMAP.md)。
