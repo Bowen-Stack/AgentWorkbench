@@ -147,6 +147,16 @@ def _redact_json_value(value: Any) -> Any:
     return value
 
 
+def scrub_persisted_text(text: str) -> str:
+    """Free text is always passed through here before it is written to disk.
+
+    A thin, intent-revealing alias of `mask_secrets` for call sites that persist
+    model-generated text (reports, artifacts): what reaches the file never holds
+    credential-shaped strings.
+    """
+    return mask_secrets(text)
+
+
 def mask_secrets(text: str) -> str:
     """存储/展示脱敏：只掩码高置信度凭据，不误伤哈希摘要/提交地址.
 
