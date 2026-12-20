@@ -83,12 +83,18 @@ def agent_ref(snapshot: AgentSnapshot, role: str | None = None) -> dict[str, Any
 def memory_store_for(
     base: LongTermMemory | None, namespace: str, enabled: bool
 ) -> LongTermMemory | None:
-    """按定义开关与命名空间解析长期记忆存储；default 复用部署默认命名空间."""
+    """按定义开关与命名空间解析长期记忆存储；default 复用部署默认命名空间.
+
+    若传入的 base 已按用户隔离（user_id 非空，如 `user:<id>`），非 default
+    命名空间会保留该用户前缀（`user:<id>:agent:<namespace>`），因此同时按用户
+    与名称空间隔离；单用户模式下 base.user_id 为 None，行为与旧版一致。
+    """
     if not enabled or base is None:
         return None
     if namespace == "default":
         return base
-    return base.scoped(f"agent:{namespace}")
+    prefix = f"{base.user_id}:" if base.user_id is not None else ""
+    return base.scoped(f"{prefix}agent:{namespace}")
 
 
 async def recall_memory_messages(store: LongTermMemory | None, query: str) -> list[Message]:

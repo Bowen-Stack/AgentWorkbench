@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, resetApiKeyPrompt } from './api'
+import {
+  api,
+  clearAuthToken,
+  getAuthToken,
+  resetApiKeyPrompt,
+  setAuthModeEnabled,
+  setAuthToken,
+} from './api'
 
 function jsonResponse(data: unknown, status = 200, statusText = 'OK') {
   return {
@@ -18,6 +25,8 @@ function stubFetch(response: unknown) {
 
 beforeEach(() => {
   sessionStorage.clear()
+  clearAuthToken()
+  setAuthModeEnabled(false)
   resetApiKeyPrompt()
 })
 
@@ -270,5 +279,124 @@ describe('api key auth (401)', () => {
     resetApiKeyPrompt()
     await expect(api.getStats()).rejects.toThrow('API key 错误')
     expect(promptMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('session token auth', () => {
+  it('sends Authorization: Bearer when a session token is stored', async () => {
+    setAuthToken('session-token-1')
+    const fetchMock = stubFetch(jsonResponse([]))
+    await api.listTasks()
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/tasks',
+      expect.objectContaining({
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer session-token-1' },
+      }),
+    )
+  })
+
+  it('does not prompt for an API key on 401 in auth mode and clears the token', async () => {
+    setAuthModeEnabled(true)
+    setAuthToken('expired-token')
+    stubFetch(jsonResponse({ detail: 'authentication required' }, 401, 'Unauthorized'))
+    const promptMock = vi.fn()
+    vi.stubGlobal('prompt', promptMock)
+    const expired = vi.fn()
+    window.addEventListener('aw-auth-expired', expired)
+
+    const failure = api.getStats()
+    await expect(failure).rejects.toMatchObject({ status: 401 })
+    await expect(failure).rejects.toThrow('登录已过期')
+    expect(promptMock).not.toHaveBeenCalled()
+    expect(getAuthToken()).toBe('')
+    expect(expired).toHaveBeenCalledTimes(1)
+    window.removeEventListener('aw-auth-expired', expired)
+  })
+
+  it('sends the bearer token for text and streaming requests', async () => {
+    setAuthToken('tok-text')
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => 'trace-line',
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(api.getTraceText('t1')).resolves.toBe('trace-line')
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/tasks/t1/trace', {
+      headers: { Authorization: 'Bearer tok-text' },
+    })
+  })
+
+  it('supports auth config, login, register, me and logout endpoints', async () => {
+    const fetchMock = stubFetch(jsonResponse({ auth_enabled: true, registration_open: true }))
+    await expect(api.getAuthConfig()).resolves.toEqual({
+      auth_enabled: true,
+      registration_open: true,
+    })
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v1/auth/config',
+      expect.objectContaining({ headers: { 'Content-Type': 'application/json' } }),
+    )
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ token: 't', expires_at: '2030-01-01T00:00:00Z', user: { id: 'u1' } }),
+    )
+    await api.login('alice', 'pw')
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v1/auth/login',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: 'alice', password: 'pw' }),
+      }),
+    )
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ token: 't2', expires_at: '2030-01-01T00:00:00Z', user: { id: 'u2' } }),
+    )
+    await api.register('bob', 'pw2', 'bob@example.com')
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v1/auth/register',
+      expect.objectContaining({
+        body: JSON.stringify({
+          username: 'bob',
+          password: 'pw2',
+          email: 'bob@example.com',
+        }),
+      }),
+    )
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'invalid username or password' }, 401))
+    await expect(api.login('bob', 'bad')).rejects.toThrow('invalid username or password')
+  })
+
+  it('calls admin user management endpoints', async () => {
+    const fetchMock = stubFetch(jsonResponse([]))
+    await expect(api.listUsers()).resolves.toEqual([])
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v1/admin/users',
+      expect.objectContaining({ headers: { 'Content-Type': 'application/json' } }),
+    )
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 'u1' }))
+    await api.createUser({ username: 'bob', password: 'pw-123456', is_admin: true })
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v1/admin/users',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ username: 'bob', password: 'pw-123456', is_admin: true }),
+      }),
+    )
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 'u1', is_active: false }))
+    await api.updateUser('u1', { is_active: false })
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v1/admin/users/u1',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: false }),
+      }),
+    )
   })
 })

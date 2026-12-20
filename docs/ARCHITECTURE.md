@@ -35,7 +35,7 @@ cli (Typer / Rich)            ──HTTP/SSE──┤
 
 | 模块 | 职责 | 关键约束 |
 |---|---|---|
-| `src/agent_workbench/api` | HTTP/SSE 面、任务内存表、runner 生命周期；`agent_service.py` / `agent_routes.py` 负责自定义 Agent 版本管理、校验、导入导出与流式试运行 | 不含编排逻辑；路由只做 HTTP 适配（ARCH-02 已收口） |
+| `src/agent_workbench/api` | HTTP/SSE 面、任务内存表、runner 生命周期；`agent_service.py` / `agent_routes.py` 负责自定义 Agent 版本管理、校验、导入导出与流式试运行；`auth.py` 负责会话/API key 主体解析、认证与管理员路由、按用户归属校验 | 不含编排逻辑；路由只做 HTTP 适配（ARCH-02 已收口）；默认单用户主体，开启用户体系后主体来自会话或绑定用户的 API key |
 | `src/agent_workbench/core` | 编排循环、状态机、总线、注册表、调度器、协议模型 | 协议层不依赖 LLM SDK |
 | `src/agent_workbench/agents` | 四角色 + 提示词 + Supervisor 工作流；`presets.py` 提供只读预设，`custom.py` 负责自定义提示词拼装、模型配置解析、记忆与事件元数据 | worker 消息史局部视图；平台安全规则始终追加在用户提示词之后 |
 | `src/agent_workbench/llm` | Provider 抽象、mock、OpenAI 兼容适配、Anthropic 适配、replay | SDK 只做序列化↔协议适配 |
@@ -116,7 +116,7 @@ P1 已交付：服务层与容器、任务仓库与事件存储（interrupted/re
 | ADR-0006 | URL 策略集中在 `security/url_policy`，入口 + 逐请求双重执行 | 单一策略源；DNS 后拒内网/保留地址；测试回环开关显式化 | 生效（P0） |
 | ADR-0007 | 配置 fail-fast：字段约束 + SecretStr + 未知变量拒绝 + 真实 key 拒 local 沙箱 | 离谱配置与危险组合在启动时被拒绝（P0 REL-05/SEC-07/FUNC-06） | 生效（P0） |
 | ADR-0008 | 审批超时默认 fail-closed，可配置 reject 跳过该次调用 | 高风险动作默认不放行；长任务可选韧性（FUNC-10） | 生效（P1） |
-| ADR-0009 | 产品形态 = 单实例、单用户工具，定位为多 Agent 研究与评测平台（ROADMAP D1，2026-12-20 收敛） | 安全护栏/持久化/认证按单实例设计；不建设多用户体系（自定义 Agent 以单实例共享能力实现，见 ADR-0017） | 生效（POS-03 关闭） |
+| ADR-0009 | 产品形态 = 单实例工具，定位为多 Agent 研究与评测平台（ROADMAP D1，2026-12-20 收敛） | 安全护栏/持久化按单实例设计；默认单用户模式，另提供可选的用户体系与数据隔离（见 ADR-0018） | 生效（POS-03 关闭；用户体系边界见 ADR-0018） |
 | ADR-0010 | 任务与事件落 SQLite WAL（tasks/events + schema_version），启动标 interrupted + resume | 单机规模下最简持久化；Postgres 仅在转向多用户时考虑（D2） | 生效（P1 FUNC-04） |
 | ADR-0011 | MCP 接入**自研协议层**（JSON-RPC → transport → 能力 → sampling），不引官方 `mcp` SDK | MCP 是「协议」不是「框架」；自研才能讲清 transport 分帧、能力协商、sampling 双向性这些底层，且 MCP 工具经适配后落入既有六层安全，治理零重复 | 生效（P3 §1，2026-11-27） |
 | ADR-0012 | **Skill ≠ Tool**：Skill 是「领域能力包」（知识 + 关联工具名 + 触发描述），Tool 是「原子副作用动作」 | Skill 改变 Agent 的知识边界（注入 system prompt），Tool 是循环中可调用的函数（有 schema/治理/审批）；Skill 关联工具是「名字引用」而非「内联实现」，工具本体仍由 builtin/MCP 注册，天然复用六层安全 | 生效（P3 §2，2026-11-27） |
@@ -124,4 +124,5 @@ P1 已交付：服务层与容器、任务仓库与事件存储（interrupted/re
 | ADR-0014 | **token 级流式输出**：`generate_stream` 接口 + `agent.stream` 事件，增量 chunk 走同一 MessageBus，非流式 provider 默认回退 | 每步才发事件让前端看不到生成过程；流式是 AI 应用体验基本功。设计上不新增「每 token 一个事件」的打爆式方案，而是「增量 delta 事件 + 流结束 done 事件」，既实现实时可见，又不破坏 seq 单调/append-only/确定性回放；record/replay 与 MockProvider 自动继承默认回退，离线仍可跑 | 生效（P3 §4，2026-11-28） |
 | ADR-0015 | **多模型 Provider 路由**：`llm_provider` 配置分派 `openai`/`anthropic`/`ollama`；Anthropic 用自研 httpx 适配器（不引 SDK），Ollama 复用 OpenAI 兼容协议 | 只支持 OpenAI 兼容无法体现 provider 抽象的价值。Anthropic Messages API 有三处结构性差异（system 顶层字段、tool_use/tool_result block、input_schema），用自研适配器抹平；Ollama 走 OpenAI 兼容仅 base_url 差异，零新增适配器 | 生效（P3 §5，2026-11-28） |
 | ADR-0016 | **Agent 长期记忆分层**：工作记忆=State / 短期=tasks 表 / 长期=独立 `memory_items` 表；规划前检索注入 supervisor 视图，定稿后沉淀结论 | 只靠单任务上下文无法复用历史经验。分层让检索范围收敛（长期记忆量小），轻量 n-gram Jaccard 相似度排序零新依赖、离线可跑，检索接口 `retrieve` 签名稳定、可平滑替换为向量检索 | 生效（P3 §6，2026-11-28） |
-| ADR-0017 | **自定义 Agent = 版本化定义 + 任务内冻结快照 + 平台追加安全规则** | 草稿/已发布版本分离与不可变历史保证可回滚和可审计；任务保存完整快照使定义修改/删除后历史任务仍可回放；用户提示词只决定角色与风格，工具白名单、高风险审批、出网检测、URL 策略、沙箱与不可信内容框架由平台确定性机制追加并执行；密钥只来自部署配置，模型提供方限制为部署已配置 provider；内置四角色作为只读预设有助平滑迁移。取舍：定义单实例内共享且明文存储（无用户体系），Supervisor 不开放替换 | 生效（2026-12-20 第三轮） |
+| ADR-0017 | **自定义 Agent = 版本化定义 + 任务内冻结快照 + 平台追加安全规则** | 草稿/已发布版本分离与不可变历史保证可回滚和可审计；任务保存完整快照使定义修改/删除后历史任务仍可回放；用户提示词只决定角色与风格，工具白名单、高风险审批、出网检测、URL 策略、沙箱与不可信内容框架由平台确定性机制追加并执行；密钥只来自部署配置，模型提供方限制为部署已配置 provider；内置四角色作为只读预设有助平滑迁移。取舍：内容明文存储，Supervisor 不开放替换 | 生效（2026-12-20 第三轮；归属隔离见 ADR-0018） |
+| ADR-0018 | **可选用户体系与数据隔离**：`AW_AUTH_ENABLED`（默认 false）开启注册/登录/会话与按用户归属；关闭时行为与单用户模式一致 | 用户明确要求补上账号与隔离，同时不能破坏既有本地/单用户流程。采用零新依赖方案（标准库 `hashlib.scrypt` 加盐慢哈希 + `secrets` 不透明令牌，数据库只存令牌 SHA-256 摘要）；`tasks` 与 `agent_definitions` 增 `owner_id`（迁移 v7，历史数据归 `default`），事件/审批/产物随任务归属，长期记忆在 `user:<id>` 命名空间下并叠加自定义命名空间；`AW_API_KEY` 保留为绑定明确用户的备用凭据；新增模块集中在 `api/auth.py`、`memory/users.py`、`security/passwords.py`，服务层只加归属过滤。边界：仍是单实例 + SQLite（内存态任务表/总线，不支持多副本），无找回密码/邮箱验证，限流为进程内计数 | 生效（2026-12-20 用户体系迭代） |

@@ -1,5 +1,7 @@
 import { SSEParser } from './sse'
 import type {
+  AdminUserCreateBody,
+  AdminUserUpdateBody,
   AgentContent,
   AgentCreateBody,
   AgentDetail,
@@ -10,6 +12,8 @@ import type {
   AgentRuntimeInfo,
   AgentToolInfo,
   ApprovalDecision,
+  AuthConfig,
+  AuthResponse,
   DryRunBody,
   MemoryItem,
   MemoryNamespaceInfo,
@@ -18,6 +22,7 @@ import type {
   Task,
   TaskCreate,
   TaskResult,
+  UserPublic,
 } from './types'
 
 /** FastAPI `detail` may be a string, a 422 validation array, or an object . */
@@ -72,8 +77,67 @@ function apiKeyHeaders(): Record<string, string> {
   return key ? { 'x-api-key': key } : {}
 }
 
+/**
+ * User session token (auth-enabled deployments). Stored in localStorage so a
+ * page refresh keeps the login; the backend only keeps a SHA-256 digest.
+ */
+const AUTH_TOKEN_STORAGE = 'aw-auth-token'
+
+/** True once /api/v1/auth/config reported an auth-enabled backend. */
+let authModeEnabled = false
+
+export function setAuthModeEnabled(enabled: boolean): void {
+  authModeEnabled = enabled
+}
+
+export function isAuthModeEnabled(): boolean {
+  return authModeEnabled
+}
+
+export function getAuthToken(): string {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_STORAGE) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    if (token) localStorage.setItem(AUTH_TOKEN_STORAGE, token)
+    else localStorage.removeItem(AUTH_TOKEN_STORAGE)
+  } catch {
+    /* private mode / disabled storage — token stays in memory only */
+  }
+}
+
+export function clearAuthToken(): void {
+  setAuthToken('')
+}
+
+function authTokenHeaders(): Record<string, string> {
+  const token = getAuthToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
 export function authHeaders(): Record<string, string> {
-  return apiKeyHeaders()
+  return { ...apiKeyHeaders(), ...authTokenHeaders() }
+}
+
+function notifyAuthExpired(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('aw-auth-expired'))
+  }
+}
+
+/** 401 handling shared by JSON / text / streaming requests. */
+function handleUnauthorized(): ApiError {
+  if (authModeEnabled || getAuthToken()) {
+    clearAuthToken()
+    notifyAuthExpired()
+    return new ApiError('登录已过期，请重新登录', 401)
+  }
+  return new ApiError('需要 API key（未提供）', 401)
 }
 
 /** At most one prompt per page load; reset via `resetApiKeyPrompt()`. */
@@ -100,10 +164,11 @@ export function resetApiKeyPrompt(): void {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...apiKeyHeaders() },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     ...init,
   })
   if (response.status === 401) {
+    if (authModeEnabled || getAuthToken()) throw handleUnauthorized()
     return retryWithKey<T>(path, init)
   }
   if (!response.ok) {
@@ -125,7 +190,7 @@ async function retryWithKey<T>(path: string, init?: RequestInit): Promise<T> {
   const key = getApiKey() || promptForApiKey()
   if (!key) throw new ApiError('需要 API key（未提供）', 401)
   const retry = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...apiKeyHeaders() },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     ...init,
   })
   if (retry.ok) return retry.json() as Promise<T>
@@ -141,9 +206,10 @@ async function retryWithKey<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function requestText(path: string): Promise<string> {
-  const load = () => fetch(path, { headers: { ...apiKeyHeaders() } })
+  const load = () => fetch(path, { headers: { ...authHeaders() } })
   let response = await load()
   if (response.status === 401) {
+    if (authModeEnabled || getAuthToken()) throw handleUnauthorized()
     const key = getApiKey() || promptForApiKey()
     if (!key) throw new ApiError('需要 API key（未提供）', 401)
     response = await load()
@@ -174,10 +240,11 @@ async function streamDryRun(
   const load = () =>
     fetch(path, {
       ...init,
-      headers: { 'Content-Type': 'application/json', ...apiKeyHeaders() },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
     })
   let response = await load()
   if (response.status === 401) {
+    if (authModeEnabled || getAuthToken()) throw handleUnauthorized()
     const key = getApiKey() || promptForApiKey()
     if (!key) throw new ApiError('需要 API key（未提供）', 401)
     response = await load()
@@ -217,7 +284,45 @@ async function streamDryRun(
   }
 }
 
+/** Unauthenticated JSON request used only by login/register (never prompts for an API key). */
+async function publicRequest<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    const failure = (await response.json().catch(() => ({}))) as { detail?: unknown }
+    throw new ApiError(
+      parseErrorDetail(failure.detail, `${response.status} ${response.statusText}`),
+      response.status,
+    )
+  }
+  return response.json() as Promise<T>
+}
+
 export const api = {
+  // ---- Users & authentication ----
+  getAuthConfig: () => request<AuthConfig>('/api/v1/auth/config'),
+  login: (identifier: string, password: string) =>
+    publicRequest<AuthResponse>('/api/v1/auth/login', { identifier, password }),
+  register: (username: string, password: string, email?: string) =>
+    publicRequest<AuthResponse>('/api/v1/auth/register', {
+      username,
+      password,
+      ...(email ? { email } : {}),
+    }),
+  me: () => request<UserPublic>('/api/v1/auth/me'),
+  logout: () => request<{ status: string }>('/api/v1/auth/logout', { method: 'POST' }),
+  listUsers: () => request<UserPublic[]>('/api/v1/admin/users'),
+  createUser: (body: AdminUserCreateBody) =>
+    request<UserPublic>('/api/v1/admin/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateUser: (id: string, body: AdminUserUpdateBody) =>
+    request<UserPublic>(`/api/v1/admin/users/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
   // L30：列表支持 limit/offset 分页；筛选与排序由服务端处理。
   listTasks: (params?: {
     limit?: number

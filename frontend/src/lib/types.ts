@@ -21,12 +21,16 @@ export type TaskMode = components['schemas']['Task']['mode']
 export type WorkRole = 'researcher' | 'coder' | 'reviewer'
 export type AgentSnapshot = components['schemas']['AgentSnapshot']
 export type Task = Required<
-  Omit<components['schemas']['Task'], 'run' | 'error_retryable' | 'agent' | 'role_agents'>
+  Omit<
+    components['schemas']['Task'],
+    'run' | 'error_retryable' | 'agent' | 'role_agents' | 'owner_id'
+  >
 > & {
   run?: number
   error_retryable?: boolean
   agent?: AgentSnapshot | null
   role_agents?: Partial<Record<WorkRole, AgentSnapshot>>
+  owner_id?: string
 }
 export type TaskCreate = components['schemas']['TaskCreate']
 export type ApprovalDecision = components['schemas']['ApprovalDecision']
@@ -62,6 +66,42 @@ export interface MemoryNamespaceAgent {
 export interface MemoryNamespaceInfo {
   namespace: string
   agents: MemoryNamespaceAgent[]
+}
+
+/* ---- Users & authentication (hand-written until types are regenerated) ---- */
+
+export interface UserPublic {
+  id: string
+  username: string
+  email?: string | null
+  is_admin: boolean
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface AuthConfig {
+  auth_enabled: boolean
+  registration_open: boolean
+}
+
+export interface AuthResponse {
+  token: string
+  expires_at: string
+  user: UserPublic
+}
+
+export interface AdminUserCreateBody {
+  username: string
+  email?: string | null
+  password: string
+  is_admin?: boolean
+}
+
+export interface AdminUserUpdateBody {
+  is_active?: boolean
+  is_admin?: boolean
+  password?: string
 }
 
 /* ---- Not in the OpenAPI schema (SSE event payloads / untyped responses) ---- */

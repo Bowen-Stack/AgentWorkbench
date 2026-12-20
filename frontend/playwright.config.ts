@@ -39,12 +39,18 @@ const backendPython = pythonCandidates.find((candidate) => existsSync(candidate)
 // the fake browser so the run is hermetic and deterministic.
 const backendPort = Number(process.env.AW_E2E_BACKEND_PORT ?? 18080)
 const frontendPort = Number(process.env.AW_E2E_FRONTEND_PORT ?? 15173)
+// Dedicated auth-enabled instance for the login/registration/admin spec.
+const authBackendPort = Number(process.env.AW_E2E_AUTH_BACKEND_PORT ?? 18081)
+const authFrontendPort = Number(process.env.AW_E2E_AUTH_FRONTEND_PORT ?? 15174)
 const dataDir = mkdtempSync(path.join(os.tmpdir(), 'aw-e2e-'))
+const authDataDir = mkdtempSync(path.join(os.tmpdir(), 'aw-e2e-auth-'))
 const cleanup = (): void => {
-  try {
-    rmSync(dataDir, { recursive: true, force: true })
-  } catch {
-    /* server may still hold a file handle on Windows; temp dir is disposable */
+  for (const dir of [dataDir, authDataDir]) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      /* server may still hold a file handle on Windows; temp dir is disposable */
+    }
   }
 }
 process.once('exit', cleanup)
@@ -76,6 +82,18 @@ const backendEnv: Record<string, string> = {
   AW_LOG_LEVEL: 'WARNING',
 }
 
+const authBackendEnv: Record<string, string> = {
+  ...backendEnv,
+  AW_API_PORT: String(authBackendPort),
+  AW_ARTIFACTS_DIR: path.join(authDataDir, 'artifacts'),
+  AW_CHECKPOINT_DB: path.join(authDataDir, 'artifacts', 'checkpoints.db'),
+  AW_STATE_DB: path.join(authDataDir, 'artifacts', 'workbench.db'),
+  AW_AUTH_ENABLED: 'true',
+  AW_AUTH_ALLOW_REGISTRATION: 'true',
+  AW_AUTH_ADMIN_USERNAME: 'admin',
+  AW_AUTH_ADMIN_PASSWORD: 'admin-e2e-pass',
+}
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 90_000,
@@ -104,6 +122,27 @@ export default defineConfig({
       timeout: 120_000,
       env: {
         AW_PROXY_TARGET: `http://127.0.0.1:${backendPort}`,
+      },
+    },
+    {
+      command: `"${backendPython}" -m uvicorn --factory agent_workbench.api.main:create_app --host 127.0.0.1 --port ${authBackendPort} --no-proxy-headers`,
+      cwd: authDataDir,
+      port: authBackendPort,
+      reuseExistingServer: false,
+      timeout: 120_000,
+      env: authBackendEnv,
+    },
+    {
+      // Vite 8.4+ allows one dev server per project root, command and mode. This server
+      // only exists for the auth-enabled spec, so it runs under its own mode. The frontend
+      // does not read the mode, and the flag is also accepted by older Vite versions.
+      command: `npm run dev -- --host 127.0.0.1 --port ${authFrontendPort} --strictPort --mode e2e-auth`,
+      cwd: frontendDir,
+      port: authFrontendPort,
+      reuseExistingServer: false,
+      timeout: 120_000,
+      env: {
+        AW_PROXY_TARGET: `http://127.0.0.1:${authBackendPort}`,
       },
     },
   ],

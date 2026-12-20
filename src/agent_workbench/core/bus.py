@@ -336,24 +336,39 @@ class MessageBus:
     def counters(self, task_id: str) -> dict[str, int]:
         return dict(self._counters.get(task_id, _zero_counters()))
 
-    def totals(self) -> dict[str, int]:
-        return dict(self._totals)
+    def totals(self, task_ids: set[str] | None = None) -> dict[str, int]:
+        """累计事件计数；传入 task_ids 时只汇总这些任务（用户维度统计）."""
+        if task_ids is None:
+            return dict(self._totals)
+        totals = _zero_counters()
+        for task_id in task_ids:
+            for key, value in self._counters.get(task_id, {}).items():
+                totals[key] += value
+        return totals
 
-    def per_agent(self) -> dict[str, dict[str, int]]:
+    def per_agent(self, task_ids: set[str] | None = None) -> dict[str, dict[str, int]]:
         merged: dict[str, dict[str, int]] = {}
-        for agents in self._per_agent.values():
+        for task_id, agents in self._per_agent.items():
+            if task_ids is not None and task_id not in task_ids:
+                continue
             for agent, slot in agents.items():
                 target = merged.setdefault(agent, {"steps": 0, "tools": 0, "done": 0})
                 for key, value in slot.items():
                     target[key] += value
         return merged
 
-    def latencies(self) -> list[dict[str, Any]]:
-        return [{"name": item["name"], "ms": item["ms"]} for item in self._latencies]
+    def latencies(self, task_ids: set[str] | None = None) -> list[dict[str, Any]]:
+        return [
+            {"name": item["name"], "ms": item["ms"]}
+            for item in self._latencies
+            if task_ids is None or item["task_id"] in task_ids
+        ]
 
-    def recent_events(self) -> list[dict[str, Any]]:
+    def recent_events(self, task_ids: set[str] | None = None) -> list[dict[str, Any]]:
         ordered = sorted(self._recent, key=lambda item: (item[0], item[1]), reverse=True)
-        return [item[2] for item in ordered]
+        return [
+            item[2] for item in ordered if task_ids is None or item[2].get("task_id") in task_ids
+        ]
 
     def _count_event(self, task_id: str, event: AgentEvent) -> None:
         counters = self._counters.setdefault(task_id, _zero_counters())

@@ -32,9 +32,19 @@ services:
       AW_ARTIFACTS_DIR: /app/artifacts
       AW_CHECKPOINT_DB: /app/artifacts/checkpoints.db
       AW_STATE_DB: /app/artifacts/workbench.db
-      # 容器内实际监听 0.0.0.0（与 Dockerfile CMD 一致）；因此必须提供 AW_API_KEY
+      # 容器内实际监听 0.0.0.0（与 Dockerfile CMD 一致）：必须提供 AW_API_KEY，或开启用户体系
+      # （AW_AUTH_ENABLED=true，由登录会话保护）。两者都没有时应用启动即拒绝（配置层校验）。
       AW_API_HOST: 0.0.0.0
-      AW_API_KEY: ${AW_API_KEY:?set AW_API_KEY before running docker compose}
+      AW_API_KEY: ${AW_API_KEY:-}
+      # 用户体系（可选，默认关闭，行为与单用户模式一致）；设置项说明见 docs/OPERATIONS.md 4.2 节
+      AW_AUTH_ENABLED: ${AW_AUTH_ENABLED:-false}
+      AW_AUTH_ALLOW_REGISTRATION: ${AW_AUTH_ALLOW_REGISTRATION:-true}
+      AW_AUTH_SESSION_TTL_S: ${AW_AUTH_SESSION_TTL_S:-604800}
+      AW_AUTH_RATE_LIMIT_PER_MINUTE: ${AW_AUTH_RATE_LIMIT_PER_MINUTE:-10}
+      AW_AUTH_PASSWORD_MIN_LENGTH: ${AW_AUTH_PASSWORD_MIN_LENGTH:-8}
+      AW_AUTH_ADMIN_USERNAME: ${AW_AUTH_ADMIN_USERNAME:-}
+      AW_AUTH_ADMIN_PASSWORD: ${AW_AUTH_ADMIN_PASSWORD:-}
+      AW_AUTH_API_KEY_USER: ${AW_AUTH_API_KEY_USER:-default}
       # LLM（可选）：start-dev.ps1 已把 DASHSCOPE/DEEPSEEK 密钥派生为 AW_LLM_*，
       # compose up 时插值注入容器。容器绑定 0.0.0.0，代码默认拒绝「无 key 启动」；
       # 离线演示需显式 AW_ALLOW_MOCK=true（start-dev.ps1 -Containers 在无 key 时自动补齐），

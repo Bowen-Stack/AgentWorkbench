@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from agent_workbench import __version__
 from agent_workbench.api.agent_routes import register_agent_routes
+from agent_workbench.api.auth import AuthMiddleware, register_auth_routes
 from agent_workbench.api.container import AppContainer
 from agent_workbench.api.routes import (
     register_admin_routes,
@@ -62,6 +63,12 @@ def _log_runtime_mode(settings: Settings) -> None:
             "LLM MODE: scripted MockProvider (offline demo, not real model output); "
             "set AW_LLM_API_KEY + AW_LLM_BASE_URL to go live"
         )
+    if settings.auth_enabled:
+        logger.info(
+            "auth enabled",
+            registration_open=settings.auth_allow_registration,
+            api_key_bound=settings.api_key is not None,
+        )
     if settings.sandbox_mode == "local":
         logger.warning(
             "SANDBOX DEGRADED: local mode has no network/filesystem isolation; "
@@ -92,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915
             shutdown_tracing()
 
     app = FastAPI(title="AgentWorkbench", version=__version__, lifespan=lifespan)
+    app.state.settings = settings
     app.state.container = container
     app.state.service = service
     app.state.bus = container.bus
@@ -106,9 +114,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915
         max_requests=settings.rate_limit_per_minute,
         window_s=60.0,
         trusted_proxies=settings.trusted_proxies,
+        auth_max_requests=settings.auth_rate_limit_per_minute if settings.auth_enabled else 0,
+        auth_window_s=60.0,
     )
 
-    if settings.api_key is not None:
+    if settings.auth_enabled:
+        # 用户体系：解析会话令牌 / 绑定用户的 API key，并在 scope 写入限流键；
+        # 加在限流中间件之后（更外层），限流按用户计数。
+        app.add_middleware(AuthMiddleware, settings=settings, user_store=container.user_store)
+    elif settings.api_key is not None:
         expected_key = settings.api_key.get_secret_value()
 
         @app.middleware("http")
@@ -170,6 +184,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915
     app.add_middleware(MetricsMiddleware, metrics=container.http_metrics)
 
     register_misc_routes(app, service)
+    register_auth_routes(app, settings, container.user_store)
     register_task_routes(app, service)
     register_agent_routes(app, container.agent_service)
     register_output_routes(app, service)
