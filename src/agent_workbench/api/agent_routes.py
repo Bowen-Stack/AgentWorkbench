@@ -17,6 +17,7 @@ from agent_workbench.api.agent_service import (
     AgentRollbackBody,
     AgentService,
     AgentValidationError,
+    DryRunApprovalBody,
     DryRunBody,
 )
 from agent_workbench.core.models import (
@@ -125,3 +126,14 @@ def register_agent_routes(app: FastAPI, service: AgentService) -> None:
         except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
             _raise_http(exc)
         return EventSourceResponse(service.stream_dry_run(snapshot, content, body))
+
+    @app.post("/api/v1/agents/{agent_id}/dry-run/{run_id}/approve")
+    async def approve_dry_run(
+        agent_id: str, run_id: str, body: DryRunApprovalBody
+    ) -> dict[str, str]:
+        approved = await service.approve_dry_run(
+            agent_id, run_id, body.approvalId, body.decision == "approve"
+        )
+        if not approved:
+            raise HTTPException(status_code=404, detail="no matching pending dry-run approval")
+        return {"status": "ok"}

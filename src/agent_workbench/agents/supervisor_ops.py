@@ -58,6 +58,7 @@ async def plan_with_retries(  # noqa: PLR0913 - locked 为受限重规划的语�
     allowed = scheduler.workers
     last_error: Exception | None = None
     for _ in range(3):
+        await ctx.precheck_call("supervisor", view)
         response = await provider.generate(view)
         await ctx.account(response, "supervisor")
         try:
@@ -98,6 +99,7 @@ async def aggregate(ctx: RunContext, state: State, *, provider: LLMProvider) -> 
     view.append(
         Message(role="user", content="请基于以上结果撰写 Markdown 报告草稿（保留引用 URL）")
     )
+    await ctx.precheck_call("supervisor", view)
     response = await provider.generate(view)
     await ctx.account(response, "supervisor")
     return response.content or ""
@@ -125,6 +127,7 @@ async def revise(
         ),
         Message(role="user", content="请输出修订后的 Markdown 草稿"),
     ]
+    await ctx.precheck_call("supervisor", messages)
     response = await provider.generate(messages)
     await ctx.account(response, "supervisor")
     return response.content or ""

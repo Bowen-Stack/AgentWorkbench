@@ -17,6 +17,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from agent_workbench.api.agent_service import AgentNotFound, AgentValidationError
 from agent_workbench.api.service import (
+    MemoryNamespaceError,
     TaskConflict,
     TaskLaunchError,
     TaskNotFound,
@@ -185,21 +186,43 @@ def register_admin_routes(app: FastAPI, service: TaskService) -> None:
         """按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）."""
         return await service.gc(retention_days=body.retention_days if body else None)
 
+    @app.get("/api/v1/memories/namespaces")
+    async def list_memory_namespaces() -> list[dict[str, Any]]:
+        """列出自定义 Agent 已启用的独立记忆命名空间及所属 Agent."""
+        return await service.list_memory_namespaces()
+
     @app.get("/api/v1/memories")
-    async def list_memories() -> list[dict[str, Any]]:
-        """查看长期记忆条目（跨任务沉淀，单共享命名空间）."""
-        return await service.list_memories()
+    async def list_memories(
+        namespace: str | None = Query(default=None, max_length=64),
+    ) -> list[dict[str, Any]]:
+        """查看长期记忆条目；默认命名空间，或通过 namespace 查看指定 Agent 命名空间."""
+        try:
+            return await service.list_memories(namespace)
+        except MemoryNamespaceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @app.delete("/api/v1/memories")
-    async def clear_memories() -> dict[str, Any]:
-        """清空全部长期记忆."""
-        deleted = await service.clear_memories()
+    async def clear_memories(
+        namespace: str | None = Query(default=None, max_length=64),
+    ) -> dict[str, Any]:
+        """清空当前命名空间的全部长期记忆（默认命名空间或指定 Agent 命名空间）."""
+        try:
+            deleted = await service.clear_memories(namespace)
+        except MemoryNamespaceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
         return {"status": "cleared", "deleted": deleted}
 
     @app.delete("/api/v1/memories/{memory_id}")
-    async def delete_memory(memory_id: str) -> dict[str, str]:
-        """删除单条长期记忆."""
-        if not await service.delete_memory(memory_id):
+    async def delete_memory(
+        memory_id: str,
+        namespace: str | None = Query(default=None, max_length=64),
+    ) -> dict[str, str]:
+        """删除单条长期记忆（仅限默认命名空间或指定 Agent 命名空间内的条目）."""
+        try:
+            deleted = await service.delete_memory(memory_id, namespace)
+        except MemoryNamespaceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if not deleted:
             raise HTTPException(status_code=404, detail="memory not found")
         return {"status": "deleted", "memory_id": memory_id}
 

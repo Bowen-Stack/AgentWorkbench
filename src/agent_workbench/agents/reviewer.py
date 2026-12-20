@@ -86,6 +86,7 @@ class Reviewer:
         messages.append(
             Message(role="user", content='请输出评审结论 JSON：{"approved": bool, "comments": str}')
         )
+        await self._runner.precheck(state, messages, "reviewer")
         response = await self._provider.generate(messages)
         await self._runner.account(state, response, "reviewer")
         try:
@@ -99,6 +100,7 @@ class Reviewer:
                     '{"approved": bool, "comments": str}',
                 )
             )
+            await self._runner.precheck(state, messages, "reviewer")
             response = await self._provider.generate(messages)
             await self._runner.account(state, response, "reviewer")
             verdict = ReviewVerdict.model_validate_json(extract_json_object(response.content or ""))

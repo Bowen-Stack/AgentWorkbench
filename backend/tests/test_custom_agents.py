@@ -943,6 +943,69 @@ async def test_custom_agent_memory_namespace_isolation(tmp_path: Path) -> None:
         assert '<untrusted_source url="memory://longterm">' in memory_messages[0].content
 
 
+async def test_memory_api_supports_agent_namespaces_with_strict_validation(
+    tmp_path: Path,
+) -> None:
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        agent = await _create(
+            client,
+            _content(name="笔记助手", spec={"memory": {"enabled": True, "namespace": "notes"}}),
+        )
+        await _create(
+            client,
+            _content(
+                name="未启用记忆",
+                spec={"memory": {"enabled": False, "namespace": "disabled-ns"}},
+            ),
+        )
+        memory = app.state.container.longterm_memory
+        await memory.add(MemoryItem(content="默认记忆"))
+        notes = memory.scoped("agent:notes")
+        await notes.add(MemoryItem(content="笔记记忆一"))
+        await notes.add(MemoryItem(content="笔记记忆二"))
+        hidden = memory.scoped("agent:hidden")
+        await hidden.add(MemoryItem(content="内部命名空间记忆"))
+
+        namespaces = (await client.get("/api/v1/memories/namespaces")).json()
+        assert namespaces == [
+            {
+                "namespace": "notes",
+                "agents": [{"id": agent["id"], "name": "笔记助手"}],
+            }
+        ]
+        default_items = (await client.get("/api/v1/memories")).json()
+        assert [item["content"] for item in default_items] == ["默认记忆"]
+        notes_items = (await client.get("/api/v1/memories?namespace=notes")).json()
+        assert {item["content"] for item in notes_items} == {"笔记记忆一", "笔记记忆二"}
+        assert (await client.get("/api/v1/memories?namespace=default")).json() == default_items
+
+        # 未在任何 Agent 定义中启用的命名空间 / 带内部前缀的命名空间一律拒绝
+        for bad in ("hidden", "disabled-ns", "agent:hidden", "Bad Space", "agent:notes"):
+            assert (
+                await client.get("/api/v1/memories", params={"namespace": bad})
+            ).status_code == 422
+            assert (
+                await client.request("DELETE", "/api/v1/memories", params={"namespace": bad})
+            ).status_code == 422
+
+        # 跨命名空间删除被隔离：用默认命名空间删笔记命名空间的条目返回 404
+        note_id = notes_items[0]["id"]
+        wrong_scope = await client.delete(f"/api/v1/memories/{note_id}?namespace=default")
+        assert wrong_scope.status_code == 404
+        deleted = await client.delete(f"/api/v1/memories/{note_id}?namespace=notes")
+        assert deleted.status_code == 200
+        remaining = (await client.get("/api/v1/memories?namespace=notes")).json()
+        assert len(remaining) == 1
+        cleared = await client.request("DELETE", "/api/v1/memories?namespace=notes")
+        assert cleared.status_code == 200
+        assert cleared.json()["deleted"] == 1
+        assert (await client.get("/api/v1/memories?namespace=notes")).json() == []
+        # 默认命名空间与未授权的内部命名空间数据未被误删
+        assert len((await client.get("/api/v1/memories")).json()) == 1
+        assert len(await hidden.all()) == 1
+
+
 # ---- 多 Agent 角色替换 ----
 
 
@@ -1190,7 +1253,8 @@ async def test_dry_run_streams_draft_events_tool_permissions_and_no_persistence(
 async def test_dry_run_selects_published_version_and_rejects_high_risk_tools(
     tmp_path: Path,
 ) -> None:
-    app = create_app(_settings(tmp_path))
+    # approval_timeout_s=0 显式启用「不等待审批」的部署配置，用于覆盖超时跳过路径
+    app = create_app(_settings(tmp_path, approval_timeout_s=0))
     provider = _RecordingProvider(
         [
             LLMResponse(
@@ -1241,6 +1305,154 @@ async def test_dry_run_selects_published_version_and_rejects_high_risk_tools(
             "/api/v1/agents/preset-coder/dry-run", json={"message": "你好", "version": 2}
         )
         assert preset_bad.status_code == 404
+
+
+async def _run_dry_run_and_decide(
+    app: Any,
+    client: httpx.AsyncClient,
+    agent_id: str,
+    body: dict[str, Any],
+    decision: str,
+) -> tuple[str, str]:
+    """并发读取 dry-run SSE，等待挂起的审批后调用审批接口；返回 (流内容, run_id)."""
+    stream_holder: dict[str, str] = {}
+
+    async def consume() -> None:
+        async with client.stream(
+            "POST", f"/api/v1/agents/{agent_id}/dry-run", json=body
+        ) as response:
+            assert response.status_code == 200
+            stream_holder["body"] = "".join([chunk async for chunk in response.aiter_text()])
+
+    stream_task = asyncio.create_task(consume())
+    run_id = ""
+    approval_id = ""
+    for _ in range(500):
+        for task_id, session in list(app.state.agent_service._dry_runs.items()):
+            pending = session.gate.pending_requests(task_id)
+            if pending:
+                run_id = task_id
+                approval_id = pending[0].id
+                break
+        if approval_id:
+            break
+        if stream_task.done():
+            break
+        await asyncio.sleep(0.01)
+    assert approval_id, "dry-run did not emit a pending approval"
+    async with _client(app) as approver:
+        response = await approver.post(
+            f"/api/v1/agents/{agent_id}/dry-run/{run_id}/approve",
+            json={"approvalId": approval_id, "decision": decision},
+        )
+        assert response.status_code == 200, response.text
+    await asyncio.wait_for(stream_task, timeout=10)
+    return stream_holder["body"], run_id
+
+
+async def test_dry_run_high_risk_tool_can_be_approved_and_executes(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    provider = _RecordingProvider(
+        [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="builtin.write_report", arguments={"content": "# 试运行报告"})
+                ],
+                tokens=10,
+            ),
+            LLMResponse(content="批准后已执行", tokens=10),
+        ]
+    )
+    async with app.router.lifespan_context(app), _client(app) as client:
+        app.state.container.provider_factory = lambda settings, mode: provider
+        agent = await _create_and_publish(
+            client,
+            _content(
+                spec={
+                    "tools": ["builtin.write_report"],
+                    "max_steps": 4,
+                    "memory": {"enabled": True, "namespace": "notes"},
+                }
+            ),
+        )
+        body, run_id = await _run_dry_run_and_decide(
+            app, client, agent["id"], {"message": "写报告"}, "approve"
+        )
+        assert "event: approval.required" in body
+        assert '"decision":"approved"' in body
+        assert "event: tool.result" in body
+        assert "written:" in body
+        assert "event: task.completed" in body
+        assert "批准后已执行" in body
+        # 批准后工具真实执行
+        report_files = list((tmp_path / run_id / "report").glob("*.md"))
+        assert report_files and "试运行报告" in report_files[0].read_text(encoding="utf-8")
+        # 试运行仍不写任务、事件库或长期记忆
+        assert (await client.get("/api/v1/tasks")).json() == []
+        assert (await client.get("/api/v1/stats")).json()["tasks"] == 0
+        memory = app.state.container.longterm_memory
+        assert await memory.all() == []
+        assert await memory.scoped("agent:notes").all() == []
+        # 流结束后会话已清理，迟到审批返回 404
+        assert app.state.agent_service._dry_runs == {}
+        late = await client.post(
+            f"/api/v1/agents/{agent['id']}/dry-run/{run_id}/approve",
+            json={"approvalId": "missing", "decision": "approve"},
+        )
+        assert late.status_code == 404
+
+
+async def test_dry_run_high_risk_tool_can_be_rejected(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    provider = _RecordingProvider(
+        [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="builtin.write_report", arguments={"content": "# 不应写入"})
+                ],
+                tokens=10,
+            ),
+            LLMResponse(content="拒绝后继续完成", tokens=10),
+        ]
+    )
+    async with app.router.lifespan_context(app), _client(app) as client:
+        app.state.container.provider_factory = lambda settings, mode: provider
+        agent = await _create_and_publish(
+            client, _content(spec={"tools": ["builtin.write_report"], "max_steps": 4})
+        )
+        body, run_id = await _run_dry_run_and_decide(
+            app, client, agent["id"], {"message": "写报告"}, "reject"
+        )
+        assert "event: approval.required" in body
+        assert '"decision":"rejected"' in body
+        assert "event: tool.failed" in body
+        assert "approval rejected" in body
+        assert "event: task.completed" in body
+        assert "拒绝后继续完成" in body
+        report_dir = tmp_path / run_id / "report"
+        assert not report_dir.exists() or not list(report_dir.glob("*"))
+        assert (await client.get("/api/v1/tasks")).json() == []
+
+
+async def test_dry_run_approval_endpoint_validates_run_agent_and_body(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        agent = await _create(client)
+        missing_run = await client.post(
+            f"/api/v1/agents/{agent['id']}/dry-run/dryrun-missing/approve",
+            json={"approvalId": "appr-1", "decision": "approve"},
+        )
+        assert missing_run.status_code == 404
+        bad_body = await client.post(
+            f"/api/v1/agents/{agent['id']}/dry-run/dryrun-missing/approve",
+            json={"approvalId": "appr-1", "decision": "maybe"},
+        )
+        assert bad_body.status_code == 422
+        extra_body = await client.post(
+            f"/api/v1/agents/{agent['id']}/dry-run/dryrun-missing/approve",
+            json={"approvalId": "appr-1", "decision": "approve", "operator": "forged"},
+        )
+        assert extra_body.status_code == 422
 
 
 async def test_dry_run_unknown_agent_returns_404_and_rejects_bad_body(tmp_path: Path) -> None:
@@ -1349,6 +1561,96 @@ async def test_agent_runner_role_token_budget_is_a_hard_cap(tmp_path: Path) -> N
                 [Message(role="system", content="s"), Message(role="user", content="u")],
                 "researcher",
             )
-        assert runner_state.tokens_used == 100
+        # 估算（输入 + 最大输出）已超过角色上限：不发模型调用，也不落账
+        assert provider.requests == []
+        assert runner_state.tokens_used == 0
+        exceeded = [
+            e for e in bus.history(runner_state.task.id) if e.type is EventType.BUDGET_EXCEEDED
+        ]
+        assert exceeded and exceeded[0].payload["budget_tokens"] == 50
     finally:
         await bus.stop()
+
+
+async def test_agent_runner_role_budget_stops_before_second_call(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, max_steps=5, budget_tokens=100_000, llm_max_tokens=20)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        provider = MockProvider(
+            script=[
+                LLMResponse(
+                    tool_calls=[ToolCall(name="builtin.list_artifacts", arguments={})],
+                    tokens=120,
+                ),
+                LLMResponse(content="不应到达", tokens=10),
+            ]
+        )
+        runner = AgentRunner(
+            provider,
+            default_registry(tmp_path),
+            bus,
+            settings,
+            ApprovalGate(bus, settings.approval_timeout_s),
+            "researcher",
+            max_steps=5,
+            token_budget=150,
+        )
+        runner_state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
+        with pytest.raises(BudgetExceededError):
+            await runner.run(
+                runner_state,
+                [Message(role="system", content="s"), Message(role="user", content="u")],
+                "researcher",
+            )
+        assert len(provider.requests) == 1
+        assert runner_state.tokens_used == 120
+        assert runner_state.tokens_used <= 150
+        assert runner_state.agent_stats["researcher"].tokens == 120
+        exceeded = [
+            e for e in bus.history(runner_state.task.id) if e.type is EventType.BUDGET_EXCEEDED
+        ]
+        assert exceeded and exceeded[0].payload["budget_tokens"] == 150
+    finally:
+        await bus.stop()
+
+
+async def test_custom_role_worker_uses_effective_budget_and_model_settings(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path, budget_tokens=1200))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        app.state.container.provider_factory = lambda settings, mode: _RecordingProvider([])
+        over = await _create_and_publish(
+            client,
+            _content(
+                spec={
+                    "token_budget": 5000,
+                    "model": {
+                        "provider": "deployment",
+                        "model": "model-x",
+                        "temperature": 0.1,
+                        "max_tokens": 256,
+                    },
+                }
+            ),
+        )
+        under = await _create_and_publish(
+            client, _content(spec={"token_budget": 800, "model": {"provider": "deployment"}})
+        )
+        service = app.state.container.service
+        try:
+            over_snapshot = await app.state.container.agent_service.resolve_snapshot(over["id"])
+            under_snapshot = await app.state.container.agent_service.resolve_snapshot(under["id"])
+            over_worker = service._build_worker(
+                "researcher", over_snapshot, "task-over", "research", app.state.container.settings
+            )
+            under_worker = service._build_worker(
+                "researcher", under_snapshot, "task-under", "research", app.state.container.settings
+            )
+            # 与单 Agent run 模式一致：角色上限 = min(部署 budget_tokens, 定义 token_budget)
+            assert over_worker._runner._token_budget == 1200
+            assert over_worker._runner._settings.budget_tokens == 1200
+            assert over_worker._runner._settings.llm_max_tokens == 256
+            assert under_worker._runner._token_budget == 800
+        finally:
+            await service._close_task_providers("task-over")
+            await service._close_task_providers("task-under")

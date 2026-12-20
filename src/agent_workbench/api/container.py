@@ -149,6 +149,7 @@ class AppContainer:
         self.service.start_gc()
 
     async def shutdown(self) -> None:
+        await self.agent_service.aclose()
         await self.service.aclose()
         await self.bus.stop()
         # H1：关闭 MCP client 连接（含 stdio 子进程终止）

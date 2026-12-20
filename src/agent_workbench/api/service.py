@@ -70,6 +70,7 @@ from agent_workbench.security.retention import (
 if TYPE_CHECKING:
     from agent_workbench.api.container import AppContainer
     from agent_workbench.core.bus import MessageBus
+    from agent_workbench.memory.longterm import LongTermMemory
 
 logger = structlog.get_logger()
 
@@ -83,6 +84,9 @@ def _prom_label(value: str) -> str:
 
 
 _TASK_ID_RE = re.compile(r"[0-9a-f]{32}")
+# 与 AgentMemoryConfig.namespace 同一约束：只接受小写字母/数字/下划线/连字符标签，
+# 拒绝 "agent:..." 等带前缀的内部命名空间，管理接口仅通过 memory_store_for 映射。
+_MEMORY_NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _TRACE_TAIL_CHUNK = 65536
 
 
@@ -188,6 +192,10 @@ class TaskConflict(Exception):
 
 class TaskLaunchError(RuntimeError):
     """任务启动/续跑初始化失败；任务已落 FAILED 并发布结束事件，路由映射为 503."""
+
+
+class MemoryNamespaceError(ValueError):
+    """长期记忆命名空间非法或未被任何 Agent 定义使用；路由映射为 422."""
 
 
 class TaskService:
@@ -738,21 +746,23 @@ class TaskService:
         store = memory_store_for(
             self._c.longterm_memory, spec.memory.namespace, spec.memory.enabled
         )
+        # 与单 Agent run 模式保持同一口径：定义内 token_budget 与部署 budget_tokens
+        # 同时生效，实际上限取两者较小值；模型覆盖参数也传给 worker 以便预算估算。
         common: dict[str, Any] = {
             "system_prompt": compose_custom_system_prompt(spec.system_prompt, role),
             "allowed_tools": frozenset(spec.tools),
             "agent_ref": agent_ref(snapshot, role),
-            "step_limit": min(settings.research_max_steps, spec.max_steps),
-            "token_budget": spec.token_budget,
+            "step_limit": min(effective.research_max_steps, spec.max_steps),
+            "token_budget": min(settings.budget_tokens, spec.token_budget),
             "memory": store,
         }
         if role == "researcher":
             return Researcher(
-                provider, self._c.registry, self.bus, settings, self._c.gate, **common
+                provider, self._c.registry, self.bus, effective, self._c.gate, **common
             )
         if role == "coder":
-            return Coder(provider, self._c.registry, self.bus, settings, self._c.gate, **common)
-        return Reviewer(provider, self._c.registry, self.bus, settings, self._c.gate, **common)
+            return Coder(provider, self._c.registry, self.bus, effective, self._c.gate, **common)
+        return Reviewer(provider, self._c.registry, self.bus, effective, self._c.gate, **common)
 
     def _build_stack(self, mode: str, task_id: str) -> Supervisor | Orchestrator:
         settings = self._c.settings
@@ -987,15 +997,57 @@ class TaskService:
 
     # ---- 长期记忆管理 ----
 
-    async def list_memories(self) -> list[dict[str, Any]]:
-        items = await self._c.longterm_memory.all()
+    async def _agent_memory_namespaces(self) -> dict[str, list[dict[str, str]]]:
+        """收集自定义 Agent 定义版本中已启用的独立记忆命名空间及所属 Agent."""
+        namespaces: dict[str, list[dict[str, str]]] = {}
+        for row in await self._c.agent_repository.list_definitions():
+            versions = await self._c.agent_repository.list_versions(row.id)
+            used = {
+                version.content.spec.memory.namespace
+                for version in versions
+                if version.content.spec.memory.enabled
+                and version.content.spec.memory.namespace != "default"
+            }
+            for name in sorted(used):
+                namespaces.setdefault(name, []).append({"id": row.id, "name": row.name})
+        return namespaces
+
+    async def _memory_store(self, namespace: str | None) -> LongTermMemory:
+        label = (namespace or "default").strip()
+        if label == "default":
+            return self._c.longterm_memory
+        if not _MEMORY_NAMESPACE_RE.fullmatch(label):
+            raise MemoryNamespaceError(
+                "namespace must be 'default' or a valid agent memory namespace label"
+            )
+        available = await self._agent_memory_namespaces()
+        if label not in available:
+            raise MemoryNamespaceError(
+                f"memory namespace '{label}' is not used by any agent definition"
+            )
+        store = memory_store_for(self._c.longterm_memory, label, True)
+        if store is None:  # pragma: no cover - longterm store is always configured
+            raise MemoryNamespaceError("long-term memory is not configured")
+        return store
+
+    async def list_memory_namespaces(self) -> list[dict[str, Any]]:
+        namespaces = await self._agent_memory_namespaces()
+        return [
+            {"namespace": name, "agents": agents} for name, agents in sorted(namespaces.items())
+        ]
+
+    async def list_memories(self, namespace: str | None = None) -> list[dict[str, Any]]:
+        store = await self._memory_store(namespace)
+        items = await store.all()
         return [item.model_dump(mode="json") for item in items]
 
-    async def delete_memory(self, memory_id: str) -> bool:
-        return await self._c.longterm_memory.remove(memory_id)
+    async def delete_memory(self, memory_id: str, namespace: str | None = None) -> bool:
+        store = await self._memory_store(namespace)
+        return await store.remove(memory_id)
 
-    async def clear_memories(self) -> int:
-        return await self._c.longterm_memory.clear()
+    async def clear_memories(self, namespace: str | None = None) -> int:
+        store = await self._memory_store(namespace)
+        return await store.clear()
 
     # ---- 任务回放：按任务导出可审计执行步骤 ----
 

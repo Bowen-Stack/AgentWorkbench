@@ -3,10 +3,18 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { api, ApiError, resetApiKeyPrompt } from '../lib/api'
-import type { MemoryItem } from '../lib/types'
+import type { MemoryItem, MemoryNamespaceInfo } from '../lib/types'
 
 function errorMessage(exc: unknown): string {
   return exc instanceof Error ? exc.message : String(exc)
+}
+
+function namespaceLabel(info: MemoryNamespaceInfo): string {
+  const names = info.agents
+    .map((agent) => agent.name)
+    .filter(Boolean)
+    .join('、')
+  return names ? `${names}（${info.namespace}）` : info.namespace
 }
 
 function MemoryCard({
@@ -47,13 +55,32 @@ export function Memories() {
   useDocumentTitle('长期记忆')
   const queryClient = useQueryClient()
   const [confirmClear, setConfirmClear] = useState(false)
-  const memories = useQuery({ queryKey: ['memories'], queryFn: api.listMemories })
+  const [selectedNamespace, setSelectedNamespace] = useState('default')
+  const namespacesQuery = useQuery({
+    queryKey: ['memory-namespaces'],
+    queryFn: api.listMemoryNamespaces,
+    retry: false,
+  })
+  const namespaces = (namespacesQuery.data ?? []).filter(
+    (item) => typeof item?.namespace === 'string' && item.namespace !== 'default',
+  )
+  const activeNamespace =
+    selectedNamespace !== 'default' &&
+    namespaces.some((item) => item.namespace === selectedNamespace)
+      ? selectedNamespace
+      : 'default'
+  const namespaceParam = activeNamespace === 'default' ? undefined : activeNamespace
+  const memories = useQuery({
+    queryKey: ['memories', activeNamespace],
+    queryFn: () => (namespaceParam ? api.listMemories(namespaceParam) : api.listMemories()),
+  })
   const remove = useMutation({
-    mutationFn: (id: string) => api.deleteMemory(id),
+    mutationFn: (id: string) =>
+      namespaceParam ? api.deleteMemory(id, namespaceParam) : api.deleteMemory(id),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['memories'] }),
   })
   const clear = useMutation({
-    mutationFn: api.clearMemories,
+    mutationFn: () => (namespaceParam ? api.clearMemories(namespaceParam) : api.clearMemories()),
     onSuccess: () => {
       setConfirmClear(false)
       void queryClient.invalidateQueries({ queryKey: ['memories'] })
@@ -69,10 +96,29 @@ export function Memories() {
           <p className="micro">跨任务沉淀 · 仅评审通过的任务会写入</p>
           <h1 className="display mt-1 text-2xl font-extrabold text-ink">长期记忆</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-soft">
-            任务完成后，只有通过评审的结论摘要才会进入这里，供后续任务在规划时参考。
-            你可以逐条删除，也可以清空全部记忆。
+            任务完成后，只有通过评审的结论摘要才会进入这里，供后续任务在规划时参考。 自定义 Agent
+            配置了独立记忆命名空间时，可按 Agent 切换查看、逐条删除或清空该命名空间的记忆。
           </p>
         </div>
+        <label className="flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
+          查看命名空间
+          <select
+            aria-label="记忆命名空间"
+            value={activeNamespace}
+            onChange={(event) => {
+              setConfirmClear(false)
+              setSelectedNamespace(event.target.value)
+            }}
+            className="rounded-md border border-hud bg-paper/60 px-2 py-1.5 font-mono text-[12px] text-ink"
+          >
+            <option value="default">默认命名空间</option>
+            {namespaces.map((item) => (
+              <option key={item.namespace} value={item.namespace}>
+                {namespaceLabel(item)}
+              </option>
+            ))}
+          </select>
+        </label>
         <Link to="/" className="btn ghost">
           ◂ 返回任务列表
         </Link>
@@ -156,7 +202,9 @@ export function Memories() {
         <section className="hud-panel px-4 py-10 text-center">
           <h2 className="display text-base font-bold text-ink">暂无长期记忆</h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-ink-soft">
-            完成一个通过评审的研究任务后，结论摘要会出现在这里。
+            {activeNamespace === 'default'
+              ? '完成一个通过评审的研究任务后，结论摘要会出现在这里。'
+              : '该 Agent 命名空间下暂无记忆；使用对应 Agent 运行任务后会写入这里。'}
           </p>
           <Link to="/" className="btn mt-4">
             去新建任务

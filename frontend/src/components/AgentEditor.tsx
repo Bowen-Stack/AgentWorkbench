@@ -29,6 +29,16 @@ interface DryToolCall {
   error?: string | null
 }
 
+interface DryApproval {
+  approvalId: string
+  taskId: string
+  name: string
+  arguments: Record<string, unknown>
+  riskLevel?: string | null
+  timeoutS?: number | null
+  status: 'pending' | 'submitting'
+}
+
 const EMPTY_CONTENT: AgentContent = {
   name: '',
   description: '',
@@ -110,6 +120,8 @@ export function AgentEditor({
   const [dryTools, setDryTools] = useState<DryToolCall[]>([])
   const [dryTrace, setDryTrace] = useState<AgentEvent[]>([])
   const [dryError, setDryError] = useState<string | null>(null)
+  const [dryApprovals, setDryApprovals] = useState<DryApproval[]>([])
+  const [dryApprovalError, setDryApprovalError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(
@@ -294,6 +306,8 @@ export function AgentEditor({
     setDryOutput('')
     setDryTools([])
     setDryTrace([])
+    setDryApprovals([])
+    setDryApprovalError(null)
     try {
       await api.dryRunAgent(
         agent.id,
@@ -315,6 +329,28 @@ export function AgentEditor({
                 status: 'called',
               },
             ])
+          } else if (event.type === 'approval.required') {
+            const approvalId = String(payload.approval_id ?? '')
+            if (!approvalId) return
+            setDryApprovals((prev) =>
+              prev.some((item) => item.approvalId === approvalId)
+                ? prev
+                : [
+                    ...prev,
+                    {
+                      approvalId,
+                      taskId: event.task_id,
+                      name: String(payload.name ?? ''),
+                      arguments: (payload.arguments ?? {}) as Record<string, unknown>,
+                      riskLevel: payload.risk_level == null ? null : String(payload.risk_level),
+                      timeoutS: typeof payload.timeout_s === 'number' ? payload.timeout_s : null,
+                      status: 'pending',
+                    },
+                  ],
+            )
+          } else if (event.type === 'approval.decided' || event.type === 'approval.timeout') {
+            const approvalId = String(payload.approval_id ?? '')
+            setDryApprovals((prev) => prev.filter((item) => item.approvalId !== approvalId))
           } else if (event.type === 'tool.result' || event.type === 'tool.failed') {
             const id = String(payload.tool_call_id ?? '')
             setDryTools((prev) =>
@@ -330,19 +366,23 @@ export function AgentEditor({
               ),
             )
           } else if (event.type === 'task.completed') {
+            setDryApprovals([])
             setDryStatus('completed')
             if (typeof payload.output === 'string' && payload.output) {
               setDryOutput((prev) => prev || String(payload.output))
             }
           } else if (event.type === 'task.failed') {
+            setDryApprovals([])
             setDryStatus('failed')
             setDryError(String(payload.error ?? '试运行失败'))
           } else if (event.type === 'task.cancelled') {
+            setDryApprovals([])
             setDryStatus('aborted')
           }
         },
         controller.signal,
       )
+      setDryApprovals([])
       setDryStatus((prev) => (prev === 'running' ? 'completed' : prev))
     } catch (exc) {
       if (exc instanceof DOMException && exc.name === 'AbortError') {
@@ -360,7 +400,29 @@ export function AgentEditor({
   }
 
   const stopDryRun = () => {
+    setDryApprovals([])
     abortRef.current?.abort()
+  }
+
+  const decideDryApproval = async (approval: DryApproval, decision: 'approve' | 'reject') => {
+    if (!agent) return
+    setDryApprovalError(null)
+    setDryApprovals((prev) =>
+      prev.map((item) =>
+        item.approvalId === approval.approvalId ? { ...item, status: 'submitting' } : item,
+      ),
+    )
+    try {
+      await api.approveDryRun(agent.id, approval.taskId, approval.approvalId, decision)
+      setDryApprovals((prev) => prev.filter((item) => item.approvalId !== approval.approvalId))
+    } catch (exc) {
+      setDryApprovals((prev) =>
+        prev.map((item) =>
+          item.approvalId === approval.approvalId ? { ...item, status: 'pending' } : item,
+        ),
+      )
+      setDryApprovalError(errorMessage(exc))
+    }
   }
 
   const dryStatusLabel: Record<typeof dryStatus, string> = {
@@ -737,7 +799,7 @@ export function AgentEditor({
       >
         <h3 className="display text-sm font-bold text-ink">对话式试运行</h3>
         <p className="mt-1 text-[11px] leading-5 text-ink-soft">
-          在发布前用一条消息验证提示词与工具效果；试运行不会写入任务列表或长期记忆，高风险工具在试运行中自动拒绝。
+          在发布前用一条消息验证提示词与工具效果；试运行不会写入任务列表或长期记忆，高风险工具会在试运行中等待你批准或拒绝。
         </p>
         {!agent ? (
           <p className="mt-2 text-[12px] text-muted">保存草稿后即可试运行。</p>
@@ -796,6 +858,57 @@ export function AgentEditor({
               >
                 试运行失败：{dryError}
               </p>
+            )}
+            {dryApprovalError && (
+              <p
+                role="alert"
+                className="mt-2 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 font-mono text-[12px] text-danger"
+              >
+                审批提交失败：{dryApprovalError}
+              </p>
+            )}
+            {dryApprovals.length > 0 && (
+              <div className="mt-3 space-y-2" data-testid="dry-run-approvals">
+                {dryApprovals.map((approval) => (
+                  <div
+                    key={approval.approvalId}
+                    role="group"
+                    aria-label={`试运行审批 ${approval.name}`}
+                    className="rounded-md border border-warning-text/40 bg-warning-text/5 px-3 py-2 text-[12px]"
+                  >
+                    <p className="micro">待审批的高风险工具调用</p>
+                    <p className="mt-1 font-mono text-ink">{approval.name}</p>
+                    {Object.keys(approval.arguments).length > 0 && (
+                      <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded border border-hud bg-paper/60 p-2 font-mono text-[11px] text-ink-soft">
+                        {JSON.stringify(approval.arguments, null, 2)}
+                      </pre>
+                    )}
+                    {approval.timeoutS != null && approval.timeoutS > 0 && (
+                      <p className="mt-1 font-mono text-[11px] text-muted">
+                        超时后自动跳过（{approval.timeoutS} 秒）
+                      </p>
+                    )}
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={approval.status === 'submitting'}
+                        onClick={() => void decideDryApproval(approval, 'approve')}
+                      >
+                        批准
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        disabled={approval.status === 'submitting'}
+                        onClick={() => void decideDryApproval(approval, 'reject')}
+                      >
+                        拒绝
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
             {(dryOutput || dryTools.length > 0 || dryTrace.length > 0) && (
               <div className="mt-3 grid gap-3 lg:grid-cols-2">

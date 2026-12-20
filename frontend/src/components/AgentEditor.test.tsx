@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../lib/api'
 import type {
@@ -321,6 +321,122 @@ describe('AgentEditor', () => {
     expect(toolItems[0]).toHaveTextContent('成功')
     expect(toolItems[1]).toHaveTextContent('失败')
     expect(toolItems[1]).toHaveTextContent('approval timeout: call skipped')
+  })
+
+  it('shows approve and reject buttons for high-risk tool calls in a dry-run', async () => {
+    const agent = detail()
+    const controls: { emit?: (event: AgentEvent) => void; finish?: () => void } = {}
+    const approvalSpy = vi
+      .spyOn(api, 'approveDryRun')
+      .mockResolvedValueOnce({ status: 'ok' })
+      .mockResolvedValueOnce({ status: 'ok' })
+    vi.spyOn(api, 'dryRunAgent').mockImplementation(
+      async (_id, _body, onEvent) =>
+        new Promise<void>((resolve) => {
+          controls.emit = onEvent
+          controls.finish = resolve
+          onEvent({
+            id: 'e1',
+            task_id: 'dryrun-9',
+            type: 'approval.required',
+            agent: 'supervisor',
+            payload: {
+              approval_id: 'appr-1',
+              tool_call_id: 'c1',
+              name: 'sandbox.run_python',
+              risk_level: 'high',
+              arguments: { code: 'print(1)' },
+              timeout_s: 30,
+            },
+            seq: 1,
+            ts: '2026-12-20T10:00:00Z',
+          })
+          onEvent({
+            id: 'e2',
+            task_id: 'dryrun-9',
+            type: 'approval.required',
+            agent: 'supervisor',
+            payload: {
+              approval_id: 'appr-2',
+              tool_call_id: 'c2',
+              name: 'builtin.write_report',
+              risk_level: 'high',
+              arguments: { content: 'x' },
+              timeout_s: 30,
+            },
+            seq: 2,
+            ts: '2026-12-20T10:00:01Z',
+          })
+        }),
+    )
+    renderEditor({ agent })
+    fireEvent.change(screen.getByLabelText('试运行消息'), { target: { value: '运行代码' } })
+    fireEvent.click(screen.getByRole('button', { name: '开始试运行' }))
+    expect(await screen.findByTestId('dry-run-approvals')).toBeInTheDocument()
+    const codeGroup = screen.getByRole('group', { name: '试运行审批 sandbox.run_python' })
+    expect(codeGroup).toHaveTextContent('print(1)')
+    fireEvent.click(within(codeGroup).getByRole('button', { name: '批准' }))
+    await waitFor(() =>
+      expect(approvalSpy).toHaveBeenCalledWith('a1', 'dryrun-9', 'appr-1', 'approve'),
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: '试运行审批 sandbox.run_python' })).toBeNull(),
+    )
+    const reportGroup = screen.getByRole('group', { name: '试运行审批 builtin.write_report' })
+    fireEvent.click(within(reportGroup).getByRole('button', { name: '拒绝' }))
+    await waitFor(() =>
+      expect(approvalSpy).toHaveBeenCalledWith('a1', 'dryrun-9', 'appr-2', 'reject'),
+    )
+    await waitFor(() => expect(screen.queryByTestId('dry-run-approvals')).toBeNull())
+
+    controls.emit?.({
+      id: 'e3',
+      task_id: 'dryrun-9',
+      type: 'task.completed',
+      agent: null,
+      payload: { output: '完成' },
+      seq: 3,
+      ts: '2026-12-20T10:00:02Z',
+    })
+    controls.finish?.()
+    await waitFor(() => expect(screen.getByText('状态：已完成')).toBeInTheDocument())
+  })
+
+  it('reports dry-run approval submission failures and keeps the approval pending', async () => {
+    const agent = detail()
+    const controls: { finish?: () => void } = {}
+    vi.spyOn(api, 'dryRunAgent').mockImplementation(
+      async (_id, _body, onEvent) =>
+        new Promise<void>((resolve) => {
+          controls.finish = resolve
+          onEvent({
+            id: 'e1',
+            task_id: 'dryrun-10',
+            type: 'approval.required',
+            agent: 'supervisor',
+            payload: {
+              approval_id: 'appr-3',
+              tool_call_id: 'c1',
+              name: 'sandbox.run_python',
+              risk_level: 'high',
+              arguments: {},
+              timeout_s: 30,
+            },
+            seq: 1,
+            ts: '2026-12-20T10:00:00Z',
+          })
+        }),
+    )
+    vi.spyOn(api, 'approveDryRun').mockRejectedValueOnce(new Error('approval expired'))
+    renderEditor({ agent })
+    fireEvent.change(screen.getByLabelText('试运行消息'), { target: { value: '运行代码' } })
+    fireEvent.click(screen.getByRole('button', { name: '开始试运行' }))
+    const group = await screen.findByRole('group', { name: '试运行审批 sandbox.run_python' })
+    fireEvent.click(within(group).getByRole('button', { name: '批准' }))
+    expect(await screen.findByText(/审批提交失败：approval expired/)).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '试运行审批 sandbox.run_python' })).toBeInTheDocument()
+    expect(within(group).getByRole('button', { name: '批准' })).not.toBeDisabled()
+    controls.finish?.()
   })
 
   it('can stop an in-flight dry-run', async () => {

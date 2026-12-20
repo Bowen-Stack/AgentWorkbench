@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../lib/api'
 import type { MemoryItem } from '../lib/types'
 import { Memories } from './Memories'
@@ -35,6 +35,10 @@ const ITEMS: MemoryItem[] = [
     created_at: '2026-12-19T00:00:00Z',
   },
 ]
+
+beforeEach(() => {
+  vi.spyOn(api, 'listMemoryNamespaces').mockResolvedValue([])
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -72,6 +76,44 @@ describe('Memories page', () => {
     renderMemories()
     expect(await screen.findByText('暂无长期记忆')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '清空全部记忆' })).not.toBeInTheDocument()
+  })
+
+  it('switches to an agent memory namespace and deletes or clears within it', async () => {
+    vi.spyOn(api, 'listMemoryNamespaces').mockResolvedValue([
+      { namespace: 'notes', agents: [{ id: 'a1', name: '笔记助手' }] },
+    ])
+    const listSpy = vi.spyOn(api, 'listMemories').mockImplementation(async (namespace?: string) =>
+      namespace === 'notes'
+        ? [
+            {
+              id: 'n1',
+              content: '笔记命名空间记忆',
+              task_id: 't2',
+              agent: '笔记助手',
+              tags: ['agent_conclusion'],
+              created_at: '2026-12-20T00:00:00Z',
+            },
+          ]
+        : ITEMS,
+    )
+    const deleteSpy = vi
+      .spyOn(api, 'deleteMemory')
+      .mockResolvedValue({ status: 'deleted', memory_id: 'n1' })
+    const clearSpy = vi
+      .spyOn(api, 'clearMemories')
+      .mockResolvedValue({ status: 'cleared', deleted: 1 })
+    renderMemories()
+    expect(await screen.findByText('多 Agent 框架结论')).toBeInTheDocument()
+    const select = screen.getByLabelText('记忆命名空间')
+    expect(within(select).getByRole('option', { name: '笔记助手（notes）' })).toBeInTheDocument()
+    fireEvent.change(select, { target: { value: 'notes' } })
+    expect(await screen.findByText('笔记命名空间记忆')).toBeInTheDocument()
+    expect(listSpy).toHaveBeenLastCalledWith('notes')
+    fireEvent.click(screen.getByRole('button', { name: /删除记忆 n1/ }))
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('n1', 'notes'))
+    fireEvent.click(screen.getByRole('button', { name: '清空全部记忆' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认清空全部' }))
+    await waitFor(() => expect(clearSpy).toHaveBeenCalledWith('notes'))
   })
 
   it('shows an auth prompt on 401', async () => {
