@@ -428,3 +428,33 @@ describe('TaskDetail mode-aware rendering (AW-19)', () => {
     expect(screen.queryByText('评审')).not.toBeInTheDocument()
   })
 })
+
+describe('TaskDetail custom agent display', () => {
+  it('shows the custom agent name and version snapshot in the task header', async () => {
+    const snap = {
+      definition_id: 'agent-1',
+      version_id: 'v3',
+      version: 3,
+      name: '任务助手',
+      description: '',
+      icon: 'bot',
+      category: 'general',
+      builtin: false,
+      preset_role: null,
+      spec: {
+        system_prompt: '提示词',
+        model: { provider: 'deployment' as const, model: '', temperature: 0.7, max_tokens: null },
+        tools: [],
+        memory: { enabled: false, namespace: 'default' },
+        max_steps: 20,
+        token_budget: 200_000,
+      },
+    }
+    vi.spyOn(api, 'getTask').mockResolvedValue({ ...task('completed'), mode: 'run', agent: snap })
+    renderDetail()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(screen.getByTestId('task-agent-usage')).toHaveTextContent('Agent · 任务助手 v3')
+  })
+})

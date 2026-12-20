@@ -303,3 +303,31 @@ it('shows the same mock-mode warning banner on the report page', async () => {
   renderReport()
   expect(await screen.findByTestId('mock-mode-banner')).toHaveTextContent('演示数据')
 })
+
+it('shows the snapshotted custom agent name and version on the report page', async () => {
+  const snap = {
+    definition_id: 'agent-1',
+    version_id: 'v2',
+    version: 2,
+    name: '报告助手',
+    description: '',
+    icon: 'bot',
+    category: 'general',
+    builtin: false,
+    preset_role: null,
+    spec: {
+      system_prompt: '提示词',
+      model: { provider: 'deployment' as const, model: '', temperature: 0.7, max_tokens: null },
+      tools: [],
+      memory: { enabled: false, namespace: 'default' },
+      max_steps: 20,
+      token_budget: 200_000,
+    },
+  }
+  vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+  vi.spyOn(api, 'getTask').mockResolvedValue(task({ agent: snap }))
+  vi.spyOn(api, 'getReport').mockResolvedValue({ task_id: 't1', markdown: '# 报告标题' })
+  vi.spyOn(api, 'getResult').mockResolvedValue(result())
+  renderReport()
+  expect(await screen.findByTestId('task-agent-usage')).toHaveTextContent('Agent · 报告助手 v2')
+})
