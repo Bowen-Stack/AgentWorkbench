@@ -147,6 +147,7 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 - **API key 兼容**：开启用户体系后 `AW_API_KEY` 仍可作为自动化/CLI 的备用凭据，但请求绑定到 `AW_AUTH_API_KEY_USER`（默认 `default` 用户）而不是匿名；该用户被停用或不存在时 key 返回 401。`default` 用户不可用密码登录（迁移生成的密码占位符）。
 - **数据归属与隔离**：任务（含事件、审批、产物目录、报告与执行步骤导出）与自定义 Agent 定义/版本记录所属用户（`tasks.owner_id`、`agent_definitions.owner_id`，迁移前数据归属 `default`）；长期记忆按用户命名空间隔离（非 default 用户使用 `user:<id>` 前缀，并与自定义 Agent `agent:<namespace>` 组合为 `user:<id>:agent:<ns>`；`default` 用户沿用旧命名空间以兼容历史记忆）。内置四个 Agent 预设对所有用户只读可见，自定义 Agent 默认私有。越权访问统一返回 404。审批 `operator` 在开启用户体系后记录真实用户名。
 - **迁移**：`workbench.db` schema v7 新增 `users`、`sessions` 表与上述 `owner_id` 列；启动时自动迁移，可重复执行；旧库历史任务/Agent 自动归属 `default`。
+- **回退**：迁移只在启动时向前执行，没有向下迁移。库升级到 v7 后换回旧版本（只支持到 v6），服务启动即报错 `database schema version 7 is newer than supported version 6` 并拒绝启动；回退旧版本需同时恢复升级前备份的 `workbench.db`（含 WAL/SHM）。升级前先按第 6 节冷备。
 - **当前边界**：仍是单实例 + SQLite（内存态任务表 + 单写者，不支持多副本）；没有找回密码、邮箱验证或自助改密（管理员可重置密码）；没有租户级配额/计费；前端会话令牌存于浏览器 localStorage；SSE 通过 fetch 携带 `Authorization: Bearer`。关闭用户体系后回到单用户共享模式。
 
 
