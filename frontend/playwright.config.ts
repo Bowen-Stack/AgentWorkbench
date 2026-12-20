@@ -89,7 +89,7 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      command: `"${backendPython}" -m uvicorn --factory agent_workbench.api.main:create_app --host 127.0.0.1 --port ${backendPort}`,
+      command: `"${backendPython}" -m uvicorn --factory agent_workbench.api.main:create_app --host 127.0.0.1 --port ${backendPort} --no-proxy-headers`,
       cwd: dataDir,
       port: backendPort,
       reuseExistingServer: false,

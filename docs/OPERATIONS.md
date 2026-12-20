@@ -124,6 +124,9 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
   `package-lock.json` 的完整性哈希）。基础镜像按 digest 固定，依赖更新由 Dependabot 覆盖 pip / npm /
   GitHub Actions / Dockerfile / Compose。
   镜像内 `AW_API_HOST=0.0.0.0` 与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY`**（见 C-G-001）；不设置会拒绝启动。
+  uvicorn 统一以 `--no-proxy-headers` 启动（镜像 CMD、`agent-workbench serve` 与 `scripts/start-dev.ps1` 均已内置）：
+  uvicorn 默认会信任来自 127.0.0.1 的 `X-Forwarded-For` 并改写客户端地址，从而绕过应用自身的 `AW_TRUSTED_PROXIES` 策略；
+  关闭后代理头只由鉴权后的限流中间件按配置解析。
   同时对外绑定默认拒绝「无 LLM key 启动」：必须提供 `AW_LLM_API_KEY` + `AW_LLM_BASE_URL`，
   或在明确接受离线脚本响应时显式设置 `AW_ALLOW_MOCK=true`。
 - Compose（推荐，完整启动步骤）：

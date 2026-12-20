@@ -89,7 +89,7 @@ if (-not (Test-Path $venvPy)) {
 
 Write-Host '==> [1/5] 后端 uvicorn :8000'
 $apiProc = Start-Process -FilePath $venvPy -WorkingDirectory $root `
-  -ArgumentList '-m','uvicorn','--factory','agent_workbench.api.main:create_app','--host','127.0.0.1','--port','8000' `
+  -ArgumentList '-m','uvicorn','--factory','agent_workbench.api.main:create_app','--host','127.0.0.1','--port','8000','--no-proxy-headers' `
   -RedirectStandardOutput (Join-Path $logs 'api.out.log') `
   -RedirectStandardError (Join-Path $logs 'api.err.log') -WindowStyle Hidden -PassThru
 $apiProc.Id | Out-File -FilePath (Join-Path $logs 'api.pid') -Encoding ascii

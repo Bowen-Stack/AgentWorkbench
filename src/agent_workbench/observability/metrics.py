@@ -410,7 +410,18 @@ def _windows_working_set_bytes() -> int:
         return 0
     counters = _ProcessMemoryCounters()
     counters.cb = ctypes.sizeof(counters)
-    process = windll.kernel32.GetCurrentProcess()
-    if windll.psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+    kernel32 = windll.kernel32
+    psapi = windll.psapi
+    # 64 位下 HANDLE 必须显式声明原型：默认 restype=c_int 会把伪句柄 -1 截断成 32 位，
+    # GetProcessMemoryInfo 收到无效句柄后恒返回 0（指标一直为 0）。
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    psapi.GetProcessMemoryInfo.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_ProcessMemoryCounters),
+        ctypes.c_ulong,
+    ]
+    psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+    process = kernel32.GetCurrentProcess()
+    if psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
         return int(counters.WorkingSetSize)
     return 0

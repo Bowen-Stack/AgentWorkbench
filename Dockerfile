@@ -62,4 +62,7 @@ ENV AW_API_HOST=0.0.0.0
 # 存活探针：/healthz 能响应即存活；不就绪探针由编排层另行配置 /readyz。
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)" || exit 1
-CMD ["python", "-m", "uvicorn", "--factory", "agent_workbench.api.main:create_app", "--host", "0.0.0.0", "--port", "8000"]
+# 代理头统一由应用按 AW_TRUSTED_PROXIES 解析；uvicorn 默认
+# proxy_headers=True 会信任来自 127.0.0.1 的 X-Forwarded-For 并改写客户端地址，
+# 会绕过 AW_TRUSTED_PROXIES 默认不信任代理头的策略，故显式关闭。
+CMD ["python", "-m", "uvicorn", "--factory", "agent_workbench.api.main:create_app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

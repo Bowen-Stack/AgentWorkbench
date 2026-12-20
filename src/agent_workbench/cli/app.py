@@ -98,6 +98,7 @@ def _ensure_server(base_url: str) -> None:
             settings.api_host,
             "--port",
             str(settings.api_port),
+            "--no-proxy-headers",
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -144,6 +145,8 @@ def serve(
         factory=True,
         host=host or settings.api_host,
         port=port or settings.api_port,
+        # 代理头统一由 RateLimitMiddleware 按 AW_TRUSTED_PROXIES 解析与限流。
+        proxy_headers=False,
     )
 
 

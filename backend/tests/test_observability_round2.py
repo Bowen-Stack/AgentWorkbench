@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import sys
 from pathlib import Path
 
 import httpx
@@ -25,6 +26,7 @@ from agent_workbench.core.state import State
 from agent_workbench.mcp.transport import StdioTransport
 from agent_workbench.observability import tracing
 from agent_workbench.observability.logging import configure_logging
+from agent_workbench.observability.metrics import process_memory_bytes
 from tests.helpers import wait_until
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -241,3 +243,8 @@ def test_tracing_sample_ratio_zero_drops_spans() -> None:
     finally:
         tracing.shutdown_tracing()
     tracing.configure_tracing(False)
+
+
+def test_process_memory_bytes_is_positive_on_supported_platforms() -> None:
+    if sys.platform.startswith(("linux", "darwin", "win32")):
+        assert process_memory_bytes() > 0
