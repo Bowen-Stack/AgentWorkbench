@@ -115,6 +115,10 @@ class AgentRunner:
                 await ctx.release()
                 raise
             await ctx.account(response, agent)
+            if self._token_budget is not None:
+                stats = state.agent_stats.get(agent)
+                if stats is not None and stats.tokens >= self._token_budget:
+                    raise BudgetExceededError("token budget exceeded")
             await self._bus.publish(
                 task_id,
                 EventType.AGENT_STEP,
@@ -387,6 +391,7 @@ class Orchestrator:
             terminal_persist=self._terminal_persist,
             agent_ref=self._agent_ref,
         )
+        needs_pre_messages = False
         if not state.messages:
             if self._initial_messages is not None:
                 state.messages = [
@@ -400,15 +405,16 @@ class Orchestrator:
                     ),
                     Message(role="user", content=state.task.goal),
                 ]
-            # 跨任务记忆召回（仅在首次运行注入；resume 沿用 checkpoint 消息，不重复注入）
-            if self._pre_messages is not None:
-                state.messages = await self._pre_messages(state, state.messages)
+            needs_pre_messages = self._pre_messages is not None
         # resume 使用 checkpoint 中已有消息（含已完成工具结果），不再重置上下文；
         # 没有 checkpoint 的旧任务才从目标重建最小上下文。
 
         async def body() -> None:
             # L26：begin() 移入 guard 内部，begin 阶段异常也被「任何异常必落终态」兜住
             await ctx.begin()
+            if needs_pre_messages and self._pre_messages is not None:
+                # 跨任务记忆召回（仅首次运行注入；放在 guard 内，记忆库异常也会落到终态）
+                state.messages = await self._pre_messages(state, state.messages)
             final = await self._runner.run(state, state.messages, self._role)
             state.messages.append(Message(role="assistant", content=final))
             await ctx.complete(final)

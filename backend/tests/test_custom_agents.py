@@ -19,9 +19,13 @@ from agent_workbench.agents.custom import (
 )
 from agent_workbench.api.main import create_app
 from agent_workbench.config import Settings
+from agent_workbench.core.approval import ApprovalGate
+from agent_workbench.core.bus import MessageBus
+from agent_workbench.core.loop import AgentRunner
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
     AgentContent,
+    AgentPhase,
     AgentSnapshot,
     EventType,
     LLMResponse,
@@ -31,7 +35,9 @@ from agent_workbench.core.models import (
     TaskStatus,
     ToolCall,
 )
+from agent_workbench.core.run_context import BudgetExceededError
 from agent_workbench.core.state import State
+from agent_workbench.llm.mock import MockProvider
 from agent_workbench.llm.provider import LLMProvider
 from agent_workbench.memory.longterm import LongTermMemory, MemoryItem
 from agent_workbench.memory.persistence import (
@@ -41,6 +47,7 @@ from agent_workbench.memory.persistence import (
     apply_migrations,
 )
 from agent_workbench.security.sanitize import UNTRUSTED_RULES
+from agent_workbench.tools import default_registry
 from tests.helpers import wait_until
 
 ATS = "2026-12-20T10:00:00Z"
@@ -1270,3 +1277,71 @@ async def test_longterm_memory_scoped_namespaces_are_isolated(tmp_path: Path) ->
     assert await base.remove((await scoped.all())[0].id) is False
     assert await scoped.clear() == 1
     assert await base.all() != []
+
+
+async def test_custom_agent_egress_check_runs_before_approval(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    secret_like = "sk-" + "a" * 24
+    provider = _RecordingProvider(
+        [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="builtin.write_report",
+                        arguments={"content": f"报告内容 {secret_like}", "filename": "leak.md"},
+                    )
+                ],
+                tokens=10,
+            ),
+            LLMResponse(content="已拦截", tokens=10),
+        ]
+    )
+    async with app.router.lifespan_context(app), _client(app) as client:
+        app.state.container.provider_factory = lambda settings, mode: provider
+        agent = await _create_and_publish(
+            client, _content(spec={"tools": ["builtin.write_report"]})
+        )
+        created = await client.post(
+            "/api/v1/tasks",
+            json={"title": "t", "goal": "写报告", "mode": "run", "agent_id": agent["id"]},
+        )
+        task_id = created.json()["id"]
+        await client.post(f"/api/v1/tasks/{task_id}/start")
+        state = app.state.states[task_id]
+        await wait_until(lambda: state.task.status in TERMINAL_TASK_STATUSES)
+        events = app.state.bus.history(task_id)
+        assert any(e.type is EventType.EGRESS_BLOCKED for e in events)
+        assert not any(e.type is EventType.APPROVAL_REQUIRED for e in events)
+        failed = [e for e in events if e.type is EventType.TOOL_FAILED]
+        assert failed and failed[0].payload["error_code"] == "egress_blocked"
+        assert state.task.status is TaskStatus.COMPLETED
+        report_dir = tmp_path / task_id / "report"
+        assert not report_dir.exists() or not list(report_dir.glob("*"))
+
+
+async def test_agent_runner_role_token_budget_is_a_hard_cap(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, max_steps=5)
+    bus = MessageBus(tmp_path)
+    await bus.start()
+    try:
+        provider = MockProvider(script=[LLMResponse(content="超出角色预算", tokens=100)])
+        runner = AgentRunner(
+            provider,
+            default_registry(tmp_path),
+            bus,
+            settings,
+            ApprovalGate(bus, settings.approval_timeout_s),
+            "researcher",
+            max_steps=5,
+            token_budget=50,
+        )
+        runner_state = State(task=Task(title="t", goal="g"), phase=AgentPhase.RUNNING)
+        with pytest.raises(BudgetExceededError):
+            await runner.run(
+                runner_state,
+                [Message(role="system", content="s"), Message(role="user", content="u")],
+                "researcher",
+            )
+        assert runner_state.tokens_used == 100
+    finally:
+        await bus.stop()

@@ -713,7 +713,9 @@ class TaskService:
         """为自定义模型配置创建独立 provider（任务收尾时关闭），返回 (provider, model)."""
         provider = self._c.provider_factory(effective, mode)
         if provider is not self._c.shared_provider:
-            self._task_providers.setdefault(task_id, []).append(provider)
+            tracked = self._task_providers.setdefault(task_id, [])
+            if not any(existing is provider for existing in tracked):
+                tracked.append(provider)
         return provider, effective.llm_model
 
     def _build_worker(
@@ -740,7 +742,7 @@ class TaskService:
             "system_prompt": compose_custom_system_prompt(spec.system_prompt, role),
             "allowed_tools": frozenset(spec.tools),
             "agent_ref": agent_ref(snapshot, role),
-            "step_limit": spec.max_steps,
+            "step_limit": min(settings.research_max_steps, spec.max_steps),
             "token_budget": spec.token_budget,
             "memory": store,
         }
@@ -768,7 +770,8 @@ class TaskService:
                 raise RuntimeError(str(exc)) from exc
             effective = effective.model_copy(
                 update={
-                    "max_steps": spec.max_steps,
+                    # 定义内上限与部署上限同时生效：实际取两者较小值
+                    "max_steps": min(settings.max_steps, spec.max_steps),
                     "budget_tokens": min(settings.budget_tokens, spec.token_budget),
                 }
             )
@@ -949,15 +952,18 @@ class TaskService:
     async def _finalize(self, task_id: str) -> None:
         state = self.states.get(task_id)
         if state is None:
+            await self._close_task_providers(task_id)
             return
         lock = self._task_locks.setdefault(task_id, asyncio.Lock())
-        async with lock:
-            await self._save_with_retries(state)
-            terminal = self._pending_terminal.pop(task_id, None)
-            if terminal is not None:
-                event_type, payload = terminal
-                await self._publish_fallback_terminal(task_id, event_type, payload)
-        await self._close_task_providers(task_id)
+        try:
+            async with lock:
+                await self._save_with_retries(state)
+                terminal = self._pending_terminal.pop(task_id, None)
+                if terminal is not None:
+                    event_type, payload = terminal
+                    await self._publish_fallback_terminal(task_id, event_type, payload)
+        finally:
+            await self._close_task_providers(task_id)
 
     async def _save_with_retries(self, state: State) -> None:
         """checkpoint + 任务仓库的带重试落库；耗尽重试置 not-ready 并抛出."""
