@@ -7,10 +7,11 @@ security 层不引入 fastapi 依赖。
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Iterable, MutableMapping
 from typing import Any, cast
 
 _REPORT_PATH = re.compile(r"^/api/v1/tasks/[^/]+/report/?$")
@@ -119,8 +120,10 @@ class RateLimitMiddleware:
     """固定窗口限流：按客户端地址限制任务创建 / 启动 / 恢复频率（429 + Retry-After）.
 
     只拦会写库或派生 runner 的 POST 端点，读接口、SSE 与探针不受影响。计数为
-    单进程内存态（按客户端地址分桶，不信任可伪造的 X-Forwarded-For）；多副本部署
-    时每个副本独立计数，应在网关层再设一层全局限流。
+    单进程内存态。默认不信任 X-Forwarded-For（按 TCP 对端地址分桶）；只有当
+    对端来自 `trusted_proxies` 配置的可信反向代理 IP/CIDR 时，才从
+    X-Forwarded-For 右侧提取第一个非可信代理地址作为真实客户端地址。
+    多副本部署时每个副本独立计数，应在网关层再设一层全局限流。
     """
 
     def __init__(
@@ -129,11 +132,36 @@ class RateLimitMiddleware:
         *,
         max_requests: int,
         window_s: float = 60.0,
+        trusted_proxies: str | Iterable[str] = (),
     ) -> None:
         self._app = app
         self._max_requests = max_requests
         self._window_s = window_s
+        self._trusted = _parse_trusted_proxies(trusted_proxies)
         self._buckets: dict[str, tuple[float, int]] = {}
+
+    def client_address(self, scope: Scope) -> str:
+        """解析用于限流分桶的客户端地址（默认只看 TCP 对端，不信任代理头）."""
+        client = scope.get("client")
+        peer = str(client[0]) if client else "unknown"
+        if not self._trusted or not _is_trusted(peer, self._trusted):
+            return peer
+        forwarded = _header(scope, b"x-forwarded-for")
+        if forwarded:
+            chain = [
+                part.strip() for part in forwarded.decode("latin-1").split(",") if part.strip()
+            ]
+            for candidate in reversed(chain):
+                if not _is_trusted(candidate, self._trusted):
+                    return _normalize_ip(candidate) or candidate
+            if chain:
+                return _normalize_ip(chain[0]) or chain[0]
+        real_ip = _header(scope, b"x-real-ip")
+        if real_ip:
+            value = real_ip.decode("latin-1").strip()
+            if value:
+                return _normalize_ip(value) or value
+        return peer
 
     def _hit(self, key: str, now: float) -> tuple[bool, int]:
         window_start, count = self._buckets.get(key, (now, 0))
@@ -153,13 +181,51 @@ class RateLimitMiddleware:
             and scope.get("method") == "POST"
             and _TASK_MUTATION_PATH.match(scope.get("path", ""))
         ):
-            client = scope.get("client")
-            key = str(client[0]) if client else "unknown"
+            key = self.client_address(scope)
             allowed, retry_after = self._hit(key, time.monotonic())
             if not allowed:
                 await _send_429(send, retry_after)
                 return
         await self._app(scope, receive, send)
+
+
+def _parse_trusted_proxies(
+    raw: str | Iterable[str],
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    else:
+        items = [str(part).strip() for part in raw if str(part).strip()]
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in items:
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"invalid trusted proxy entry: {item!r}") from exc
+    return tuple(networks)
+
+
+def _normalize_ip(value: str) -> str | None:
+    text = value.strip()
+    if not text:
+        return None
+    # 容忍 [IPv6]:port / IPv4:port 形式
+    if text.startswith("[") and "]" in text:
+        text = text[1 : text.index("]")]
+    elif text.count(":") == 1 and "." in text:
+        text = text.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(text.split("%", 1)[0]))
+    except ValueError:
+        return None
+
+
+def _is_trusted(value: str, networks: tuple[Any, ...]) -> bool:
+    normalized = _normalize_ip(value)
+    if normalized is None or not networks:
+        return False
+    address = ipaddress.ip_address(normalized)
+    return any(address in network for network in networks)
 
 
 def _header(scope: Scope, name: bytes) -> bytes | None:

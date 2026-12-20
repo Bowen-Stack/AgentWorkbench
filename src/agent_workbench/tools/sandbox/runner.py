@@ -24,7 +24,7 @@ import threading
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import structlog
@@ -32,6 +32,9 @@ from pydantic import BaseModel, Field
 
 from agent_workbench.core.tool import Tool
 from agent_workbench.tools.builtin.artifacts import resolve_safe
+
+if TYPE_CHECKING:
+    from agent_workbench.observability.metrics import RuntimeHealth
 
 _TASK_ID_RE = re.compile(r"[0-9a-f]{32}")
 _SANDBOX_TMP = "/tmp"  # noqa: S108 -- isolated container mount, not a host temp path
@@ -59,15 +62,18 @@ class SandboxRunPythonTool(Tool):
     allowed_roles = frozenset({"coder"})
     context_fields = frozenset({"task_id"})
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 -- 沙箱治理参数与可选运行时健康回调
         self,
         artifacts_dir: Path,
         mode: str = "docker",
         mem_limit: str = "512m",
         timeout_s: int = 120,
         image: str = "python:3.12-slim",
+        *,
+        runtime_health: RuntimeHealth | None = None,
     ) -> None:
         self._root = Path(artifacts_dir)
+        self._runtime_health = runtime_health
         self._mode = mode
         self._mem_limit = mem_limit
         self._timeout_s = timeout_s
@@ -88,7 +94,14 @@ class SandboxRunPythonTool(Tool):
         workdir.mkdir(parents=True, exist_ok=True)
         await asyncio.to_thread((workdir / "code.py").write_text, code, encoding="utf-8")
         if self._mode == "docker":
-            output = await self._run_docker_cancellable(workdir, task_id)
+            try:
+                output = await self._run_docker_cancellable(workdir, task_id)
+            except RuntimeError as exc:
+                if self._runtime_health is not None:
+                    self._runtime_health.mark("sandbox", str(exc))
+                raise
+            if self._runtime_health is not None:
+                self._runtime_health.clear("sandbox")
         else:
             output = await self._run_local(workdir)
         files = await asyncio.to_thread(

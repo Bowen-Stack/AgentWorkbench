@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, urlparse
 
 import structlog
@@ -26,7 +27,14 @@ from agent_workbench.security.url_policy import (
 )
 from agent_workbench.tools.browser.proxy import PinnedEgressProxy
 
+if TYPE_CHECKING:
+    from agent_workbench.observability.metrics import RuntimeHealth
+
 logger = structlog.get_logger()
+
+# AW-N3：Chromium 默认对 localhost/回环地址绕过代理；显式关闭该隐式绕过，
+# 让本机地址请求同样经过 PinnedEgressProxy 的逐请求 URL 策略校验。
+_PROXY_LOOPBACK_BYPASS_OFF = "--proxy-bypass-list=<-loopback>"
 
 _HTTP_ERROR_MIN = 400
 _HTML_SNAPSHOT_LIMIT = 2_000_000
@@ -44,8 +52,10 @@ class PlaywrightBrowser:
         allowlist: str = "",
         allow_loopback: bool = False,
         allowed_ports: str | None = None,
+        runtime_health: RuntimeHealth | None = None,
     ) -> None:
         self._headless = headless
+        self._runtime_health = runtime_health
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._ensure_lock = asyncio.Lock()
@@ -72,9 +82,15 @@ class PlaywrightBrowser:
                         self._playwright = await async_playwright().start()
                         proxy_url = await self._egress_proxy.start()
                         self._browser = await self._playwright.chromium.launch(
-                            headless=self._headless, proxy={"server": proxy_url}
+                            headless=self._headless,
+                            proxy={"server": proxy_url},
+                            args=[_PROXY_LOOPBACK_BYPASS_OFF],
                         )
-                    except BaseException:
+                        if self._runtime_health is not None:
+                            self._runtime_health.clear("browser")
+                    except BaseException as exc:
+                        if self._runtime_health is not None:
+                            self._runtime_health.mark("browser", f"{type(exc).__name__}: {exc}")
                         # 启动任一步失败都逐层回收；重试前不遗留旧句柄。
                         await self.close()
                         raise
