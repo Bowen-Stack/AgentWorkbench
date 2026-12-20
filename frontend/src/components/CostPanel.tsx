@@ -28,7 +28,7 @@ export function CostPanel({ events }: CostPanelProps) {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-3 divide-x divide-hud">
+      <div className="grid min-w-0 grid-cols-3 divide-x divide-hud">
         {stats.map((stat) => (
           <div key={stat.label} className="px-3 first:pl-0">
             <CountUp value={stat.value} className="display text-xl font-bold text-ink" />
@@ -38,7 +38,11 @@ export function CostPanel({ events }: CostPanelProps) {
       </div>
       <div>
         <p className="micro pb-2">累计 tokens / 步</p>
-        <div className="h-36">
+        <div
+          className="h-36 min-w-0"
+          role="img"
+          aria-label={`累计 tokens 随步数变化：共 ${steps.length} 步，累计 ${totalTokens} tokens`}
+        >
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={points} margin={{ top: 4, right: 0, bottom: 0, left: -22 }}>
               <defs>

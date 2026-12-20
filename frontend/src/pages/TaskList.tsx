@@ -59,9 +59,26 @@ export function TaskList() {
   const pageSize = 50
   const [page, setPage] = useState(0)
 
+  const listParams = useMemo(() => {
+    const params: {
+      limit: number
+      offset: number
+      status?: string
+      mode?: string
+      sort: 'created_asc' | 'created_desc'
+    } = {
+      limit: pageSize,
+      offset: page * pageSize,
+      sort: sortDesc ? 'created_desc' : 'created_asc',
+    }
+    if (filter === 'research' || filter === 'run') params.mode = filter
+    else if (filter === 'completed') params.status = 'completed'
+    return params
+  }, [page, pageSize, filter, sortDesc])
+
   const tasks = useQuery({
-    queryKey: ['tasks', pageSize, page],
-    queryFn: () => api.listTasks({ limit: pageSize, offset: page * pageSize }),
+    queryKey: ['tasks', pageSize, page, filter, sortDesc],
+    queryFn: () => api.listTasks(listParams),
     refetchInterval: 3000,
   })
   const stats = useQuery({ queryKey: ['stats'], queryFn: api.getStats, refetchInterval: 2000 })
@@ -101,34 +118,12 @@ export function TaskList() {
   })
 
   const all = useMemo(() => tasks.data ?? [], [tasks.data])
+  const filtered = all
   const s = stats.data
   const successRate = s && s.tasks > 0 ? (s.completed / s.tasks) * 100 : null
   const budgetPct = s
     ? Math.max(0, 100 - Math.round((s.tokens / Math.max(1, s.budget_tokens)) * 100))
     : null
-
-  const sorted = useMemo(() => {
-    const copy = [...all]
-    copy.sort((a, b) =>
-      sortDesc
-        ? b.created_at.localeCompare(a.created_at)
-        : a.created_at.localeCompare(b.created_at),
-    )
-    return copy
-  }, [all, sortDesc])
-
-  const filtered = useMemo(() => {
-    switch (filter) {
-      case 'completed':
-        return sorted.filter((t) => t.status === 'completed')
-      case 'research':
-        return sorted.filter((t) => t.mode === 'research')
-      case 'run':
-        return sorted.filter((t) => t.mode === 'run')
-      default:
-        return sorted
-    }
-  }, [sorted, filter])
 
   const hasMore = all.length === pageSize
   const offline = tasks.isError || stats.isError
@@ -286,19 +281,23 @@ export function TaskList() {
             <button
               type="button"
               className="pill ml-auto"
-              onClick={() => setSortDesc((v) => !v)}
-              title="切换当前页排序方向"
+              onClick={() => {
+                setSortDesc((v) => !v)
+                setPage(0)
+              }}
+              title="切换服务端排序方向"
             >
-              当前页创建时间 {sortDesc ? '最新 ↓' : '最早 ↑'}
+              创建时间 {sortDesc ? '最新 ↓' : '最早 ↑'}
             </button>
             <p className="w-full font-mono text-[11px] text-muted" data-testid="filter-scope-note">
-              筛选与排序仅作用于当前页（每页 {pageSize} 条）；查看其他任务请翻页。
+              筛选与排序由服务端处理（每页 {pageSize} 条）；查看其他任务请翻页。
             </p>
           </div>
 
           <Reveal className="hud-panel mt-3 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="data-table">
+                <caption className="sr-only">任务列表（当前页 {all.length} 条）</caption>
                 <thead>
                   <tr>
                     <th scope="col">编号</th>

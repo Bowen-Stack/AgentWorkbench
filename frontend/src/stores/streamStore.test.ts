@@ -91,6 +91,30 @@ describe('streamStore.append', () => {
   })
 })
 
+describe('streamStore stream compaction', () => {
+  it('preserves every streamed delta when the event window trims old events', () => {
+    const count = MAX_STREAM_EVENTS + 500
+    const batch = Array.from({ length: count }, (_, i) => ({
+      id: `s${i + 1}`,
+      task_id: 't1',
+      type: 'agent.stream',
+      agent: 'supervisor',
+      payload: { delta: String(i % 10), tokens: 0, done: false },
+      seq: i + 1,
+      ts: '2026-11-26T00:00:00Z',
+    }))
+    state().append(batch)
+    expect(state().events.length).toBe(MAX_STREAM_EVENTS)
+    const text = state()
+      .events.filter((e) => e.type === 'agent.stream')
+      .map((e) => String(e.payload.delta))
+      .join('')
+    const expected = Array.from({ length: count }, (_, i) => String(i % 10)).join('')
+    expect(text).toBe(expected)
+    expect(state().lastSeq).toBe(count)
+  })
+})
+
 describe('streamStore connection lifecycle', () => {
   it('setConnection updates the connection state', () => {
     state().setConnection('open')

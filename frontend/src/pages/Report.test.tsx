@@ -160,10 +160,10 @@ describe('Report content and actions (AW-16 / AW3-16)', () => {
     expect(screen.getByText('评审意见')).toBeInTheDocument()
     expect(screen.getByText(/引用不足需要补充/)).toBeInTheDocument()
     expect(screen.getByText(/引用列表（1）/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'https://example.com/a' })).toHaveAttribute(
-      'href',
-      'https://example.com/a',
-    )
+    const citationLink = screen.getByRole('link', { name: 'https://example.com/a' })
+    expect(citationLink).toHaveAttribute('href', 'https://example.com/a')
+    expect(citationLink).toHaveAttribute('target', '_blank')
+    expect(citationLink).toHaveAttribute('rel', 'noopener noreferrer')
     expect(screen.getByText('原文摘录')).toBeInTheDocument()
     expect(screen.getByText(/引用已验证/)).toBeInTheDocument()
     expect(screen.getByText('report/v1.md')).toBeInTheDocument()
@@ -239,6 +239,59 @@ describe('Report content and actions (AW-16 / AW3-16)', () => {
     for (const img of [external, local]) {
       expect(img.hasAttribute('node')).toBe(false)
     }
+  })
+
+  it('aligns image whitelist with CSP: rejects blob: and protocol-relative sources', async () => {
+    vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+    vi.spyOn(api, 'getTask').mockResolvedValue(task())
+    vi.spyOn(api, 'getReport').mockResolvedValue({
+      task_id: 't1',
+      markdown:
+        '![blob](blob:https://example.com/1)\n\n![协议相对](//evil.example/p.png)\n\n![相对](images/p.png)',
+    })
+    vi.spyOn(api, 'getResult').mockResolvedValue(result())
+    renderReport()
+    expect((await screen.findByAltText('blob')).getAttribute('src')).toBe('')
+    expect(screen.getByAltText('协议相对').getAttribute('src')).toBe('')
+    expect(screen.getByAltText('相对')).toHaveAttribute('src', 'images/p.png')
+  })
+
+  it('opens external markdown links in a new tab with safe rel attributes', async () => {
+    vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+    vi.spyOn(api, 'getTask').mockResolvedValue(task())
+    vi.spyOn(api, 'getReport').mockResolvedValue({
+      task_id: 't1',
+      markdown: '[来源](https://example.com/source)',
+    })
+    vi.spyOn(api, 'getResult').mockResolvedValue(result())
+    renderReport()
+    const link = await screen.findByRole('link', { name: '来源' })
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('exports auditable replay steps for the task', async () => {
+    mockFullReport()
+    const replay = {
+      task_id: 't1',
+      exported_at: '2026-12-20T00:00:00Z',
+      task: task(),
+      steps: [],
+      summary: { model_calls: 0, tool_calls: 0, tokens: 0 },
+    }
+    const replaySpy = vi.spyOn(api, 'getReplay').mockResolvedValue(replay)
+    const createObjectURL = vi.fn(() => 'blob:mock')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    renderReport()
+    await screen.findByText('报告标题')
+    await screen.findByText('评审未通过')
+    fireEvent.click(screen.getByRole('button', { name: '导出执行步骤' }))
+    await waitFor(() => expect(replaySpy).toHaveBeenCalledWith('t1'))
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
   })
 })
 

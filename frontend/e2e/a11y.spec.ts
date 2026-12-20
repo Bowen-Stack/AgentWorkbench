@@ -246,3 +246,27 @@ test('mobile navigation is accessible and has no serious/critical violations', a
   await expect(page.getByRole('navigation', { name: '移动导航' })).toBeVisible()
   await expectNoSeriousViolations(page, 'TaskList mobile nav')
 })
+
+test('Memories page has no serious/critical accessibility violations', async ({ page }) => {
+  await page.route('**/api/v1/stats', (route) => route.fulfill({ json: POPULATED_STATS }))
+  await page.route('**/api/v1/memories', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: 'm1',
+          content: '多 Agent 框架调研结论：仅评审通过的任务会写入长期记忆。',
+          task_id: 'a1b2c3d4e5f6',
+          agent: 'supervisor',
+          tags: ['task_conclusion'],
+          created_at: TS,
+        },
+      ],
+    }),
+  )
+  await page.goto('/memories')
+  await expect(page.getByRole('heading', { name: '长期记忆' })).toBeVisible()
+  await expect(
+    page.getByText('多 Agent 框架调研结论：仅评审通过的任务会写入长期记忆。'),
+  ).toBeVisible()
+  await expectNoSeriousViolations(page, 'Memories')
+})

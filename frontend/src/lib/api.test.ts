@@ -117,6 +117,35 @@ describe('api endpoints', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/tasks/t1/report')
   })
 
+  it('passes server-side filter and sort parameters for listTasks', async () => {
+    const fetchMock = stubFetch(jsonResponse([]))
+    await api.listTasks({
+      limit: 50,
+      offset: 100,
+      mode: 'research',
+      status: 'completed',
+      sort: 'created_desc',
+    })
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      '/api/v1/tasks?limit=50&offset=100&status=completed&mode=research&sort=created_desc',
+    )
+  })
+
+  it('calls memory management and replay endpoints', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
+    vi.stubGlobal('fetch', fetchMock)
+    await api.getReplay('t1')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/tasks/t1/replay')
+    await api.listMemories()
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/memories')
+    await api.deleteMemory('m1')
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/memories/m1')
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({ method: 'DELETE' })
+    await api.clearMemories()
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/v1/memories')
+    expect(fetchMock.mock.calls[3][1]).toMatchObject({ method: 'DELETE' })
+  })
+
   it('GETs the structured result payload', async () => {
     const result = {
       task_id: 't1',

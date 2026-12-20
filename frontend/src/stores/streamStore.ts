@@ -10,6 +10,49 @@ export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed'
  */
 export const MAX_STREAM_EVENTS = 2000
 
+interface DroppedStream {
+  last: AgentEvent
+  parts: string[]
+}
+
+/**
+ * Trim the retained window without losing streamed text: dropped
+ * `agent.stream` deltas are coalesced into synthetic stream events placed
+ * before the kept window. A synthetic event keeps the last dropped seq, so a
+ * stream group continuing into the kept window still merges with it.
+ */
+function compactEvents(events: AgentEvent[]): AgentEvent[] {
+  if (events.length <= MAX_STREAM_EVENTS) return events
+  let dropIndex = 0
+  const droppedStreams = new Map<string, DroppedStream>()
+  while (dropIndex < events.length) {
+    const remaining = events.length - dropIndex
+    if (remaining + droppedStreams.size <= MAX_STREAM_EVENTS) break
+    const event = events[dropIndex]
+    dropIndex += 1
+    if (event.type !== 'agent.stream') continue
+    const key = `${event.agent ?? 'system'}:${event.run ?? ''}`
+    const delta = String(event.payload.delta ?? '')
+    const entry = droppedStreams.get(key)
+    if (entry) {
+      entry.parts.push(delta)
+      entry.last = event
+    } else {
+      droppedStreams.set(key, { last: event, parts: [delta] })
+    }
+  }
+  const kept = events.slice(dropIndex)
+  if (droppedStreams.size === 0) return kept
+  const synthetic: AgentEvent[] = [...droppedStreams.values()]
+    .map(({ last, parts }) => ({
+      ...last,
+      id: `${last.id}-compact`,
+      payload: { ...last.payload, delta: parts.join(''), done: false },
+    }))
+    .sort((a, b) => a.seq - b.seq)
+  return [...synthetic, ...kept]
+}
+
 interface StreamState {
   connection: ConnectionState
   events: AgentEvent[]
@@ -52,13 +95,11 @@ export const useStreamStore = create<StreamState>((set) => ({
         const prev = i === 0 ? state.lastSeq : arr[i - 1].seq
         return e.seq > prev + 1
       })
-      const events = [...state.events, ...fresh]
-      const capped =
-        events.length > MAX_STREAM_EVENTS ? events.slice(events.length - MAX_STREAM_EVENTS) : events
+      const events = compactEvents([...state.events, ...fresh])
       const lastSeq = fresh[fresh.length - 1].seq
       const terminal = fresh.some((e) => isTerminal(e.type) && matchesRun(e.run, state.currentRun))
       return {
-        events: capped,
+        events,
         lastSeq,
         gap: state.gap || hasGap,
         terminal: state.terminal || terminal,
