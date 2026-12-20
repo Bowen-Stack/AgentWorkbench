@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
+from agent_workbench.api.agent_service import AgentNotFound, AgentValidationError
 from agent_workbench.api.service import (
     TaskConflict,
     TaskLaunchError,
@@ -33,10 +34,20 @@ from agent_workbench.core.state import State
 from agent_workbench.security.redact import redact_event_payload
 
 
+class RoleAgentRef(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=64)
+    version: int | None = Field(default=None, ge=1)
+
+
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     goal: str = Field(min_length=1, max_length=32_768)
     mode: Literal["run", "research"] = "run"
+    # 单 Agent 模式使用的自定义 Agent（不指定 = 平台默认行为）
+    agent_id: str | None = Field(default=None, max_length=64)
+    agent_version: int | None = Field(default=None, ge=1)
+    # 多 Agent 研究模式按工作角色替换自定义 Agent（supervisor 保持不变）
+    role_agents: dict[Literal["researcher", "coder", "reviewer"], RoleAgentRef] | None = None
 
 
 class ApprovalDecision(BaseModel):
@@ -70,18 +81,39 @@ async def _sse_event(event: AgentEvent) -> dict[str, str]:
     return await asyncio.to_thread(_render_sse_event, event)
 
 
-def register_task_routes(app: FastAPI, service: TaskService) -> None:
+def register_task_routes(app: FastAPI, service: TaskService) -> None:  # noqa: PLR0915
     @app.post("/api/v1/tasks", status_code=201, response_model=Task)
     async def create_task(body: TaskCreate) -> Task:
-        return await service.create(body.title, body.goal, body.mode)
+        role_agents = (
+            {role: (ref.agent_id, ref.version) for role, ref in body.role_agents.items()}
+            if body.role_agents
+            else None
+        )
+        try:
+            return await service.create(
+                body.title,
+                body.goal,
+                body.mode,
+                agent_id=body.agent_id,
+                agent_version=body.agent_version,
+                role_agents=role_agents,
+            )
+        except AgentNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except AgentValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @app.get("/api/v1/tasks", response_model=list[Task])
     async def list_tasks(
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
         status: TaskStatus | None = None,
+        mode: Literal["run", "research"] | None = None,
+        sort: Literal["created_asc", "created_desc"] = "created_asc",
     ) -> list[Task]:
-        return await service.list_tasks(limit=limit, offset=offset, status=status)
+        return await service.list_tasks(
+            limit=limit, offset=offset, status=status, mode=mode, sort=sort
+        )
 
     @app.get("/api/v1/tasks/{task_id}", response_model=Task)
     async def get_task(task_id: str) -> Task:
@@ -153,6 +185,24 @@ def register_admin_routes(app: FastAPI, service: TaskService) -> None:
         """按保留天数清理超期终态任务；受 API key 保护（同 /api/ 前缀）."""
         return await service.gc(retention_days=body.retention_days if body else None)
 
+    @app.get("/api/v1/memories")
+    async def list_memories() -> list[dict[str, Any]]:
+        """查看长期记忆条目（跨任务沉淀，单共享命名空间）."""
+        return await service.list_memories()
+
+    @app.delete("/api/v1/memories")
+    async def clear_memories() -> dict[str, Any]:
+        """清空全部长期记忆."""
+        deleted = await service.clear_memories()
+        return {"status": "cleared", "deleted": deleted}
+
+    @app.delete("/api/v1/memories/{memory_id}")
+    async def delete_memory(memory_id: str) -> dict[str, str]:
+        """删除单条长期记忆."""
+        if not await service.delete_memory(memory_id):
+            raise HTTPException(status_code=404, detail="memory not found")
+        return {"status": "deleted", "memory_id": memory_id}
+
 
 def register_output_routes(app: FastAPI, service: TaskService) -> None:
     @app.get("/api/v1/tasks/{task_id}/report")
@@ -179,6 +229,14 @@ def register_output_routes(app: FastAPI, service: TaskService) -> None:
         return FileResponse(
             path, media_type="application/x-ndjson", filename=f"{task_id}-trace.jsonl"
         )
+
+    @app.get("/api/v1/tasks/{task_id}/replay")
+    async def get_replay(task_id: str) -> dict[str, Any]:
+        """按任务导出可审计执行步骤（模型调用/工具调用的时间、耗时、token）."""
+        try:
+            return await service.replay_steps(task_id)
+        except TaskNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
 
 
 def register_event_routes(  # noqa: PLR0915 -- SSE 路由组装集中在一处

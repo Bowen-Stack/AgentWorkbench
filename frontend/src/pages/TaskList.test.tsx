@@ -136,29 +136,138 @@ describe('TaskList task flow (AW-17)', () => {
     vi.restoreAllMocks()
   })
 
-  it('labels filters with the exact condition and notes they apply to the current page', async () => {
-    vi.spyOn(api, 'listTasks').mockResolvedValue([
-      makeTask({
-        id: 'r1',
-        title: '多 Agent 调研',
-        mode: 'research',
-        created_at: '2026-11-26T02:00:00Z',
-      }),
-      makeTask({
-        id: 's1',
-        title: '单 Agent 执行',
-        mode: 'run',
-        created_at: '2026-11-26T01:00:00Z',
-      }),
-    ])
+  it('sends filter and sort parameters to the server instead of filtering locally', async () => {
+    const research = makeTask({
+      id: 'r1',
+      title: '多 Agent 调研',
+      mode: 'research',
+      created_at: '2026-11-26T02:00:00Z',
+    })
+    const single = makeTask({
+      id: 's1',
+      title: '单 Agent 执行',
+      mode: 'run',
+      created_at: '2026-11-26T01:00:00Z',
+    })
+    const listSpy = vi.spyOn(api, 'listTasks').mockImplementation(async (params) => {
+      if (params?.mode === 'run') return [single]
+      if (params?.status === 'completed') return [single]
+      return [research, single]
+    })
     vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
     renderTaskList()
     await waitFor(() => expect(screen.getByText('多 Agent 调研')).toBeInTheDocument())
-    expect(screen.getByTestId('filter-scope-note')).toHaveTextContent('仅作用于当前页')
+    expect(listSpy).toHaveBeenCalledWith({
+      limit: 50,
+      offset: 0,
+      sort: 'created_desc',
+    })
+    expect(screen.getByTestId('filter-scope-note')).toHaveTextContent('由服务端处理')
     expect(screen.getByRole('columnheader', { name: '操作' })).toHaveAttribute('scope', 'col')
+
     fireEvent.click(screen.getByRole('button', { name: '单 Agent (run)' }))
-    expect(screen.getByText('单 Agent 执行')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(listSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'run', sort: 'created_desc' }),
+      ),
+    )
+    await waitFor(() => expect(screen.getByText('单 Agent 执行')).toBeInTheDocument())
     expect(screen.queryByText('多 Agent 调研')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '已完成' }))
+    await waitFor(() =>
+      expect(listSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'completed', sort: 'created_desc' }),
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /创建时间/ }))
+    await waitFor(() =>
+      expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({ sort: 'created_asc' })),
+    )
+    vi.restoreAllMocks()
+  })
+})
+
+describe('TaskList custom agent selection', () => {
+  it('sends agent_id for single-agent mode and role_agents for research mode', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([])
+    vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
+    vi.spyOn(api, 'listAgents').mockResolvedValue({
+      presets: [],
+      custom: [
+        {
+          id: 'pub1',
+          name: '已发布助手',
+          description: '测试',
+          icon: 'bot',
+          category: 'general',
+          builtin: false,
+          preset_role: null,
+          published_version: 1,
+          published_version_id: 'v1',
+          latest_version: 1,
+          draft_version: null,
+          has_unpublished_changes: false,
+          created_at: '2026-12-20T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+        },
+        {
+          id: 'draft1',
+          name: '未发布草稿',
+          description: '不应出现在选择列表',
+          icon: 'bot',
+          category: 'general',
+          builtin: false,
+          preset_role: null,
+          published_version: null,
+          published_version_id: null,
+          latest_version: 1,
+          draft_version: 1,
+          has_unpublished_changes: true,
+          created_at: '2026-12-20T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+        },
+      ],
+    })
+    const task = makeTask({ id: 'agent-task', status: 'pending', mode: 'run' })
+    const createSpy = vi.spyOn(api, 'createTask').mockResolvedValue(task)
+    vi.spyOn(api, 'startTask').mockResolvedValue({ ...task, status: 'running' })
+    renderTaskList()
+    fireEvent.change(screen.getByLabelText('任务模式'), { target: { value: 'run' } })
+    await waitFor(() =>
+      expect(screen.getByLabelText('Agent 定义').querySelectorAll('option')).toHaveLength(2),
+    )
+    expect(screen.queryByText(/未发布草稿/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Agent 定义'), { target: { value: 'pub1' } })
+    fireEvent.change(screen.getByLabelText('研究目标'), { target: { value: '用自定义助手回答' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建并开始单 Agent 任务' }))
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith({
+        title: '用自定义助手回答',
+        goal: '用自定义助手回答',
+        mode: 'run',
+        agent_id: 'pub1',
+      }),
+    )
+
+    createSpy.mockClear()
+    fireEvent.change(screen.getByLabelText('任务模式'), { target: { value: 'research' } })
+    fireEvent.change(screen.getByLabelText('调研 Researcher Agent'), { target: { value: 'pub1' } })
+    fireEvent.change(screen.getByLabelText('评审 Reviewer Agent'), { target: { value: 'pub1' } })
+    fireEvent.change(screen.getByLabelText('研究目标'), { target: { value: '多 Agent 研究' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建并开始研究任务' }))
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith({
+        title: '多 Agent 研究',
+        goal: '多 Agent 研究',
+        mode: 'research',
+        role_agents: {
+          researcher: { agent_id: 'pub1' },
+          reviewer: { agent_id: 'pub1' },
+        },
+      }),
+    )
     vi.restoreAllMocks()
   })
 })

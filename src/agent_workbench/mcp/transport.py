@@ -177,7 +177,8 @@ class StdioTransport(Transport):
                     _logger.warning(
                         "mcp stdio message decoding failed",
                         error=f"{type(exc).__name__}: {exc}",
-                        line_prefix=line[:120].decode(errors="replace"),
+                        # 第三方 server 的 stdout 可能夹带敏感内容：只记录长度，不记录内容
+                        line_length=len(line),
                     )
                     continue
                 if isinstance(message, Response) and message.id in self._pending:

@@ -1,0 +1,96 @@
+# AgentWorkbench Prometheus 告警规则
+# 使用方法：在 Prometheus 配置中抓取 AgentWorkbench 的 /metrics（需携带 AW_API_KEY，
+# 例如通过 bearer_token / authorization 或 x-api-key header），job 名称设为
+# agentworkbench，然后把本文件加入 rule_files。
+# 所有阈值都是起点，请按实际流量与业务目标调整。
+groups:
+  - name: agentworkbench
+    rules:
+      - alert: AgentWorkbenchDown
+        expr: up{job="agentworkbench"} == 0 or aw_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "AgentWorkbench 服务不可用"
+          description: "Prometheus 无法抓取 AgentWorkbench，或 aw_up 为 0 已持续 1 分钟。"
+
+      - alert: AgentWorkbenchHighServerErrorRate
+        expr: |
+          (
+            sum(rate(aw_http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(aw_http_requests_total[5m])), 1e-9)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AgentWorkbench HTTP 5xx 错误率超过 5%"
+          description: "最近 5 分钟 5xx 响应占比过高；检查 /readyz、事件写入失败计数与容器日志。"
+
+      - alert: AgentWorkbenchHighClientErrorRate
+        expr: |
+          (
+            sum(rate(aw_http_requests_total{status=~"4.."}[5m]))
+            /
+            clamp_min(sum(rate(aw_http_requests_total[5m])), 1e-9)
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AgentWorkbench HTTP 4xx 比例超过 50%"
+          description: "大量客户端错误：检查 API key 配置、限流（429）或请求参数。"
+
+      - alert: AgentWorkbenchTaskBacklog
+        expr: aw_tasks_queued > 5 or aw_tasks_by_status{status="pending"} > 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AgentWorkbench 任务排队堆积"
+          description: "排队中的任务数超过 5，或待启动任务超过 20 已持续 10 分钟；检查模型可用性、AW_MAX_CONCURRENT_TASKS 与并发槽。"
+
+      - alert: AgentWorkbenchApprovalTimeout
+        expr: increase(aw_approvals_timed_out_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "AgentWorkbench 出现高风险审批超时"
+          description: "最近 10 分钟有审批请求超时（fail-closed）。确认操作者是否在线或阈值 AW_APPROVAL_TIMEOUT_S 是否过短。"
+
+      - alert: AgentWorkbenchBudgetExceeded
+        expr: increase(aw_budget_exceeded_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "AgentWorkbench 任务触发 token 预算上限"
+          description: "最近 15 分钟有任务超出 AW_BUDGET_TOKENS；检查任务复杂度或调高预算。"
+
+      - alert: AgentWorkbenchCostSpike
+        expr: aw_llm_estimated_cost > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AgentWorkbench 估算模型费用异常"
+          description: "进程启动以来估算费用超过 10（按 AW_COST_INPUT_PER_1K_TOKENS / AW_COST_OUTPUT_PER_1K_TOKENS 计算；未配置单价时恒为 0）。请按实际单价与预算调整阈值。"
+
+      - alert: AgentWorkbenchEventWriteFailures
+        expr: increase(aw_event_write_failures[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "AgentWorkbench 事件持久化失败"
+          description: "事件或 trace 写入失败；检查 artifacts 卷空间、SQLite 文件权限与 /readyz。"
+
+      - alert: AgentWorkbenchConsecutiveWriteFailures
+        expr: aw_event_write_failures_consecutive > 10
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "AgentWorkbench 连续事件写入失败"
+          description: "连续写入失败超过 10 次，/readyz 将返回 503。"

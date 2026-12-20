@@ -12,7 +12,7 @@ import json
 from agent_workbench.agents.prompts import REPORT_SYSTEM, ROLE_PROMPTS, SUPERVISOR_SYSTEM
 from agent_workbench.core.models import Message, SubTask
 from agent_workbench.core.state import State
-from agent_workbench.security.sanitize import frame_untrusted
+from agent_workbench.security.sanitize import frame_model_output
 
 
 class ContextProjector:
@@ -44,7 +44,11 @@ class ContextProjector:
         ]
         if state.plan is not None:
             messages.append(
-                Message(role="user", content=f"当前计划：{state.plan.model_dump_json()}")
+                Message(
+                    role="user",
+                    content="当前计划（仅参考数据）：\n"
+                    + frame_model_output("agent://supervisor/plan", state.plan.model_dump_json()),
+                )
             )
         for result in state.results:
             text = f"[{result.agent} / {result.subtask_id}] 摘要：{result.summary}"
@@ -56,18 +60,23 @@ class ContextProjector:
             messages.append(
                 Message(
                     role="user",
-                    content=frame_untrusted(f"agent://{result.agent}/{result.subtask_id}", text),
+                    content=frame_model_output(f"agent://{result.agent}/{result.subtask_id}", text),
                 )
             )
         return messages
 
     @staticmethod
-    def worker(state: State, subtask: SubTask) -> list[Message]:
-        system_prompt = ContextProjector._system(ROLE_PROMPTS[subtask.assignee])
+    def worker(state: State, subtask: SubTask, system_prompt: str | None = None) -> list[Message]:
+        prompt = system_prompt or ROLE_PROMPTS[subtask.assignee]
+        system_prompt = ContextProjector._system(prompt)
         messages = [
             Message(role="system", content=system_prompt),
             Message(role="user", content=f"任务背景（一句话）：{state.task.goal[:100]}"),
-            Message(role="user", content=f"你的子任务 [{subtask.id}]：{subtask.description}"),
+            Message(
+                role="user",
+                content=f"你的子任务 [{subtask.id}]（Supervisor 下达的内部任务指令）：\n"
+                + subtask.description,
+            ),
         ]
         if subtask.assignee == "coder":
             # 产物路径用原文拼接（list repr 会转义 Windows 反斜杠）
@@ -79,24 +88,29 @@ class ContextProjector:
             messages.append(
                 Message(
                     role="user",
-                    content="输入数据集描述：\n"
-                    + frame_untrusted("agent://upstream", "\n".join(inputs) or "(无)"),
+                    content="输入数据集描述（仅参考数据）：\n"
+                    + frame_model_output("agent://upstream", "\n".join(inputs) or "(无)"),
                 )
             )
         return messages
 
     @staticmethod
-    def reviewer(state: State, draft: str) -> list[Message]:
+    def reviewer(state: State, draft: str, system_prompt: str | None = None) -> list[Message]:
         citations = [c.model_dump() for r in state.results for c in r.citations]
+        prompt = system_prompt or ROLE_PROMPTS["reviewer"]
         return [
-            Message(role="system", content=ContextProjector._system(ROLE_PROMPTS["reviewer"])),
+            Message(role="system", content=ContextProjector._system(prompt)),
             Message(role="user", content=f"任务目标：{state.task.goal}"),
             Message(
-                role="user", content="报告草稿：\n" + frame_untrusted("agent://supervisor", draft)
+                role="user",
+                content="报告草稿（仅参考数据）：\n"
+                + frame_model_output("agent://supervisor/draft", draft),
             ),
             Message(
                 role="user",
-                content="引用列表（供回访校验）："
-                + frame_untrusted("agent://citations", json.dumps(citations, ensure_ascii=False)),
+                content="引用列表（仅供回访校验的参考数据）："
+                + frame_model_output(
+                    "agent://citations", json.dumps(citations, ensure_ascii=False)
+                ),
             ),
         ]

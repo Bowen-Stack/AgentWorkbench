@@ -161,19 +161,23 @@ def _parse_content(content: list[dict[str, Any]], wire_to_internal: dict[str, st
 
 
 class AnthropicProvider(LLMProvider):
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 -- 构造参数与配置一一对应
         self,
         api_key: str,
         model: str,
         base_url: str = "https://api.anthropic.com",
         protocol: Literal["native", "json"] = "native",
         timeout_s: float = 120.0,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._base_url = base_url.rstrip("/")
         self._protocol = protocol
         self._timeout_s = timeout_s
+        self._temperature = temperature
+        self._max_tokens = max_tokens
         self._headers = {
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
@@ -231,8 +235,10 @@ class AnthropicProvider(LLMProvider):
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": anthropic_messages,
-            "max_tokens": 4096,
+            "max_tokens": self._max_tokens or 4096,
         }
+        if self._temperature is not None:
+            payload["temperature"] = self._temperature
         if system:
             payload["system"] = system
         if tools and self._protocol == "native":
@@ -271,7 +277,9 @@ class AnthropicProvider(LLMProvider):
                 call.name = wire_to_internal.get(call.name, call.name)
             result.tool_calls = calls
         usage = data.get("usage", {})
-        result.tokens = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        result.input_tokens = int(usage.get("input_tokens", 0) or 0)
+        result.output_tokens = int(usage.get("output_tokens", 0) or 0)
+        result.tokens = result.input_tokens + result.output_tokens
         return result
 
     async def generate_stream(
@@ -340,7 +348,13 @@ class AnthropicProvider(LLMProvider):
                 call.wire_name = call.name
                 call.name = wire_to_internal.get(call.name, call.name)
             tool_calls = calls
-        return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)
+        return LLMResponse(
+            content=content,
+            tool_calls=tool_calls,
+            tokens=total_tokens,
+            input_tokens=input_tokens,
+            output_tokens=max(0, total_tokens - input_tokens),
+        )
 
     async def _iter_stream_events(
         self, payload: dict[str, Any]

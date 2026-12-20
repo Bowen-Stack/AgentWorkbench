@@ -11,9 +11,11 @@ extra=forbid 会在启动时报 unknown env var，提醒清理。
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -112,4 +114,54 @@ def purge_expired_traces(
         ):
             shutil.rmtree(task_dir)
             removed.append(task_dir)
+    return removed
+
+
+def purge_expired_replay_records(  # noqa: PLR0912 -- 逐行容错解析多种异常记录
+    path: Path, days: int, *, now: datetime | None = None
+) -> int:
+    """清理录制回放文件中超过保留期的记录（按记录内 ISO 时间戳 ts）。
+
+    保留没有 ts 字段的历史记录（无法判断年龄，避免破坏既有回放 fixture）；
+    文件不存在返回 0；全部过期时删除文件。返回删除的记录条数。
+    """
+    if days <= 0:
+        return 0
+    replay = Path(path)
+    if not replay.is_file():
+        return 0
+    current = now or datetime.now(UTC)
+    cutoff = current - timedelta(days=days)
+    kept: list[str] = []
+    removed = 0
+    try:
+        lines = replay.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            kept.append(line)
+            continue
+        stamp = record.get("ts") if isinstance(record, dict) else None
+        if isinstance(stamp, str):
+            try:
+                created = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except ValueError:
+                kept.append(line)
+                continue
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            if created < cutoff:
+                removed += 1
+                continue
+        kept.append(line)
+    if removed:
+        if kept:
+            replay.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        else:
+            replay.unlink(missing_ok=True)
     return removed

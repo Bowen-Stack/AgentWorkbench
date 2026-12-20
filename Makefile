@@ -7,7 +7,7 @@ dev:
 else
 PY := .venv/bin/python
 dev:
-	$(PY) -m uvicorn --factory agent_workbench.api.main:create_app --reload &
+	$(PY) -m uvicorn --factory agent_workbench.api.main:create_app --reload --no-proxy-headers &
 	cd frontend && npm run dev
 endif
 

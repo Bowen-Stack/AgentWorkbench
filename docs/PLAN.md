@@ -7,7 +7,7 @@
 
 ## 1. 定位与目标
 
-多 Agent 研究与评测平台：自研编排循环，内置角色（Supervisor / Researcher / Coder / Reviewer）协作完成调研、浏览器操作、代码执行与报告生成与评测。产品定位为单实例部署、单用户口径，不支持用户自定义 Agent，没有多用户体系。
+多 Agent 研究与评测平台：自研编排循环，内置角色（Supervisor / Researcher / Coder / Reviewer）协作完成调研、浏览器操作、代码执行与报告生成与评测。产品定位为单实例部署、单用户口径，支持用户自定义 Agent（定义/版本/预设/试运行，单实例内共享），没有多用户体系。
 
 - §1.1 单进程模型：唯一常驻业务进程是 FastAPI（`src/agent_workbench/api/main.py`），编排核心只活在这里。
 - §1.2 离线优先：未配置 LLM 时全链路走 MockProvider，可确定性跑通与回放。

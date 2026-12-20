@@ -30,8 +30,10 @@ RESEARCHER_SYSTEM = (
 )
 
 CODER_SYSTEM = (
-    "[role:coder] 你是 Coder（代码分析员）。职责：对 Researcher 交付的数据做离线分析。"
-    "你不访问网络；数据以 artifacts 路径与 schema 描述交付。" + UNTRUSTED_RULES
+    "[role:coder] 你是 Coder（代码分析员）。职责：按 Supervisor 下达的子任务对 Researcher "
+    "交付的数据做离线分析。你不访问网络；数据以 artifacts 路径与 schema 描述交付。"
+    "子任务要求代码执行时，可调用角色允许的 sandbox.run_python（高风险，需人工审批）。"
+    + UNTRUSTED_RULES
 )
 
 REVIEWER_SYSTEM = (

@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from agent_workbench.core.models import LLMResponse, Message
+from agent_workbench.core.models import LLMResponse, Message, utcnow
 from agent_workbench.llm.provider import LLMProvider
 
 _ROLE_TAG = re.compile(r"\[role:(\w+)\]")
@@ -72,6 +72,7 @@ class RecordingProvider(LLMProvider):
             "step": step,
             "messages_hash": messages_hash(messages),
             "response": json.loads(response.model_dump_json()),
+            "ts": utcnow().isoformat(),
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a", encoding="utf-8") as fh:

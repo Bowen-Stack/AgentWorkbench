@@ -8,6 +8,7 @@ routes.py；本模块只负责应用组装（中间件 / lifespan / 静态托管
 from __future__ import annotations
 
 import secrets
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -22,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from agent_workbench import __version__
+from agent_workbench.api.agent_routes import register_agent_routes
 from agent_workbench.api.container import AppContainer
 from agent_workbench.api.routes import (
     register_admin_routes,
@@ -32,7 +34,8 @@ from agent_workbench.api.routes import (
 )
 from agent_workbench.config import Settings, get_settings
 from agent_workbench.observability.logging import configure_logging
-from agent_workbench.observability.tracing import configure_tracing
+from agent_workbench.observability.metrics import MetricsMiddleware
+from agent_workbench.observability.tracing import configure_tracing, shutdown_tracing
 from agent_workbench.security.http import (
     BodySizeLimitMiddleware,
     RateLimitMiddleware,
@@ -66,10 +69,14 @@ def _log_runtime_mode(settings: Settings) -> None:
         )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915
     settings = settings or get_settings()
     configure_logging(settings.log_level)
-    configure_tracing(settings.otel_enabled, endpoint=settings.otel_endpoint)
+    configure_tracing(
+        settings.otel_enabled,
+        endpoint=settings.otel_endpoint,
+        sample_ratio=settings.otel_sample_ratio,
+    )
     _log_runtime_mode(settings)
     container = AppContainer(settings)
     service = container.service
@@ -77,8 +84,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await container.startup()
-        yield
-        await container.shutdown()
+        try:
+            yield
+        finally:
+            await container.shutdown()
+            # 关闭时先 force_flush 再 shutdown，确保批量导出器里未发送的 span 尽量发出
+            shutdown_tracing()
 
     app = FastAPI(title="AgentWorkbench", version=__version__, lifespan=lifespan)
     app.state.container = container
@@ -86,6 +97,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.bus = container.bus
     app.state.states = service.states
     app.state.gate = container.gate
+    app.state.agent_service = container.agent_service
+
+    # 限流放在最内层（先鉴权再限流）：未认证请求由外层 API key 中间件直接 401，
+    # 不会消耗已认证客户端的配额；仅拦任务创建/启动/恢复的 POST。
+    app.add_middleware(
+        RateLimitMiddleware,
+        max_requests=settings.rate_limit_per_minute,
+        window_s=60.0,
+        trusted_proxies=settings.trusted_proxies,
+    )
 
     if settings.api_key is not None:
         expected_key = settings.api_key.get_secret_value()
@@ -111,13 +132,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         TrustedHostMiddleware,
         allowed_hosts=[settings.api_host, "localhost", "127.0.0.1", *extra_hosts],
     )
-    # 限流放在安全响应头与请求 ID 中间件内侧：429 响应同样带 CSP / X-Request-ID。
-    # 仅拦任务创建/启动/恢复的 POST，按客户端地址每分钟计数（超限 429 + Retry-After）。
-    app.add_middleware(
-        RateLimitMiddleware,
-        max_requests=settings.rate_limit_per_minute,
-        window_s=60.0,
-    )
     # 全局反点击劫持 + 报告响应禁外链图片
     app.add_middleware(SecurityHeadersMiddleware)
 
@@ -126,19 +140,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         request_id = request.headers.get("x-request-id") or uuid4().hex
+        started = time.perf_counter()
         structlog.contextvars.bind_contextvars(request_id=request_id)
         try:
             response = await call_next(request)
+            logger.info(
+                "http_request",
+                method=request.method,
+                path=request.url.path,
+                status=response.status_code,
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+            response.headers["X-Request-ID"] = request_id
+            return response
+        except Exception:
+            logger.exception(
+                "http_request_failed",
+                method=request.method,
+                path=request.url.path,
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+            raise
         finally:
             structlog.contextvars.unbind_contextvars("request_id")
-        response.headers["X-Request-ID"] = request_id
-        return response
 
     # SEC：请求体大小限制（4MB），防极端滥用；单字段上限（goal 32KB）由 pydantic 兜底。
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=4 * 1_048_576)
+    # HTTP 指标最外层：所有响应（含 401/413/429/500）都计入请求量与延迟分布。
+    app.add_middleware(MetricsMiddleware, metrics=container.http_metrics)
 
     register_misc_routes(app, service)
     register_task_routes(app, service)
+    register_agent_routes(app, container.agent_service)
     register_output_routes(app, service)
     register_event_routes(app, service, container.bus)
     register_admin_routes(app, service)

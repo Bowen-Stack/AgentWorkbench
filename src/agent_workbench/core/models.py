@@ -10,11 +10,19 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Role = Literal["system", "user", "assistant", "tool"]
 RiskLevel = Literal["low", "high"]
 ApprovalStatus = Literal["pending", "approved", "rejected", "timeout"]
+WorkRole = Literal["researcher", "coder", "reviewer"]
+ModelProviderChoice = Literal["deployment", "openai", "anthropic", "ollama"]
+
+
+class AgentVersionStatus(StrEnum):
+    DRAFT = "draft"
+    PUBLISHED = "published"
+    SUPERSEDED = "superseded"
 
 
 class ToolErrorCode(StrEnum):
@@ -64,6 +72,9 @@ class LLMResponse(BaseModel):
     content: str | None = None
     tool_calls: list[ToolCall] = []
     tokens: int = 0
+    # 输入/输出 token 拆分（旧录制文件/部分端点可能缺失，默认 0）
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 class StreamChunk(BaseModel):
@@ -82,6 +93,7 @@ class StreamChunk(BaseModel):
 class EventType(StrEnum):
     AGENT_STARTED = "agent.started"
     AGENT_STEP = "agent.step"
+    MODEL_CALLED = "model.called"
     PLAN_REVISED = "plan.revised"
     AGENT_STREAM = "agent.stream"
     AGENT_COMPLETED = "agent.completed"
@@ -163,6 +175,10 @@ class Task(BaseModel):
     run: int = 1
     # 失败是否可重试（模型/网络等临时错误可经 resume 续跑；逻辑/预算失败不可重试）。
     error_retryable: bool = False
+    # 单 Agent 任务使用的自定义 Agent 版本快照；None = 平台默认行为（向后兼容）。
+    agent: AgentSnapshot | None = None
+    # 多 Agent 研究模式中按工作角色替换的自定义 Agent 版本快照。
+    role_agents: dict[WorkRole, AgentSnapshot] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -177,6 +193,152 @@ class SubTask(BaseModel):
 
 
 MAX_SUBTASKS = 12
+
+
+class AgentModelConfig(BaseModel):
+    """用户可配置的模型参数；密钥永远来自部署配置，不进入定义."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # deployment = 沿用部署的 provider；其余值必须与部署的 provider 一致
+    provider: ModelProviderChoice = "deployment"
+    # 空字符串 = 沿用部署的默认模型名
+    model: str = Field(default="", max_length=128)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=16, le=32_768)
+
+
+class AgentMemoryConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    # default = 部署默认命名空间；其余值映射到 agent:<namespace> 独立命名空间
+    namespace: str = Field(default="default", pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+
+
+class AgentSpec(BaseModel):
+    """Agent 定义的完整运行规格（版本快照的内容主体）."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    system_prompt: str = Field(min_length=1, max_length=20_000)
+    model: AgentModelConfig = Field(default_factory=AgentModelConfig)
+    tools: list[str] = Field(default_factory=list, max_length=64)
+    memory: AgentMemoryConfig = Field(default_factory=AgentMemoryConfig)
+    max_steps: int = Field(default=20, ge=1, le=200)
+    token_budget: int = Field(default=200_000, ge=500, le=2_000_000)
+
+    @field_validator("system_prompt")
+    @classmethod
+    def _prompt_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("system_prompt must not be blank")
+        return value
+
+    @field_validator("tools")
+    @classmethod
+    def _tools_unique(cls, value: list[str]) -> list[str]:
+        for name in value:
+            if not name or len(name) > MAX_TOOL_NAME_LEN:
+                raise ValueError(f"tool names must be 1..{MAX_TOOL_NAME_LEN} characters")
+        if len(set(value)) != len(value):
+            raise ValueError("tools must not contain duplicates")
+        return value
+
+
+MAX_TOOL_NAME_LEN = 128
+
+
+class AgentContent(BaseModel):
+    """Agent 定义在某个版本中的全部可编辑内容."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+    icon: str = Field(default="bot", max_length=32, pattern=r"^[a-z0-9_-]+$")
+    category: str = Field(default="general", max_length=32, pattern=r"^[a-z0-9_-]+$")
+    spec: AgentSpec
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("name must not be blank")
+        return stripped
+
+
+class AgentSnapshot(BaseModel):
+    """任务内冻结的 Agent 定义版本快照（定义修改/删除后历史任务仍可回放）."""
+
+    definition_id: str
+    version_id: str | None = None
+    version: int
+    name: str
+    description: str = ""
+    icon: str = "bot"
+    category: str = "general"
+    builtin: bool = False
+    preset_role: str | None = None
+    spec: AgentSpec
+
+
+class AgentVersion(BaseModel):
+    id: str
+    agent_id: str
+    version: int
+    status: AgentVersionStatus
+    content: AgentContent
+    created_at: datetime
+    published_at: datetime | None = None
+
+
+class AgentSummary(BaseModel):
+    """Agent 列表摘要：当前发布版本、是否为草稿、更新时间."""
+
+    id: str
+    name: str
+    description: str = ""
+    icon: str = "bot"
+    category: str = "general"
+    builtin: bool = False
+    preset_role: str | None = None
+    published_version: int | None = None
+    published_version_id: str | None = None
+    latest_version: int = 0
+    draft_version: int | None = None
+    has_unpublished_changes: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+
+class AgentDetail(AgentSummary):
+    published: AgentVersion | None = None
+    draft: AgentVersion | None = None
+    versions: list[AgentVersion] = Field(default_factory=list)
+
+
+class AgentListResponse(BaseModel):
+    presets: list[AgentSummary] = Field(default_factory=list)
+    custom: list[AgentSummary] = Field(default_factory=list)
+
+
+class AgentToolInfo(BaseModel):
+    name: str
+    description: str
+    risk: RiskLevel
+    category: str
+    custom_accessible: bool = True
+
+
+class AgentRuntimeInfo(BaseModel):
+    """前端/调用方展示当前部署支持的模型提供方，不暴露任何密钥."""
+
+    provider: Literal["openai", "anthropic", "ollama"]
+    model: str
+    providers: list[Literal["openai", "anthropic", "ollama"]] = Field(default_factory=list)
+    mock_mode: bool = False
 
 
 class Plan(BaseModel):

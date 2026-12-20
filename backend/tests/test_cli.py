@@ -80,6 +80,7 @@ def test_ensure_server_autospawns_uvicorn(monkeypatch: pytest.MonkeyPatch) -> No
     assert "uvicorn" in calls[0]
     assert "agent_workbench.api.main:create_app" in calls[0]
     assert "--factory" in calls[0]
+    assert "--no-proxy-headers" in calls[0]
 
 
 def test_render_event_failure_detail(capsys: pytest.CaptureFixture) -> None:

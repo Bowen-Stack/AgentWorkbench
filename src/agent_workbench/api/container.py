@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from agent_workbench.agents.context import ContextProjector
+from agent_workbench.api.agent_service import AgentService
 from agent_workbench.api.service import TaskService
 from agent_workbench.config import Settings
 from agent_workbench.core.approval import ApprovalGate
@@ -25,8 +26,8 @@ from agent_workbench.mcp.integration import (
 )
 from agent_workbench.memory.checkpoint import CheckpointStore
 from agent_workbench.memory.longterm import LongTermMemory
-from agent_workbench.memory.persistence import EventStore, TaskRepository
-from agent_workbench.observability.metrics import LLMMetrics
+from agent_workbench.memory.persistence import AgentRepository, EventStore, TaskRepository
+from agent_workbench.observability.metrics import HTTPMetrics, LLMMetrics, RuntimeHealth
 from agent_workbench.skill.registry import SkillRegistry
 from agent_workbench.tools import build_registry
 
@@ -61,9 +62,12 @@ class AppContainer:
         db_path = settings.state_db or settings.artifacts_dir / "workbench.db"
         self.repository = TaskRepository(db_path)
         self.event_store = EventStore(db_path)
+        self.agent_repository = AgentRepository(db_path)
         # LLM 每调用延迟/tokens 增量记账；enricher 把同协程最近一次
         # LLM 调用的明细挂到 agent.step 事件载荷（duration_ms / tokens）
         self.llm_metrics = LLMMetrics()
+        self.http_metrics = HTTPMetrics()
+        self.runtime_health = RuntimeHealth()
         # 事件落库与 trace 共用总线唯一 writer 协程（单写者约定）
         self.bus = MessageBus(
             settings.artifacts_dir,
@@ -71,6 +75,7 @@ class AppContainer:
             history_limit=settings.history_limit,
             history_max_tasks=settings.history_max_tasks,
             subscriber_queue_size=settings.sse_queue_size,
+            trace_max_bytes=settings.trace_max_bytes,
             enricher=self._enrich_step_event,
         )
         self.browser: PlaywrightBrowser | None = None
@@ -83,8 +88,11 @@ class AppContainer:
                 settings.browser_headless,
                 allowlist=settings.browser_domain_allowlist,
                 allowed_ports=settings.browser_allowed_ports,
+                runtime_health=self.runtime_health,
             )
-        self.registry: ToolRegistry = build_registry(settings, self.browser)
+        self.registry: ToolRegistry = build_registry(
+            settings, self.browser, runtime_health=self.runtime_health
+        )
         self.gate = ApprovalGate(self.bus, settings.approval_timeout_s, store=self.repository)
         self.checkpoint = CheckpointStore(settings.checkpoint_db)
         # 长期记忆独立库文件（避免与任务仓库 schema 混用）；
@@ -108,6 +116,7 @@ class AppContainer:
         self.shared_provider: LLMProvider | None = (
             build_provider(settings, "run") if settings.llm_api_key is not None else None
         )
+        self.agent_service = AgentService(self)
         self.service = TaskService(self)
 
     def _enrich_step_event(self, event: AgentEvent) -> None:
@@ -117,6 +126,10 @@ class AppContainer:
         if call is not None and call.task_id == event.task_id:
             event.payload["duration_ms"] = call.duration_ms
             event.payload["tokens"] = call.tokens
+            event.payload["input_tokens"] = call.input_tokens
+            event.payload["output_tokens"] = call.output_tokens
+            if call.model:
+                event.payload["model"] = call.model
 
     async def startup(self) -> None:
         await self.service.load_persisted()
@@ -149,3 +162,4 @@ class AppContainer:
         # M2：关闭持久层缓存的长连接
         await self.event_store.aclose()
         await self.repository.aclose()
+        await self.agent_repository.aclose()

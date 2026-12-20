@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Link, useParams } from 'react-router-dom'
+import { TaskAgentUsage } from '../components/AgentUsage'
 import { RunModeBanner } from '../components/RunModeBanner'
 import { TransitDiagram } from '../components/TransitDiagram'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -83,6 +84,7 @@ export function Report() {
   const [copied, setCopied] = useState<'idle' | 'ok' | 'error'>('idle')
   const [actionError, setActionError] = useState<string | null>(null)
   const [traceBusy, setTraceBusy] = useState(false)
+  const [replayBusy, setReplayBusy] = useState(false)
 
   const taskQuery = useQuery({
     queryKey: ['task', id],
@@ -233,6 +235,23 @@ export function Report() {
     }
   }
 
+  const handleDownloadReplay = async () => {
+    setActionError(null)
+    setReplayBusy(true)
+    try {
+      const replay = await api.getReplay(id)
+      downloadFile(
+        `${id}-replay.json`,
+        JSON.stringify(replay, null, 2),
+        'application/json;charset=utf-8',
+      )
+    } catch (exc) {
+      setActionError(`执行步骤导出失败：${errorMessage(exc)}`)
+    } finally {
+      setReplayBusy(false)
+    }
+  }
+
   return (
     <div className="space-y-4 pb-10 pt-6">
       <RunModeBanner />
@@ -241,6 +260,7 @@ export function Report() {
           <div className="min-w-0 flex-1">
             <p className="micro">终点站报告 · {id.slice(0, 8)}</p>
             <h1 className="display mt-1 text-lg font-bold text-ink">研究结论报告</h1>
+            {task && <TaskAgentUsage task={task} />}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="btn ghost" onClick={handleCopy}>
@@ -256,6 +276,14 @@ export function Report() {
               onClick={() => void handleDownloadTrace()}
             >
               {traceBusy ? '轨迹下载中…' : '下载轨迹'}
+            </button>
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={replayBusy}
+              onClick={() => void handleDownloadReplay()}
+            >
+              {replayBusy ? '执行步骤导出中…' : '导出执行步骤'}
             </button>
             <Link to={`/task/${id}`} className="btn ghost">
               ◂ 返回任务
@@ -358,7 +386,7 @@ export function Report() {
                   <a
                     href={href}
                     target={href && isHttpUrl(href) ? '_blank' : undefined}
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                   >
                     {children}
                   </a>
@@ -384,7 +412,7 @@ export function Report() {
                       <a
                         href={citation.url}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="text-brand underline-offset-4 hover:underline"
                       >
                         {citation.url}
@@ -427,20 +455,21 @@ export function Report() {
   )
 }
 
-/**
- * 前端纵深防御：报告里的 <img src> 只放行 data:image/、blob:、以及
- * 同源/相对路径；外链 http(s):// 一律替换为空，杜绝追踪像素与任意外链加载。
- */
 /** Keep safe URLs (including data:image for inline charts) and drop executable schemes. */
 function transformUrl(url: string): string {
   if (/^(javascript|vbscript|data):/i.test(url) && !url.startsWith('data:image/')) return ''
   return url
 }
 
+/**
+ * 前端纵深防御：报告里的 <img src> 只放行 data:image/ 与同源相对路径，
+ * 与后端报告 CSP `img-src 'self' data:` 保持一致；外链、协议相对地址及其他
+ * 协议（含 blob:）一律替换为空，杜绝追踪像素与任意外链加载。
+ */
 function sanitizeImgSrc(src: string | undefined): string {
   if (!src) return ''
-  if (src.startsWith('data:image/') || src.startsWith('blob:')) return src
-  if (/^(https?:)?\/\//i.test(src)) return ''
+  if (src.startsWith('data:image/')) return src
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('//')) return ''
   return src
 }
 

@@ -21,13 +21,14 @@ COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 # uv 版本固定（C-E-008）：--frozen 只锁解析输入，不锁导出工具本身；升级时与
 # uv.lock 重导出、镜像构建一起验证。
-# pip / setuptools 先自升到最新：基础镜像按 digest 固定的 python:3.12-slim 自带
-# pip 25.0.1（CVE-2026-6357 / CVE-2026-8643 等）与 setuptools 70.3.0
-# （CVE-2025-47273，路径遍历，修复版 78.1.1），升级消除镜像扫描告警。
-RUN python -m pip install --no-cache-dir --upgrade pip setuptools \
+# pip / setuptools / uv 都固定到确切版本（构建工具版本也会影响解析与安装行为）；
+# pip 与 setuptools 同时升级离开基础镜像自带的老版本（CVE-2026-6357 / CVE-2026-8643、
+# CVE-2025-47273 等）。uv export 默认带出 uv.lock 中的哈希，pip install
+# --require-hashes 在安装时逐个校验下载包的哈希，防止依赖被替换。
+RUN python -m pip install --no-cache-dir pip==26.3.1 setuptools==84.2.1 \
     && pip install --no-cache-dir uv==0.13.17 \
-    && uv export --frozen --no-hashes --all-extras -o requirements.lock \
-    && pip install --no-cache-dir -r requirements.lock \
+    && uv export --frozen --no-emit-project --all-extras -o requirements.lock \
+    && pip install --no-cache-dir --require-hashes -r requirements.lock \
     && pip install --no-cache-dir . --no-deps
 # 真实浏览器（生产默认 AW_BROWSER_MODE=playwright）：安装 Chromium 及其系统依赖。
 # Playwright CLI 自带的 Node 驱动需要 libatomic1（slim 基础镜像未包含），
@@ -61,4 +62,7 @@ ENV AW_API_HOST=0.0.0.0
 # 存活探针：/healthz 能响应即存活；不就绪探针由编排层另行配置 /readyz。
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)" || exit 1
-CMD ["python", "-m", "uvicorn", "--factory", "agent_workbench.api.main:create_app", "--host", "0.0.0.0", "--port", "8000"]
+# 代理头统一由应用按 AW_TRUSTED_PROXIES 解析；uvicorn 默认
+# proxy_headers=True 会信任来自 127.0.0.1 的 X-Forwarded-For 并改写客户端地址，
+# 会绕过 AW_TRUSTED_PROXIES 默认不信任代理头的策略，故显式关闭。
+CMD ["python", "-m", "uvicorn", "--factory", "agent_workbench.api.main:create_app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

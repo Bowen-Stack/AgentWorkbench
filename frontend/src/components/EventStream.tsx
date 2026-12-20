@@ -127,24 +127,31 @@ interface StreamGroup {
 }
 
 function groupStreamEvents(events: AgentEvent[]): StreamGroup[] {
-  const groups: StreamGroup[] = []
+  // Collect deltas in arrays and join once: many fast chunks would otherwise
+  // make repeated string concatenation quadratic.
+  const groups: { agent: string; parts: string[]; firstSeq: number; lastSeq: number }[] = []
   for (const event of events) {
     if (event.type !== 'agent.stream') continue
     const delta = String(event.payload.delta ?? '')
     const last = groups[groups.length - 1]
     if (last && last.agent === event.agent && last.lastSeq === event.seq - 1) {
-      last.text += delta
+      last.parts.push(delta)
       last.lastSeq = event.seq
     } else {
       groups.push({
         agent: event.agent ?? 'system',
-        text: delta,
+        parts: [delta],
         firstSeq: event.seq,
         lastSeq: event.seq,
       })
     }
   }
-  return groups
+  return groups.map((group) => ({
+    agent: group.agent,
+    text: group.parts.join(''),
+    firstSeq: group.firstSeq,
+    lastSeq: group.lastSeq,
+  }))
 }
 
 export function EventStream({ taskId, events }: EventStreamProps) {
@@ -224,7 +231,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
                 <span style={{ color: textColor }}>{group.agent}</span>
                 <span className="ml-2 text-muted">{eventLabel(event.type)}…</span>
               </p>
-              <p className="mt-0.5 whitespace-pre-wrap text-xs leading-5 text-ink/80">
+              <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-5 text-ink/80">
                 {group.text}
                 <span
                   aria-hidden="true"
@@ -337,7 +344,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
           (payload.subtask_id != null ? `子任务 ${payload.subtask_id}` : '')
         return (
           <Row key={event.seq}>
-            <div className="relative pl-4" title={event.type} data-event-type={event.type}>
+            <div className="relative min-w-0 pl-4" title={event.type} data-event-type={event.type}>
               <span
                 aria-hidden="true"
                 className="absolute left-0 top-[5px] h-1.5 w-1.5 rounded-full"
@@ -353,7 +360,7 @@ export function EventStream({ taskId, events }: EventStreamProps) {
                 {meta && <span className="ml-2 text-muted">{meta}</span>}
               </p>
               {detail && (
-                <p className="mt-0.5 text-xs leading-5 text-ink/60">
+                <p className="mt-0.5 break-words text-xs leading-5 text-ink/60">
                   {String(detail).slice(0, 140)}
                 </p>
               )}
@@ -369,7 +376,10 @@ export function EventStream({ taskId, events }: EventStreamProps) {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="h-full space-y-3.5 overflow-y-auto pr-2"
+        role="log"
+        aria-label="任务事件流"
+        tabIndex={0}
+        className="h-full space-y-3.5 overflow-y-auto pr-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"
         data-testid="event-stream"
       >
         {hidden > 0 && (

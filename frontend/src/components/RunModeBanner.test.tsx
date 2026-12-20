@@ -110,6 +110,34 @@ describe('RunModeBanner (AW-11)', () => {
     await waitFor(() => expect(api.getStats).toHaveBeenCalled())
     expect(screen.queryByTestId('mock-mode-banner')).not.toBeInTheDocument()
   })
+
+  it('warns when real browser or sandbox is degraded even with a real model', async () => {
+    renderBanner({
+      ...BASE,
+      mock_llm: false,
+      browser_mode: 'playwright',
+      sandbox_mode: 'local',
+      runtime_health: { browser: 'executable missing', sandbox: 'image not available' },
+    })
+    const banner = await screen.findByTestId('runtime-warning-banner')
+    expect(banner).toHaveTextContent('沙箱降级')
+    expect(banner).toHaveTextContent('真实浏览器不可用')
+    expect(banner).toHaveTextContent('沙箱不可用')
+  })
+
+  it('renders backend-reported degradations such as replay mode', async () => {
+    renderBanner({
+      ...BASE,
+      mock_llm: false,
+      browser_mode: 'playwright',
+      sandbox_mode: 'docker',
+      degradations: [
+        { code: 'replay_llm', message: '模型调用降级：当前处于录制回放模式，不调用真实模型。' },
+      ],
+    })
+    const banner = await screen.findByTestId('runtime-warning-banner')
+    expect(banner).toHaveTextContent('录制回放模式')
+  })
 })
 
 describe('RuntimeModeReadout', () => {

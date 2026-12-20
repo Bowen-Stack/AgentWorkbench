@@ -61,8 +61,14 @@ def _to_sdk_messages(
     return result
 
 
-def _to_response(
-    choice: Any, tokens: int, protocol: Literal["native", "json"], wire_to_internal: dict[str, str]
+def _to_response(  # noqa: PLR0913 -- token usage 字段与协议解析参数一并传入
+    choice: Any,
+    tokens: int,
+    protocol: Literal["native", "json"],
+    wire_to_internal: dict[str, str],
+    *,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
 ) -> LLMResponse:
     """把 SDK 单条 choice 转成 LLMResponse（非流式路径，与流式共用工具解析）."""
     tool_calls: list[ToolCall] = []
@@ -100,7 +106,13 @@ def _to_response(
         for call in tool_calls:
             call.wire_name = call.name
             call.name = wire_to_internal.get(call.name, call.name)
-    return LLMResponse(content=choice.content, tool_calls=tool_calls, tokens=tokens)
+    return LLMResponse(
+        content=choice.content,
+        tool_calls=tool_calls,
+        tokens=tokens,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
 
 
 def _tool_calls_from_buf(
@@ -153,12 +165,16 @@ class OpenAICompatibleProvider(LLMProvider):
         protocol: Literal["native", "json"] = "native",
         stream_usage: Literal["auto", "on", "off"] = "auto",
         timeout_s: float = 120.0,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=2)
         self._model = model
         self._protocol = protocol
         self._stream_usage = stream_usage
         self._timeout_s = timeout_s
+        self._temperature = temperature
+        self._max_tokens = max_tokens
 
     async def aclose(self) -> None:
         await self._client.close()
@@ -200,10 +216,20 @@ class OpenAICompatibleProvider(LLMProvider):
         except TimeoutError as exc:
             raise LLMUnavailableError(f"LLM call timed out after {self._timeout_s}s") from exc
         choice = completion.choices[0].message
-        tokens = completion.usage.total_tokens if completion.usage else 0
-        return _to_response(choice, tokens, self._protocol, wire_to_internal)
+        usage = completion.usage
+        tokens = usage.total_tokens if usage else 0
+        input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+        output_tokens = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+        return _to_response(
+            choice,
+            tokens,
+            self._protocol,
+            wire_to_internal,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
 
-    async def generate_stream(  # noqa: PLR0912 -- explicit streaming state machine
+    async def generate_stream(  # noqa: PLR0912, PLR0915 -- explicit streaming state machine
         self,
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
@@ -226,6 +252,8 @@ class OpenAICompatibleProvider(LLMProvider):
         tool_call_buf: dict[int, dict[str, Any]] = {}
         tool_call_order: list[int] = []
         total_tokens = 0
+        input_tokens = 0
+        output_tokens = 0
 
         try:
             async with _timeout(self._timeout_s):
@@ -235,6 +263,10 @@ class OpenAICompatibleProvider(LLMProvider):
                         async for chunk in stream:
                             if chunk.usage is not None and chunk.usage.total_tokens:
                                 total_tokens = chunk.usage.total_tokens
+                                input_tokens = int(getattr(chunk.usage, "prompt_tokens", 0) or 0)
+                                output_tokens = int(
+                                    getattr(chunk.usage, "completion_tokens", 0) or 0
+                                )
                             if not chunk.choices:
                                 continue
                             delta = chunk.choices[0].delta
@@ -275,7 +307,13 @@ class OpenAICompatibleProvider(LLMProvider):
                 tool_calls = []
             for call in tool_calls:
                 call.name = wire_to_internal.get(call.name, call.name)
-        return LLMResponse(content=content, tool_calls=tool_calls, tokens=total_tokens)
+        return LLMResponse(
+            content=content,
+            tool_calls=tool_calls,
+            tokens=total_tokens,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
 
     def _build_kwargs(
         self, messages: list[Message], tools: list[dict[str, Any]] | None
@@ -285,6 +323,10 @@ class OpenAICompatibleProvider(LLMProvider):
         internal_to_wire = {internal: wire for wire, internal in wire_to_internal.items()}
         sdk_messages = _to_sdk_messages(messages, internal_to_wire)
         kwargs: dict[str, Any] = {"model": self._model, "messages": sdk_messages}
+        if self._temperature is not None:
+            kwargs["temperature"] = self._temperature
+        if self._max_tokens is not None:
+            kwargs["max_tokens"] = self._max_tokens
         wired_tools: list[dict[str, Any]] = []
         for tool in tools or []:
             function = tool["function"]

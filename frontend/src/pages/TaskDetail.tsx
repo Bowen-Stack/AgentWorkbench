@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
+import { TaskAgentUsage } from '../components/AgentUsage'
 import { EventStream } from '../components/EventStream'
 import { StatusIcon } from '../components/transit'
 import { TransitDiagram } from '../components/TransitDiagram'
@@ -33,14 +34,35 @@ const CONNECTION_LABEL: Record<string, string> = {
   closed: '已关闭',
 }
 
-function agentPhase(events: AgentEvent[], agent: string): 'idle' | 'running' | 'done' | 'failed' {
-  const own = events.filter((e) => e.agent === agent)
-  for (let i = own.length - 1; i >= 0; i--) {
-    if (own[i].type === 'agent.failed') return 'failed'
-    if (own[i].type === 'agent.completed') return 'done'
-    if (own[i].type === 'agent.started') return 'running'
+type AgentPhase = 'idle' | 'running' | 'done' | 'failed'
+interface AgentSummary {
+  phase: AgentPhase
+  steps: number
+  tools: number
+}
+
+function summarizeAgents(
+  events: AgentEvent[],
+  agents: readonly string[],
+): Record<string, AgentSummary> {
+  const summaries: Record<string, AgentSummary> = {}
+  for (const agent of agents) {
+    summaries[agent] = { phase: 'idle', steps: 0, tools: 0 }
   }
-  return 'idle'
+  // Single pass over events: long high-frequency streams stay O(n) instead of
+  // re-filtering the whole list for every agent on each render.
+  for (const event of events) {
+    const agent = event.agent
+    if (!agent) continue
+    const summary = summaries[agent]
+    if (!summary) continue
+    if (event.type === 'agent.failed') summary.phase = 'failed'
+    else if (event.type === 'agent.completed') summary.phase = 'done'
+    else if (event.type === 'agent.started') summary.phase = 'running'
+    if (event.type === 'agent.step') summary.steps += 1
+    else if (event.type === 'tool.called') summary.tools += 1
+  }
+  return summaries
 }
 
 const PHASE_LABEL = { idle: '待机', running: '运行中', done: '完成', failed: '失败' }
@@ -252,11 +274,16 @@ export function TaskDetail() {
   const status: TaskStatus = task?.status ?? 'pending'
   const mode: TaskMode = task?.mode ?? 'research'
   const done = streamTerminal || isTerminalStatus(status)
-  const latencies = events
-    .filter((e) => e.type === 'tool.result' && e.payload.duration_ms != null)
-    .map((e) => ({ name: String(e.payload.name ?? ''), ms: Number(e.payload.duration_ms) }))
-  const progress = chainProgress(events, status, mode)
-  const agents = mode === 'run' ? (['supervisor'] as const) : AGENT_ORDER
+  const latencies = useMemo(
+    () =>
+      events
+        .filter((e) => e.type === 'tool.result' && e.payload.duration_ms != null)
+        .map((e) => ({ name: String(e.payload.name ?? ''), ms: Number(e.payload.duration_ms) })),
+    [events],
+  )
+  const progress = useMemo(() => chainProgress(events, status, mode), [events, status, mode])
+  const agents = useMemo(() => (mode === 'run' ? (['supervisor'] as const) : AGENT_ORDER), [mode])
+  const agentStats = useMemo(() => summarizeAgents(events, agents), [events, agents])
 
   useDocumentTitle(
     taskQuery.isPending && id
@@ -352,6 +379,7 @@ export function TaskDetail() {
             任务 · {task.mode} · SSE {CONNECTION_LABEL[connection]}
           </p>
           <h1 className="display mt-1 truncate text-lg font-bold text-ink">{task.title}</h1>
+          <TaskAgentUsage task={task} />
         </div>
         <span className="status-mark rounded-md border border-hud px-2.5 py-1 text-ink-soft">
           <StatusIcon status={status} />
@@ -483,12 +511,10 @@ export function TaskDetail() {
         className={`grid grid-cols-2 gap-4 ${mode === 'run' ? 'lg:grid-cols-2' : 'lg:grid-cols-4'}`}
       >
         {agents.map((agent) => {
-          const phase = agentPhase(events, agent)
-          const own = events.filter((e) => e.agent === agent)
-          const steps = own.filter((e) => e.type === 'agent.step').length
-          const tools = own.filter((e) => e.type === 'tool.called').length
+          const summary = agentStats[agent] ?? { phase: 'idle' as const, steps: 0, tools: 0 }
+          const { phase, steps, tools } = summary
           return (
-            <div key={agent} className="hud-panel px-4 py-3">
+            <div key={agent} className="hud-panel min-w-0 px-4 py-3">
               <div className="flex items-center gap-2">
                 <span
                   className="h-2.5 w-2.5 rounded-full"
@@ -523,13 +549,13 @@ export function TaskDetail() {
         <Panel
           title="事件流"
           right={<span className="micro">{events.length} 条事件</span>}
-          className="lg:col-span-7"
+          className="min-w-0 lg:col-span-7"
         >
-          <div className="h-[58vh]">
+          <div className="h-[58vh] min-w-0">
             <EventStream taskId={id} events={events} />
           </div>
         </Panel>
-        <div className="space-y-4 lg:col-span-5">
+        <div className="min-w-0 space-y-4 lg:col-span-5">
           <Panel title="成本遥测">
             <Suspense fallback={<ChartFallback />}>
               <CostPanel events={events} />

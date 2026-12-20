@@ -1,0 +1,184 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { api, ApiError, resetApiKeyPrompt } from '../lib/api'
+import type { MemoryItem } from '../lib/types'
+
+function errorMessage(exc: unknown): string {
+  return exc instanceof Error ? exc.message : String(exc)
+}
+
+function MemoryCard({
+  item,
+  deleting,
+  onDelete,
+}: {
+  item: MemoryItem
+  deleting: boolean
+  onDelete: (id: string) => void
+}) {
+  return (
+    <li className="hud-panel min-w-0 p-4">
+      <div className="flex flex-wrap items-start gap-3">
+        <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm leading-6 text-ink-soft">
+          {item.content}
+        </p>
+        <button
+          type="button"
+          className="pill text-danger"
+          disabled={deleting}
+          aria-label={`删除记忆 ${item.id.slice(0, 8)}`}
+          onClick={() => onDelete(item.id)}
+        >
+          删除
+        </button>
+      </div>
+      <p className="mt-2 break-all font-mono text-[11px] text-muted">
+        {item.agent ?? 'system'} · {new Date(item.created_at).toLocaleString()}
+        {item.task_id ? ` · 任务 ${item.task_id.slice(0, 8)}` : ''}
+        {item.tags.length > 0 ? ` · 标签 ${item.tags.join(', ')}` : ''}
+      </p>
+    </li>
+  )
+}
+
+export function Memories() {
+  useDocumentTitle('长期记忆')
+  const queryClient = useQueryClient()
+  const [confirmClear, setConfirmClear] = useState(false)
+  const memories = useQuery({ queryKey: ['memories'], queryFn: api.listMemories })
+  const remove = useMutation({
+    mutationFn: (id: string) => api.deleteMemory(id),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['memories'] }),
+  })
+  const clear = useMutation({
+    mutationFn: api.clearMemories,
+    onSuccess: () => {
+      setConfirmClear(false)
+      void queryClient.invalidateQueries({ queryKey: ['memories'] })
+    },
+  })
+  const authFailed = memories.error instanceof ApiError && memories.error.status === 401
+  const items = memories.data ?? []
+
+  return (
+    <div className="wrap min-w-0 space-y-4 pb-10 pt-10">
+      <header className="flex flex-wrap items-end gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="micro">跨任务沉淀 · 仅评审通过的任务会写入</p>
+          <h1 className="display mt-1 text-2xl font-extrabold text-ink">长期记忆</h1>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-soft">
+            任务完成后，只有通过评审的结论摘要才会进入这里，供后续任务在规划时参考。
+            你可以逐条删除，也可以清空全部记忆。
+          </p>
+        </div>
+        <Link to="/" className="btn ghost">
+          ◂ 返回任务列表
+        </Link>
+        {items.length > 0 &&
+          (confirmClear ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn"
+                disabled={clear.isPending}
+                onClick={() => clear.mutate()}
+              >
+                确认清空全部
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={clear.isPending}
+                onClick={() => setConfirmClear(false)}
+              >
+                取消
+              </button>
+            </span>
+          ) : (
+            <button type="button" className="btn ghost" onClick={() => setConfirmClear(true)}>
+              清空全部记忆
+            </button>
+          ))}
+      </header>
+
+      {authFailed && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-danger/40 bg-danger/10 px-4 py-2.5"
+        >
+          <span className="text-sm font-semibold text-danger">需要 API key</span>
+          <span className="text-[13px] text-ink-soft">请提供正确的密钥后重试。</span>
+          <button
+            type="button"
+            className="btn ghost ml-auto"
+            onClick={() => {
+              resetApiKeyPrompt()
+              void memories.refetch()
+            }}
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      {memories.isError && !authFailed && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-danger/40 bg-danger/10 px-4 py-2.5"
+        >
+          <span className="text-sm text-danger">记忆加载失败：{errorMessage(memories.error)}</span>
+          <button
+            type="button"
+            className="btn ghost ml-auto"
+            onClick={() => void memories.refetch()}
+          >
+            重试 ↻
+          </button>
+        </div>
+      )}
+
+      {(remove.isError || clear.isError) && (
+        <p
+          role="alert"
+          className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 font-mono text-[12px] text-danger"
+        >
+          {remove.isError
+            ? `删除失败：${errorMessage(remove.error)}`
+            : `清空失败：${errorMessage(clear.error)}`}
+        </p>
+      )}
+
+      {memories.isPending ? (
+        <p className="hud-panel px-4 py-8 text-center text-sm text-muted">正在加载长期记忆…</p>
+      ) : items.length === 0 && !memories.isError ? (
+        <section className="hud-panel px-4 py-10 text-center">
+          <h2 className="display text-base font-bold text-ink">暂无长期记忆</h2>
+          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-ink-soft">
+            完成一个通过评审的研究任务后，结论摘要会出现在这里。
+          </p>
+          <Link to="/" className="btn mt-4">
+            去新建任务
+          </Link>
+        </section>
+      ) : items.length > 0 ? (
+        <section aria-label="长期记忆列表">
+          <p className="micro mb-2">共 {items.length} 条记忆</p>
+          <ul className="space-y-3">
+            {items.map((item) => (
+              <MemoryCard
+                key={item.id}
+                item={item}
+                deleting={remove.isPending}
+                onDelete={(id) => remove.mutate(id)}
+              />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </div>
+  )
+}
+
+export default Memories

@@ -13,6 +13,7 @@ import json
 import sqlite3
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -23,8 +24,12 @@ from pydantic import TypeAdapter
 from agent_workbench.core.bus import COUNTER_KEYS
 from agent_workbench.core.models import (
     TERMINAL_TASK_STATUSES,
+    AgentContent,
     AgentEvent,
+    AgentSnapshot,
     AgentStats,
+    AgentVersion,
+    AgentVersionStatus,
     ApprovalRequest,
     EventType,
     Plan,
@@ -33,6 +38,8 @@ from agent_workbench.core.models import (
     ReviewRecord,
     Task,
     TaskStatus,
+    WorkRole,
+    new_id,
     utcnow,
 )
 from agent_workbench.core.state import State
@@ -102,14 +109,45 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE UNIQUE INDEX idx_events_task_seq_unique ON events (task_id, seq);
     """,
+    # v6：用户自定义 Agent 定义/版本 + 任务内冻结的 Agent 版本快照。
+    # 旧任务两列为 NULL，读取时回退为「未指定自定义 Agent」（向后兼容）。
+    """
+    CREATE TABLE agent_definitions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'bot',
+        category TEXT NOT NULL DEFAULT 'general',
+        source_preset_id TEXT,
+        published_version_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE agent_versions (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        content_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        published_at TEXT,
+        UNIQUE (agent_id, version)
+    );
+    CREATE INDEX idx_agent_versions_agent ON agent_versions (agent_id, version DESC);
+    ALTER TABLE tasks ADD COLUMN agent_json TEXT;
+    ALTER TABLE tasks ADD COLUMN role_agents_json TEXT;
+    """,
 )
 _RESULTS_ADAPTER: TypeAdapter[list[Result]] = TypeAdapter(list[Result])
 _STATS_ADAPTER: TypeAdapter[dict[str, AgentStats]] = TypeAdapter(dict[str, AgentStats])
+_ROLE_AGENTS_ADAPTER: TypeAdapter[dict[WorkRole, AgentSnapshot]] = TypeAdapter(
+    dict[WorkRole, AgentSnapshot]
+)
 
 _TASK_SELECT = (
     "SELECT id, title, goal, mode, status, quality_status, created_at, updated_at, "
     "final_output, error, plan_json, results_json, review_json, agent_stats_json, "
-    "run, error_retryable FROM tasks"
+    "run, error_retryable, agent_json, role_agents_json FROM tasks"
 )
 
 
@@ -254,6 +292,8 @@ def _serialize_task_row(state: State) -> tuple[Any, ...]:
         _STATS_ADAPTER.dump_json(state.agent_stats).decode(),
         task.run,
         int(task.error_retryable),
+        task.agent.model_dump_json() if task.agent is not None else None,
+        (_ROLE_AGENTS_ADAPTER.dump_json(task.role_agents).decode() if task.role_agents else None),
     )
 
 
@@ -281,8 +321,9 @@ class TaskRepository(_Store):
             await db.execute(
                 "INSERT OR REPLACE INTO tasks (id, title, goal, mode, status, quality_status, "
                 "created_at, updated_at, final_output, error, plan_json, results_json, "
-                "review_json, agent_stats_json, run, error_retryable) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "review_json, agent_stats_json, run, error_retryable, agent_json, "
+                "role_agents_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 row,
             )
             await db.commit()
@@ -360,6 +401,321 @@ class TaskRepository(_Store):
             return cursor.rowcount
 
 
+@dataclass(frozen=True)
+class AgentDefinitionRow:
+    id: str
+    name: str
+    description: str
+    icon: str
+    category: str
+    source_preset_id: str | None
+    published_version_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+_AGENT_SELECT = (
+    "SELECT id, name, description, icon, category, source_preset_id, published_version_id, "
+    "created_at, updated_at FROM agent_definitions"
+)
+_VERSION_SELECT = (
+    "SELECT id, agent_id, version, status, content_json, created_at, published_at "
+    "FROM agent_versions"
+)
+
+
+def _definition_from_row(row: sqlite3.Row) -> AgentDefinitionRow:
+    return AgentDefinitionRow(
+        id=row[0],
+        name=row[1],
+        description=row[2],
+        icon=row[3],
+        category=row[4],
+        source_preset_id=row[5],
+        published_version_id=row[6],
+        created_at=datetime.fromisoformat(row[7]),
+        updated_at=datetime.fromisoformat(row[8]),
+    )
+
+
+def _version_from_row(row: sqlite3.Row) -> AgentVersion:
+    return AgentVersion(
+        id=row[0],
+        agent_id=row[1],
+        version=row[2],
+        status=AgentVersionStatus(row[3]),
+        content=AgentContent.model_validate_json(row[4]),
+        created_at=datetime.fromisoformat(row[5]),
+        published_at=datetime.fromisoformat(row[6]) if row[6] else None,
+    )
+
+
+class AgentRepository(_Store):
+    """Agent 定义与不可变版本快照的持久化（定义元数据 + 版本表）."""
+
+    async def create(
+        self, agent_id: str, content: AgentContent, *, source_preset_id: str | None = None
+    ) -> AgentVersion:
+        now = utcnow()
+        version_id = new_id()
+        async with self._write_lock:
+            conn = await self._write_connection()
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                await conn.execute(
+                    "INSERT INTO agent_definitions (id, name, description, icon, category, "
+                    "source_preset_id, published_version_id, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                    (
+                        agent_id,
+                        content.name,
+                        content.description,
+                        content.icon,
+                        content.category,
+                        source_preset_id,
+                        now.isoformat(),
+                        now.isoformat(),
+                    ),
+                )
+                await conn.execute(
+                    "INSERT INTO agent_versions (id, agent_id, version, status, content_json, "
+                    "created_at, published_at) VALUES (?, ?, 1, ?, ?, ?, NULL)",
+                    (
+                        version_id,
+                        agent_id,
+                        AgentVersionStatus.DRAFT.value,
+                        content.model_dump_json(),
+                        now.isoformat(),
+                    ),
+                )
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return AgentVersion(
+            id=version_id,
+            agent_id=agent_id,
+            version=1,
+            status=AgentVersionStatus.DRAFT,
+            content=content,
+            created_at=now,
+            published_at=None,
+        )
+
+    async def get_definition(self, agent_id: str) -> AgentDefinitionRow | None:
+        async with self._connect() as db:
+            cursor = await db.execute(_AGENT_SELECT + " WHERE id = ?", (agent_id,))
+            row = await cursor.fetchone()
+        return _definition_from_row(row) if row is not None else None
+
+    async def list_definitions(self) -> list[AgentDefinitionRow]:
+        async with self._connect() as db:
+            cursor = await db.execute(_AGENT_SELECT + " ORDER BY updated_at DESC, id")
+            rows = await cursor.fetchall()
+        return [_definition_from_row(row) for row in rows]
+
+    async def get_version(
+        self,
+        agent_id: str,
+        *,
+        version_id: str | None = None,
+        version: int | None = None,
+    ) -> AgentVersion | None:
+        async with self._connect() as db:
+            if version_id is not None:
+                cursor = await db.execute(
+                    _VERSION_SELECT + " WHERE agent_id = ? AND id = ?", (agent_id, version_id)
+                )
+            elif version is not None:
+                cursor = await db.execute(
+                    _VERSION_SELECT + " WHERE agent_id = ? AND version = ?",
+                    (agent_id, version),
+                )
+            else:
+                cursor = await db.execute(
+                    _VERSION_SELECT + " WHERE agent_id = ? ORDER BY version DESC LIMIT 1",
+                    (agent_id,),
+                )
+            row = await cursor.fetchone()
+        return _version_from_row(row) if row is not None else None
+
+    async def list_versions(self, agent_id: str) -> list[AgentVersion]:
+        async with self._connect() as db:
+            cursor = await db.execute(
+                _VERSION_SELECT + " WHERE agent_id = ? ORDER BY version DESC", (agent_id,)
+            )
+            rows = await cursor.fetchall()
+        return [_version_from_row(row) for row in rows]
+
+    async def save_draft(self, agent_id: str, content: AgentContent) -> AgentVersion:
+        """每次保存草稿生成新版本；旧的活动草稿标记为 superseded（不可再修改）."""
+        now = utcnow()
+        version_id = new_id()
+        async with self._write_lock:
+            conn = await self._write_connection()
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM agent_versions WHERE agent_id = ?",
+                    (agent_id,),
+                )
+                row = await cursor.fetchone()
+                version = int(row[0] or 0) + 1 if row is not None else 1
+                await conn.execute(
+                    "UPDATE agent_versions SET status = ? WHERE agent_id = ? AND status = ?",
+                    (
+                        AgentVersionStatus.SUPERSEDED.value,
+                        agent_id,
+                        AgentVersionStatus.DRAFT.value,
+                    ),
+                )
+                await conn.execute(
+                    "INSERT INTO agent_versions (id, agent_id, version, status, content_json, "
+                    "created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                    (
+                        version_id,
+                        agent_id,
+                        version,
+                        AgentVersionStatus.DRAFT.value,
+                        content.model_dump_json(),
+                        now.isoformat(),
+                    ),
+                )
+                await conn.execute(
+                    "UPDATE agent_definitions SET name = ?, description = ?, icon = ?, "
+                    "category = ?, updated_at = ? WHERE id = ?",
+                    (
+                        content.name,
+                        content.description,
+                        content.icon,
+                        content.category,
+                        now.isoformat(),
+                        agent_id,
+                    ),
+                )
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return AgentVersion(
+            id=version_id,
+            agent_id=agent_id,
+            version=version,
+            status=AgentVersionStatus.DRAFT,
+            content=content,
+            created_at=now,
+            published_at=None,
+        )
+
+    async def publish(self, agent_id: str, version_id: str) -> AgentVersion:
+        """发布指定草稿版本；已发布/已被替代的版本不可再修改或发布."""
+        now = utcnow()
+        async with self._write_lock:
+            conn = await self._write_connection()
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    _VERSION_SELECT + " WHERE agent_id = ? AND id = ?", (agent_id, version_id)
+                )
+                row = await cursor.fetchone()
+                if row is None:
+                    raise ValueError("agent version not found")
+                version = _version_from_row(row)
+                if version.status is not AgentVersionStatus.DRAFT:
+                    raise ValueError(f"version {version.version} is not a draft")
+                await conn.execute(
+                    "UPDATE agent_versions SET status = ?, published_at = ? WHERE id = ?",
+                    (AgentVersionStatus.PUBLISHED.value, now.isoformat(), version_id),
+                )
+                await conn.execute(
+                    "UPDATE agent_definitions SET published_version_id = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (version_id, now.isoformat(), agent_id),
+                )
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return version.model_copy(
+            update={"status": AgentVersionStatus.PUBLISHED, "published_at": now}
+        )
+
+    async def rollback(self, agent_id: str, target: AgentVersion) -> AgentVersion:
+        """以历史版本内容创建新的已发布版本（不回写历史，保留完整版本链）."""
+        now = utcnow()
+        version_id = new_id()
+        content = target.content
+        async with self._write_lock:
+            conn = await self._write_connection()
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM agent_versions WHERE agent_id = ?",
+                    (agent_id,),
+                )
+                row = await cursor.fetchone()
+                version = int(row[0] or 0) + 1 if row is not None else 1
+                await conn.execute(
+                    "UPDATE agent_versions SET status = ? WHERE agent_id = ? AND status = ?",
+                    (
+                        AgentVersionStatus.SUPERSEDED.value,
+                        agent_id,
+                        AgentVersionStatus.DRAFT.value,
+                    ),
+                )
+                await conn.execute(
+                    "INSERT INTO agent_versions (id, agent_id, version, status, content_json, "
+                    "created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        version_id,
+                        agent_id,
+                        version,
+                        AgentVersionStatus.PUBLISHED.value,
+                        content.model_dump_json(),
+                        now.isoformat(),
+                        now.isoformat(),
+                    ),
+                )
+                await conn.execute(
+                    "UPDATE agent_definitions SET name = ?, description = ?, icon = ?, "
+                    "category = ?, published_version_id = ?, updated_at = ? WHERE id = ?",
+                    (
+                        content.name,
+                        content.description,
+                        content.icon,
+                        content.category,
+                        version_id,
+                        now.isoformat(),
+                        agent_id,
+                    ),
+                )
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return AgentVersion(
+            id=version_id,
+            agent_id=agent_id,
+            version=version,
+            status=AgentVersionStatus.PUBLISHED,
+            content=content,
+            created_at=now,
+            published_at=now,
+        )
+
+    async def delete(self, agent_id: str) -> None:
+        async with self._write_lock:
+            conn = await self._write_connection()
+            await conn.execute("BEGIN IMMEDIATE")
+            try:
+                await conn.execute("DELETE FROM agent_versions WHERE agent_id = ?", (agent_id,))
+                await conn.execute("DELETE FROM agent_definitions WHERE id = ?", (agent_id,))
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+
+
 def _state_from_row(row: sqlite3.Row) -> State:
     task = Task(
         id=row[0],
@@ -372,6 +728,8 @@ def _state_from_row(row: sqlite3.Row) -> State:
         updated_at=datetime.fromisoformat(row[7]),
         run=row[14],
         error_retryable=bool(row[15]),
+        agent=AgentSnapshot.model_validate_json(row[16]) if row[16] else None,
+        role_agents=(_ROLE_AGENTS_ADAPTER.validate_json(row[17]) if row[17] else {}),
     )
     stats = _STATS_ADAPTER.validate_json(row[13]) if row[13] else {}
     return State(
@@ -521,7 +879,9 @@ class EventStore(_Store):
                 "SUM(CASE WHEN type = 'agent.step' THEN 1 ELSE 0 END), "
                 "COALESCE(SUM(CASE WHEN type = 'agent.step' THEN "
                 "CASE WHEN json_type(payload_json, '$.tokens') = 'integer' "
-                "THEN json_extract(payload_json, '$.tokens') ELSE 0 END ELSE 0 END), 0) "
+                "THEN json_extract(payload_json, '$.tokens') ELSE 0 END ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN type = 'budget.exceeded' THEN 1 ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN type = 'approval.timeout' THEN 1 ELSE 0 END), 0) "
                 "FROM events GROUP BY task_id"
             )
             rows = await cursor.fetchall()

@@ -40,21 +40,49 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
-    def tools_for(self, role: str) -> list[Tool]:
+    def all_tools(self) -> list[Tool]:
+        return list(self._tools.values())
+
+    def is_permitted(
+        self, role: str, tool: Tool | None, allowlist: frozenset[str] | None = None
+    ) -> bool:
+        """权限判定：默认角色白名单；显式 allowlist（自定义 Agent）只放行已选且开放的工具."""
+        if tool is None:
+            return False
+        if allowlist is not None:
+            return tool.custom_accessible and tool.name in allowlist
+        return role in tool.allowed_roles
+
+    def tools_for(self, role: str, allowlist: frozenset[str] | None = None) -> list[Tool]:
+        if allowlist is not None:
+            return [
+                tool
+                for tool in self._tools.values()
+                if tool.custom_accessible and tool.name in allowlist
+            ]
         return [t for t in self._tools.values() if role in t.allowed_roles]
 
-    def schemas_for(self, role: str) -> list[dict[str, Any]]:
-        return [t.schema() for t in self.tools_for(role)]
+    def schemas_for(
+        self, role: str, allowlist: frozenset[str] | None = None
+    ) -> list[dict[str, Any]]:
+        return [t.schema() for t in self.tools_for(role, allowlist)]
 
-    async def call(self, role: str, call: ToolCall, ctx: ToolContext | None = None) -> ToolCall:
+    async def call(
+        self,
+        role: str,
+        call: ToolCall,
+        ctx: ToolContext | None = None,
+        *,
+        allowlist: frozenset[str] | None = None,
+    ) -> ToolCall:
         # L19：已置位的调用（error 非空）直接短路返回，避免重复执行或触发无意义审批
         if call.error is not None:
             return call
         tool = self._tools.get(call.name)
-        if tool is None or role not in tool.allowed_roles:
+        if tool is None or not self.is_permitted(role, tool, allowlist):
             call.error = f"tool '{call.name}' not permitted for role '{role}'"
             call.error_code = ToolErrorCode.NOT_PERMITTED
-            call.risk_level = tool.risk if tool else None
+            call.risk_level = tool.risk if tool is not None else None
             return call
 
         call.risk_level = tool.risk

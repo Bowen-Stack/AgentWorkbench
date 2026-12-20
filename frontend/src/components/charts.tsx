@@ -31,7 +31,11 @@ export function StepsByAgent({ events }: { events: AgentEvent[] }) {
     steps: events.filter((e) => e.agent === agent && e.type === 'agent.step').length,
   }))
   return (
-    <div className="h-36">
+    <div
+      className="h-36 min-w-0"
+      role="img"
+      aria-label={data.map((entry) => `${entry.agent} ${entry.steps} 步`).join('，')}
+    >
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 4, right: 0, bottom: 0, left: -26 }}>
           <XAxis
@@ -86,7 +90,11 @@ export function EventMix({ events }: { events: AgentEvent[] }) {
     .filter(([, value]) => value > 0)
     .map(([name, value]) => ({ name, value }))
   return (
-    <div className="relative h-36">
+    <div
+      className="relative h-36 min-w-0"
+      role="img"
+      aria-label={data.map((entry) => `${entry.name} ${entry.value} 条`).join('，') || '暂无事件'}
+    >
       <ResponsiveContainer width="100%" height="100%">
         <PieChart>
           <Pie

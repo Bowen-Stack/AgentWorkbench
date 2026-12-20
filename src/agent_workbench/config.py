@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # 单次模型调用（含重试、流式读取全部增量）的总超时（秒）。默认 120s：
     # 足够长回答/工具调用完成，又能防止流挂起或重试叠加无限等待；超时按模型不可用处理。
     llm_timeout_s: float = Field(default=120.0, gt=0)
+    # 自定义 Agent 覆盖的生成参数；None = 不显式下发（保持内置角色既有请求契约）
+    llm_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    llm_max_tokens: int | None = Field(default=None, ge=16, le=32_768)
 
     max_steps: int = Field(default=20, ge=1)
     # M11：研究模式的步数上限。研究模式规划 + 全部子任务 + 汇总 + 评审 + 修订
@@ -53,6 +56,9 @@ class Settings(BaseSettings):
     max_concurrent_tasks: int = Field(default=4, ge=1)
     # 任务创建/启动/恢复接口的单 IP 每分钟请求上限（固定窗口），超出返回 429。
     rate_limit_per_minute: int = Field(default=120, ge=1)
+    # 可信反向代理的 IP/CIDR 列表（逗号分隔）。默认空 = 不信任任何代理头，
+    # 始终按 TCP 对端地址计数；配置后仅当对端来自可信代理时解析 X-Forwarded-For。
+    trusted_proxies: str = ""
     approval_timeout_s: int = Field(default=300, ge=0)
     approval_timeout_action: Literal["fail", "reject"] = "fail"
     review_max_rounds: int = Field(default=2, ge=1)
@@ -104,11 +110,18 @@ class Settings(BaseSettings):
     sse_queue_size: int = Field(default=256, ge=1)
     # 终态任务保留天数；service.gc 清理超期的 DB 行与产物目录
     retention_days: int = Field(default=30, ge=1)
+    # 单个 trace.jsonl 的最大字节数（超过后轮转为 trace.jsonl.1，只保留 1 个备份）
+    trace_max_bytes: int = Field(default=10 * 1024 * 1024, ge=0)
+    # 录制的 LLM 回放文件保留天数；service.gc 按记录中的 ts 清理超期行
+    replay_retention_days: int = Field(default=30, ge=1)
     # 长期记忆治理：单命名空间最大条数与条目存活天数（超限淘汰最旧、过期不参与检索）
     memory_max_items: int = Field(default=500, ge=1)
     memory_ttl_days: int = Field(default=90, ge=1)
-    # 成本估算单价（每 1k tokens 的金额，0 = 不估算）
+    # 成本估算单价（每 1k tokens 的金额，0 = 不估算）。旧配置项继续作为
+    # 统一单价（输入/输出未分别配置时）；新配置可分别设置输入、输出单价。
     cost_per_1k_tokens: float = Field(default=0.0, ge=0)
+    cost_input_per_1k_tokens: float = Field(default=0.0, ge=0)
+    cost_output_per_1k_tokens: float = Field(default=0.0, ge=0)
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_key: SecretStr | None = None
@@ -117,6 +130,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     otel_enabled: bool = False
     otel_endpoint: str | None = None
+    # 追踪采样率（0~1，默认全部采样）
+    otel_sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
 
     @model_validator(mode="before")
     @classmethod
