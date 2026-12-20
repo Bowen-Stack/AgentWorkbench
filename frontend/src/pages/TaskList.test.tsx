@@ -136,29 +136,55 @@ describe('TaskList task flow (AW-17)', () => {
     vi.restoreAllMocks()
   })
 
-  it('labels filters with the exact condition and notes they apply to the current page', async () => {
-    vi.spyOn(api, 'listTasks').mockResolvedValue([
-      makeTask({
-        id: 'r1',
-        title: '多 Agent 调研',
-        mode: 'research',
-        created_at: '2026-11-26T02:00:00Z',
-      }),
-      makeTask({
-        id: 's1',
-        title: '单 Agent 执行',
-        mode: 'run',
-        created_at: '2026-11-26T01:00:00Z',
-      }),
-    ])
+  it('sends filter and sort parameters to the server instead of filtering locally', async () => {
+    const research = makeTask({
+      id: 'r1',
+      title: '多 Agent 调研',
+      mode: 'research',
+      created_at: '2026-11-26T02:00:00Z',
+    })
+    const single = makeTask({
+      id: 's1',
+      title: '单 Agent 执行',
+      mode: 'run',
+      created_at: '2026-11-26T01:00:00Z',
+    })
+    const listSpy = vi.spyOn(api, 'listTasks').mockImplementation(async (params) => {
+      if (params?.mode === 'run') return [single]
+      if (params?.status === 'completed') return [single]
+      return [research, single]
+    })
     vi.spyOn(api, 'getStats').mockResolvedValue(EMPTY_STATS)
     renderTaskList()
     await waitFor(() => expect(screen.getByText('多 Agent 调研')).toBeInTheDocument())
-    expect(screen.getByTestId('filter-scope-note')).toHaveTextContent('仅作用于当前页')
+    expect(listSpy).toHaveBeenCalledWith({
+      limit: 50,
+      offset: 0,
+      sort: 'created_desc',
+    })
+    expect(screen.getByTestId('filter-scope-note')).toHaveTextContent('由服务端处理')
     expect(screen.getByRole('columnheader', { name: '操作' })).toHaveAttribute('scope', 'col')
+
     fireEvent.click(screen.getByRole('button', { name: '单 Agent (run)' }))
-    expect(screen.getByText('单 Agent 执行')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(listSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'run', sort: 'created_desc' }),
+      ),
+    )
+    await waitFor(() => expect(screen.getByText('单 Agent 执行')).toBeInTheDocument())
     expect(screen.queryByText('多 Agent 调研')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '已完成' }))
+    await waitFor(() =>
+      expect(listSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'completed', sort: 'created_desc' }),
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /创建时间/ }))
+    await waitFor(() =>
+      expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({ sort: 'created_asc' })),
+    )
     vi.restoreAllMocks()
   })
 })

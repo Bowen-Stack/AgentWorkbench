@@ -6,6 +6,7 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { RunModeBanner } from './components/RunModeBanner'
 import { AGENT_COLORS, AGENT_LABELS, AGENT_ORDER } from './lib/agents'
 import { api, ApiError } from './lib/api'
+import { Memories } from './pages/Memories'
 import { NotFound } from './pages/NotFound'
 import { TaskList } from './pages/TaskList'
 
@@ -101,7 +102,12 @@ function Header() {
   const onHome = pathname === '/'
 
   return (
-    <header className="sticky top-0 z-30 border-b border-hud bg-paper/90 backdrop-blur-xl">
+    <header
+      className="sticky top-0 z-30 border-b border-hud bg-paper/90 backdrop-blur-xl"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && menuOpen) setMenuOpen(false)
+      }}
+    >
       <div className="mx-auto flex max-w-[1280px] items-center gap-3 px-4 py-3 sm:gap-5 sm:px-5 lg:gap-6 lg:px-8">
         <Link
           to="/"
@@ -183,6 +189,15 @@ function Header() {
                 )}
               </li>
             ))}
+            <li>
+              <Link
+                to="/memories"
+                onClick={() => setMenuOpen(false)}
+                className="block rounded-md px-3 py-2.5 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+              >
+                长期记忆
+              </Link>
+            </li>
           </ul>
         </nav>
       )}
@@ -217,6 +232,12 @@ function Rail() {
           </Link>
         ),
       )}
+      <Link
+        to="/memories"
+        className="rounded-md px-3 py-2 text-sm font-semibold text-ink-soft transition-colors hover:bg-ink/5 hover:text-ink"
+      >
+        长期记忆
+      </Link>
       <div className="mt-auto border-t border-hud pt-4">
         <p className="micro leading-5">
           多 Agent 研究
@@ -248,6 +269,7 @@ function Layout() {
                 <Route path="/" element={<TaskList />} />
                 <Route path="/task/:id" element={<TaskDetail />} />
                 <Route path="/task/:id/report" element={<Report />} />
+                <Route path="/memories" element={<Memories />} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>

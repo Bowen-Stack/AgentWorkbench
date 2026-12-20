@@ -1,4 +1,12 @@
-import type { ApprovalDecision, Stats, Task, TaskCreate, TaskResult } from './types'
+import type {
+  ApprovalDecision,
+  MemoryItem,
+  ReplayExport,
+  Stats,
+  Task,
+  TaskCreate,
+  TaskResult,
+} from './types'
 
 /** FastAPI `detail` may be a string, a 422 validation array, or an object . */
 export function parseErrorDetail(detail: unknown, fallback: string): string {
@@ -143,11 +151,20 @@ async function requestText(path: string): Promise<string> {
 }
 
 export const api = {
-  // L30：列表支持 limit/offset 分页，避免一次性拉全量
-  listTasks: (params?: { limit?: number; offset?: number }) => {
+  // L30：列表支持 limit/offset 分页；筛选与排序由服务端处理。
+  listTasks: (params?: {
+    limit?: number
+    offset?: number
+    status?: string
+    mode?: string
+    sort?: 'created_asc' | 'created_desc'
+  }) => {
     const qs = new URLSearchParams()
     if (params?.limit != null) qs.set('limit', String(params.limit))
     if (params?.offset != null) qs.set('offset', String(params.offset))
+    if (params?.status) qs.set('status', params.status)
+    if (params?.mode) qs.set('mode', params.mode)
+    if (params?.sort) qs.set('sort', params.sort)
     const query = qs.toString()
     return request<Task[]>(`/api/v1/tasks${query ? `?${query}` : ''}`)
   },
@@ -170,4 +187,12 @@ export const api = {
     request<{ task_id: string; markdown: string }>(`/api/v1/tasks/${id}/report`),
   getResult: (id: string) => request<TaskResult>(`/api/v1/tasks/${id}/result`),
   getTraceText: (id: string) => requestText(`/api/v1/tasks/${id}/trace`),
+  getReplay: (id: string) => request<ReplayExport>(`/api/v1/tasks/${id}/replay`),
+  listMemories: () => request<MemoryItem[]>('/api/v1/memories'),
+  deleteMemory: (id: string) =>
+    request<{ status: string; memory_id: string }>(`/api/v1/memories/${id}`, {
+      method: 'DELETE',
+    }),
+  clearMemories: () =>
+    request<{ status: string; deleted: number }>('/api/v1/memories', { method: 'DELETE' }),
 }

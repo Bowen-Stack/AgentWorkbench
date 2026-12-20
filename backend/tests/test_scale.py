@@ -261,7 +261,7 @@ async def test_gc_retention(tmp_path: Path) -> None:
         assert (tmp_path / old.id).is_dir()
 
         report = await service.gc()
-        assert report == {"removed": [old.id], "retention_days": 30}
+        assert report == {"removed": [old.id], "retention_days": 30, "replay_purged": 0}
         assert not (tmp_path / old.id).exists()  # 产物目录一并清理
         assert await container.repository.load(old.id) is None
         assert await container.event_store.load(old.id) == []
@@ -357,7 +357,7 @@ async def test_gc_cleans_orphan_dirs_and_expired_memory(tmp_path: Path) -> None:
         await container.longterm_memory.add(fresh)
 
         report = await service.gc()
-        assert report == {"removed": [], "retention_days": 30}
+        assert report == {"removed": [], "retention_days": 30, "replay_purged": 0}
         assert not orphan.exists()
         assert foreign.exists()
         db = sqlite3.connect(tmp_path / "longterm_memory.db")

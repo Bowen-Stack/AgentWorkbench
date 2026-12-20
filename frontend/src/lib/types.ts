@@ -68,9 +68,79 @@ export interface RecentEvent {
 export interface LlmMetrics {
   calls: number
   tokens: number
+  input_tokens?: number
+  output_tokens?: number
   avg_ms: number
   max_ms: number
-  recent: { task_id: string; duration_ms: number; tokens: number }[]
+  cost_estimate?: number
+  by_model?: Record<
+    string,
+    {
+      calls: number
+      tokens: number
+      input_tokens?: number
+      output_tokens?: number
+      avg_ms: number
+      max_ms: number
+      total_ms?: number
+      cost_estimate?: number
+    }
+  >
+  recent: { task_id: string; duration_ms: number; tokens: number; model?: string }[]
+}
+
+export interface RuntimeDegradation {
+  code: string
+  message: string
+}
+
+export interface MemoryItem {
+  id: string
+  content: string
+  task_id?: string | null
+  agent?: string | null
+  tags: string[]
+  created_at: string
+  user_id?: string | null
+  expires_at?: string | null
+}
+
+export interface ReplayStep {
+  seq: number
+  kind: 'model_call' | 'tool_call'
+  ts: string
+  agent?: string | null
+  model?: string | null
+  step?: number | null
+  duration_ms?: number | null
+  tokens?: number | null
+  input_tokens?: number | null
+  output_tokens?: number | null
+  tool_calls?: string[]
+  tool_call_id?: string
+  name?: string | null
+  arguments?: Record<string, unknown>
+  status?: string
+  completed_ts?: string | null
+  error?: string | null
+  error_code?: string | null
+}
+
+export interface ReplayExport {
+  task_id: string
+  exported_at: string
+  task: Task
+  steps: ReplayStep[]
+  summary: {
+    model_calls: number
+    tool_calls: number
+    tokens: number
+    input_tokens?: number
+    output_tokens?: number
+    model_duration_ms?: number
+    tool_duration_ms?: number
+    events_total?: number
+  }
 }
 
 /**
@@ -151,9 +221,22 @@ export interface Stats {
   concurrency: number
   llm: LlmMetrics
   cost_per_1k_tokens: number
+  cost_input_per_1k_tokens?: number
+  cost_output_per_1k_tokens?: number
   cost_estimate: number
+  status_counts?: Record<string, number>
+  approvals_pending?: number
+  approval_timeouts?: number
+  budget_exceeded?: number
+  sse_connections?: number
+  queued_tasks?: number
+  avg_queue_wait_ms?: number
+  memory_bytes?: number
+  runtime_health?: Record<string, string>
+  degradations?: RuntimeDegradation[]
   /* Runtime mode — optional until every backend version reports it. */
   mock_llm?: boolean
+  llm_mode?: string | null
   llm_provider?: string | null
   llm_model?: string | null
   browser_mode?: string | null

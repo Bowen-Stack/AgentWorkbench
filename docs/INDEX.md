@@ -24,7 +24,7 @@
 | [SECURITY.md](SECURITY.md) | 防什么、怎么防、现在还有哪些洞、生产部署安全基线 | 本次新建 |
 | [API.md](API.md) | HTTP 与 SSE 接口、事件目录、工具目录 | 本次新建（逐项对照代码） |
 | [OPERATIONS.md](OPERATIONS.md) | 全部配置项、运行方式、部署、备份恢复、日志保留、资源限制、排障 | 本次新建（逐项对照代码） |
-| [AUDIT.md](AUDIT.md) | 85 项问题：证据、影响、修复方案、验收标准 | 本次新建（全部经过实测或探针验证） |
+| [AUDIT.md](AUDIT.md) | 85 项问题：证据、影响、修复方案、验收标准（2026-11-26 历史报告，已过时；当前以 SECURITY.md / OPERATIONS.md 为准） | 本次新建（全部经过实测或探针验证） |
 | [ROADMAP.md](ROADMAP.md) | 先修什么、修到什么程度才算完成 | 本次新建 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 怎样参与、一个 PR 需要满足什么 | 本次新建 |
 | [EVAL.md](EVAL.md) | 三档评测（冒烟 / 真模型冒烟 / 真实任务对照）各能得出什么结论、哪些说法禁止 | 本次新建（口径） |

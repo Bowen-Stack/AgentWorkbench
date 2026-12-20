@@ -30,11 +30,11 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install uv
-        run: pip install uv
+        run: pip install uv==0.13.17
       - name: Install from lock (DEP-02)
         run: |
-          uv export --frozen --no-hashes --all-extras -o requirements.lock
-          pip install -r requirements.lock
+          uv export --frozen --no-emit-project --all-extras -o requirements.lock
+          pip install --require-hashes -r requirements.lock
           pip install -e . --no-deps
       - name: Install chromium (Linux)
         if: runner.os == 'Linux'
@@ -128,9 +128,9 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install backend
         run: |
-          pip install uv
-          uv export --frozen --no-hashes --all-extras -o requirements.lock
-          pip install -r requirements.lock
+          pip install uv==0.13.17
+          uv export --frozen --no-emit-project --all-extras -o requirements.lock
+          pip install --require-hashes -r requirements.lock
           pip install -e . --no-deps
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

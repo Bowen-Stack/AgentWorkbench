@@ -11,24 +11,29 @@
 | GET | `/readyz` | 就绪探针，反映真实依赖（DB 可写 + 总线 writer + 任务持久化，OBS-03） | 200 / 503 |
 | GET | `/api/v1/stats` | 全量统计（见下） | 200 |
 | POST | `/api/v1/tasks` | 创建任务。body：`title`(1–200)、`goal`(1–32768)、`mode`(run\|research) | 201 / 422 |
-| GET | `/api/v1/tasks` | 任务列表；支持 `limit`/`offset`/`status` 过滤；后端按创建时间正序分页，**不支持排序参数**（前端筛选/排序仅作用于当前页并已标明） | 200 / 422 |
+| GET | `/api/v1/tasks` | 任务列表；支持 `limit`/`offset`/`status`/`mode` 过滤与 `sort`（`created_asc` 默认 / `created_desc`），由服务端过滤排序后分页 | 200 / 422 |
 | GET | `/api/v1/tasks/{id}` | 单任务（含执行轴 `status` 与质量轴 `quality_status`） | 200 / 404 |
 | POST | `/api/v1/tasks/{id}/start` | 启动 runner；仅 pending 可启动 | 200 / 404 / 409 |
 | POST | `/api/v1/tasks/{id}/approve` | body：`approvalId`、`decision`(approve\|reject)；operator 由服务端推导 | 200 / 404（无匹配 pending） |
 | POST | `/api/v1/tasks/{id}/cancel` | 取消 runner | 202 / 404 / 409（未在跑） |
 | POST | `/api/v1/tasks/{id}/resume` | 续跑 interrupted 任务；已完成子任务不重跑（FUNC-04） | 200 / 404 / 409 |
-| DELETE | `/api/v1/tasks/{id}` | 删除终态任务；DB 行与内存状态清除，磁盘产物由 gc 清理（REL-03） | 200 / 404 / 409 |
+| DELETE | `/api/v1/tasks/{id}` | 删除终态/中断/待启动任务；任务/事件/审批/checkpoint 行、产物目录、长期记忆与内存状态一并清除 | 200 / 404 / 409 |
 | GET | `/api/v1/tasks/{id}/report` | `{task_id, markdown}`；未定稿 404 | 200 / 404 |
 | GET | `/api/v1/tasks/{id}/result` | 任务结构化结果（见下） | 200 / 404 |
 | GET | `/api/v1/tasks/{id}/trace` | 下载 append-only 事件轨迹 `trace.jsonl`（NDJSON） | 200 / 404 |
+| GET | `/api/v1/tasks/{id}/replay` | 导出可审计执行步骤（模型调用/工具调用的时间、耗时、token；见下） | 200 / 404 |
 | GET | `/api/v1/tasks/{id}/events` | SSE 事件流（见下） | 200 / 400 / 404 |
-| POST | `/api/v1/admin/gc` | 按保留天数清理超期终态任务（HYG-05） | 200 |
-| GET | `/metrics` | Prometheus 文本：aw_tasks/aw_tasks_completed/aw_tasks_running/aw_tasks_failed/aw_tokens_used/aw_steps/aw_events/aw_event_write_failures 等（OBS-01） | 200 |
+| POST | `/api/v1/admin/gc` | 按保留天数清理超期终态任务、孤儿产物目录、过期记忆与超期回放记录（HYG-05） | 200 |
+| GET | `/api/v1/memories` | 查看长期记忆条目 | 200 |
+| DELETE | `/api/v1/memories/{memory_id}` | 删除单条长期记忆 | 200 / 404 |
+| DELETE | `/api/v1/memories` | 清空全部长期记忆，返回 `{status, deleted}` | 200 |
+| GET | `/metrics` | Prometheus 文本：HTTP 请求量/状态码/延迟直方图、任务与排队、SSE 连接数、审批与预算、按模型调用统计、进程内存与运行时长、事件写入失败等（见 OPERATIONS.md 第 8 节） | 200 |
 
 认证（SEC-09 已收口）：默认绑定 127.0.0.1；配置 `AW_API_KEY` 后 `/api/*` 与 `/metrics` 需 `X-API-Key` 或
 `Authorization: Bearer`（否则 401）；非回环绑定未配 key 时启动即拒绝。`/healthz`、`/livez`、`/readyz`
 与看板静态资源不受认证限制。认证是单密钥，不区分用户。
-所有响应带 `X-Request-ID`（可传入，OBS-02）。
+所有响应带 `X-Request-ID`（可传入，OBS-02），请求日志带同一 `request_id`。限流在鉴权之后执行，
+未认证请求不会消耗已认证客户端的限流配额；`AW_TRUSTED_PROXIES` 默认空（不信任 `X-Forwarded-For`）。
 
 持久化（FUNC-04）：任务、事件与待审批项落 SQLite WAL（tasks/events/approvals 表 + schema 版本）；启动时未到终态的任务
 标记为 `interrupted` 并可在列表看到；`resume` 从仓库重建 State（plan/results/review），只派发未完成子任务；
@@ -39,15 +44,21 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 | 字段 | 说明 |
 |---|---|
 | `tasks` / `completed` / `running` / `failed` | 进程内已知任务计数（执行轴；`completed` 不代表评审通过） |
+| `status_counts` | 各生命周期状态的任务数（pending/running/completed/failed/cancelled/interrupted） |
+| `approvals_pending` / `approval_timeouts` / `budget_exceeded` | 待审批数、审批超时累计次数、预算超限累计次数 |
+| `sse_connections` / `queued_tasks` / `avg_queue_wait_ms` | 当前事件流连接数、等待全局并发槽的任务数、平均排队等待毫秒 |
+| `memory_bytes` | 当前进程常驻内存（字节，平台不支持时为 0） |
 | `tokens` / `steps` | State 预算记账（权威来源） |
 | `events` / `tool_calls` / `injections` / `egress_blocked` / `approvals` | 总线计数器 |
 | `per_agent` | `{agent: {steps, tools, done}}` |
 | `latencies` | 最近 12 条工具延迟 `{name, ms}` |
 | `recent` | 最近 14 条事件摘要 `{task_id, type, agent, seq, ts}` |
 | `uptime_s` / `budget_tokens` / `max_steps` / `concurrency` | 进程与配置读数 |
-| `llm` | `{calls, tokens, avg_ms, max_ms, recent: [{task_id, duration_ms, tokens}]}` |
-| `cost_per_1k_tokens` / `cost_estimate` | 成本估算配置与结果 |
-| `mock_llm` / `browser_mode` / `sandbox_mode`（可选） | 当前运行模式。**后端计划补充这些字段**；当前实现尚未返回。前端兼容读取顶层 `mock_llm` / `browser_mode` / `sandbox_mode` 或嵌套 `runtime` / `runtime_mode` / `modes` 对象（`llm_provider: "mock"` 等别名也可识别）：字段缺失时不显示；`mock_llm=true` 时在页面顶部与报告页显示演示数据提示条 |
+| `llm` | `{calls, tokens, input_tokens, output_tokens, avg_ms, max_ms, cost_estimate, by_model: {model: {...}}, recent: [{task_id, duration_ms, tokens, input_tokens, output_tokens, model}]}` |
+| `cost_per_1k_tokens` / `cost_input_per_1k_tokens` / `cost_output_per_1k_tokens` / `cost_estimate` | 成本估算单价与结果（分项单价任一 >0 时按输入/输出分项计费，否则回退统一单价） |
+| `http` | HTTP 指标快照（请求总数、错误数、按状态码错误、平均耗时） |
+| `mock_llm` / `llm_mode` / `llm_provider` / `llm_model` / `browser_mode` / `sandbox_mode` / `sandbox_image` | 当前运行模式（不含密钥） |
+| `runtime_health` / `degradations` | 运行期不可用原因（浏览器/沙箱）与降级提示列表 `{code, message}`；前端据此显示模拟/降级提示条 |
 
 ### `/api/v1/tasks/{id}/result` 返回字段
 
@@ -74,6 +85,28 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 
 `review` 为空、`results` 为空或字段缺失时，前端隐藏对应区块；报告正文仍可单独渲染。
 
+### `/api/v1/tasks/{id}/replay` 返回字段
+
+```json
+{
+  "task_id": "...",
+  "exported_at": "2026-12-20T00:00:00+00:00",
+  "task": {"id": "...", "title": "...", "goal": "...", "mode": "research", "status": "completed"},
+  "steps": [
+    {"seq": 2, "kind": "model_call", "ts": "...", "agent": "supervisor", "model": "...", "step": 1,
+     "duration_ms": 120, "tokens": 300, "input_tokens": 200, "output_tokens": 100, "tool_calls": []},
+    {"seq": 3, "kind": "tool_call", "ts": "...", "agent": "researcher", "tool_call_id": "...",
+     "name": "browser.fetch_page", "arguments": {"url": "..."}, "status": "ok",
+     "duration_ms": 85, "completed_ts": "...", "error": null, "error_code": null,
+     "risk_level": "low", "approval": null}
+  ],
+  "summary": {"model_calls": 1, "tool_calls": 1, "tokens": 300, "input_tokens": 200,
+              "output_tokens": 100, "model_duration_ms": 120, "tool_duration_ms": 85, "events_total": 12}
+}
+```
+
+工具参数与错误字段经脱敏/截断；报告中提供「导出执行步骤」按钮下载该 JSON。
+
 ## 2. SSE 事件流
 
 - 查询参数 `after`（非负整数）或请求头 `Last-Event-ID`（整数）指定起点；非法值 **400**（P0 REL-04）。
@@ -84,14 +117,14 @@ SSE 回放可从 EventStore 恢复重启前的历史。
 - 每条事件：`event: <type>`、`id: <seq>`、`data: <AgentEvent JSON>`。
 - 遇到终态事件（task.completed / task.failed / task.cancelled）即结束流。
 - 断线重连由前端 useSSE 负责（指数退避）；401/404 不再重试，前端停止重连并显示未授权/任务不存在。
-- 前端把最近事件限制在内存上限内（默认 2000 条）并按 chunk 批量写入；事件流显示最近 200 条，可展开更早事件。
+- 前端把最近事件限制在内存上限内（默认 2000 条）并按 chunk 批量写入；窗口裁剪时被丢弃的 `agent.stream` 增量会合并为合成事件保留，流式输出片段不会因截断丢失；事件流显示最近 200 条，可展开更早事件（事件流容器可聚焦并带 `role="log"` 读屏标签）。
 
 ## 3. 事件目录（EventType）
 
 | type | 载荷要点 |
 |---|---|
 | agent.started | agent；worker 带 subtask_id |
-| agent.step | step、tokens_used、content、tool_calls(名称列表) |
+| agent.step | step、tokens_used、content、tool_calls(名称列表)、duration_ms、tokens、input_tokens、output_tokens、model（后四项为计量富化字段） |
 | plan.revised | 重规划记录（轮次/原因/保留与新增子任务） |
 | agent.stream | delta、tokens、done（P3 §4 token 级流式；连续事件聚合为一段实时文本）。**瞬态 UI 信号：仅内存/SSE 广播，不落盘**（AW-P2-003），seq 仍连续分配 |
 | agent.completed | agent；worker 带 subtask_id |

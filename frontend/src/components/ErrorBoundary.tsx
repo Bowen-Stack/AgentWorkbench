@@ -26,7 +26,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return (
         <div role="alert" className="mx-auto max-w-xl px-5 py-24 text-center">
           <p className="micro text-danger">something went wrong</p>
-          <h2 className="display mt-3 text-2xl font-bold">页面渲染出错</h2>
+          <h1 className="display mt-3 text-2xl font-bold">页面渲染出错</h1>
           <p className="mt-3 break-words font-mono text-[12px] leading-6 text-ink-soft">
             {error.message}
           </p>

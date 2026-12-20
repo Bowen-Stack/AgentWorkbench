@@ -46,8 +46,10 @@ from agent_workbench.core.models import (
 from agent_workbench.core.scheduler import Scheduler
 from agent_workbench.core.state import State
 from agent_workbench.llm.provider import LLMProvider
-from agent_workbench.observability.metrics import LLMMetrics
+from agent_workbench.observability.metrics import LLMMetrics, process_memory_bytes
+from agent_workbench.security.redact import redact_event_payload
 from agent_workbench.security.retention import (
+    purge_expired_replay_records,
     purge_orphan_task_dirs,
     remove_task_artifact_dir,
 )
@@ -61,6 +63,12 @@ logger = structlog.get_logger()
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 _FINALIZE_ATTEMPTS = 3
+
+
+def _prom_label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
 _TASK_ID_RE = re.compile(r"[0-9a-f]{32}")
 _TRACE_TAIL_CHUNK = 65536
 
@@ -102,19 +110,35 @@ class TimedProvider(LLMProvider):
     generate_structured 的协议返回不含 token 数，按 0 记录（延迟仍计量）。
     """
 
-    def __init__(self, inner: LLMProvider, task_id: str, metrics: LLMMetrics) -> None:
+    def __init__(
+        self,
+        inner: LLMProvider,
+        task_id: str,
+        metrics: LLMMetrics,
+        *,
+        model: str = "",
+    ) -> None:
         self._inner = inner
         self._task_id = task_id
         self._metrics = metrics
+        self._model = model
+
+    def _record(self, started: float, response: LLMResponse) -> None:
+        self._metrics.record(
+            self._task_id,
+            int((time.perf_counter() - started) * 1000),
+            response.tokens,
+            model=self._model,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+        )
 
     async def generate(
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None
     ) -> LLMResponse:
         started = time.perf_counter()
         response = await self._inner.generate(messages, tools)
-        self._metrics.record(
-            self._task_id, int((time.perf_counter() - started) * 1000), response.tokens
-        )
+        self._record(started, response)
         return response
 
     async def generate_stream(
@@ -126,15 +150,18 @@ class TimedProvider(LLMProvider):
         """委托内层真流式实现，同时保持与非流式路径一致的计时/计量."""
         started = time.perf_counter()
         response = await self._inner.generate_stream(messages, tools, on_chunk)
-        self._metrics.record(
-            self._task_id, int((time.perf_counter() - started) * 1000), response.tokens
-        )
+        self._record(started, response)
         return response
 
     async def generate_structured(self, messages: list[Message], schema: type[_ModelT]) -> _ModelT:
         started = time.perf_counter()
         result = await self._inner.generate_structured(messages, schema)
-        self._metrics.record(self._task_id, int((time.perf_counter() - started) * 1000), 0)
+        self._metrics.record(
+            self._task_id,
+            int((time.perf_counter() - started) * 1000),
+            0,
+            model=self._model,
+        )
         return result
 
 
@@ -171,6 +198,10 @@ class TaskService:
         self._gc_task: asyncio.Task[None] | None = None
         # runner 结束后由 finalize 落盘后补发的终态事件（排队取消 / 异常逃逸）
         self._pending_terminal: dict[str, tuple[EventType, dict[str, Any]]] = {}
+        # 等待全局并发槽的任务（排队数）与累计等待时间（平均等待时间指标）
+        self._queued: dict[str, float] = {}
+        self._queue_wait_total_s = 0.0
+        self._queue_wait_count = 0
 
     @property
     def bus(self) -> MessageBus:
@@ -235,10 +266,20 @@ class TaskService:
         limit: int = 50,
         offset: int = 0,
         status: TaskStatus | None = None,
+        mode: Literal["run", "research"] | None = None,
+        sort: Literal["created_asc", "created_desc"] = "created_asc",
     ) -> list[Task]:
-        """分页 + 状态过滤；按创建时间升序，保证翻页稳定."""
-        states = sorted(self.states.values(), key=lambda s: s.task.created_at)
-        tasks = [s.task for s in states if status is None or s.task.status is status]
+        """分页 + 服务端过滤（状态/模式）+ 排序，保证跨页筛选结果稳定."""
+        states = sorted(
+            self.states.values(),
+            key=lambda s: (s.task.created_at, s.task.id),
+            reverse=sort == "created_desc",
+        )
+        tasks = [
+            s.task
+            for s in states
+            if (status is None or s.task.status is status) and (mode is None or s.task.mode == mode)
+        ]
         return tasks[offset : offset + limit]
 
     def is_running(self, task_id: str) -> bool:
@@ -375,7 +416,18 @@ class TaskService:
         purged = await self._c.longterm_memory.purge_expired()
         if purged:
             logger.info("periodic gc removed expired memory items", count=purged)
-        return {"removed": removed, "retention_days": days}
+        replay_purged = await asyncio.to_thread(
+            purge_expired_replay_records,
+            self._c.settings.llm_replay_file,
+            self._c.settings.replay_retention_days,
+        )
+        if replay_purged:
+            logger.info("periodic gc removed expired replay records", count=replay_purged)
+        return {
+            "removed": removed,
+            "retention_days": days,
+            "replay_purged": replay_purged,
+        }
 
     async def readyz(self) -> dict[str, Any]:
         """依赖就绪 = DB 可写 + 总线 writer 存活；失败经 /readyz 503 暴露."""
@@ -603,7 +655,9 @@ class TaskService:
     def _build_stack(self, mode: str, task_id: str) -> Supervisor | Orchestrator:
         settings = self._c.settings
         base = self._c.shared_provider or self._c.provider_factory(settings, mode)
-        provider: LLMProvider = TimedProvider(base, task_id, self._c.llm_metrics)
+        provider: LLMProvider = TimedProvider(
+            base, task_id, self._c.llm_metrics, model=settings.llm_model
+        )
         if mode == "research":
             workers = {
                 "researcher": Researcher(
@@ -638,8 +692,15 @@ class TaskService:
         stack = self._build_stack(state.task.mode, task_id)
 
         async def _run_in_slot() -> State:
-            async with self._run_slots:
-                return await stack.run(state)
+            self._queued[task_id] = time.monotonic()
+            try:
+                async with self._run_slots:
+                    waited = time.monotonic() - self._queued.pop(task_id, time.monotonic())
+                    self._queue_wait_total_s += waited
+                    self._queue_wait_count += 1
+                    return await stack.run(state)
+            finally:
+                self._queued.pop(task_id, None)
 
         runner = asyncio.create_task(_run_in_slot())
 
@@ -752,7 +813,174 @@ class TaskService:
                 self._persistence_healthy = True
                 return
 
+    # ---- 长期记忆管理 ----
+
+    async def list_memories(self) -> list[dict[str, Any]]:
+        items = await self._c.longterm_memory.all()
+        return [item.model_dump(mode="json") for item in items]
+
+    async def delete_memory(self, memory_id: str) -> bool:
+        return await self._c.longterm_memory.remove(memory_id)
+
+    async def clear_memories(self) -> int:
+        return await self._c.longterm_memory.clear()
+
+    # ---- 任务回放：按任务导出可审计执行步骤 ----
+
+    async def replay_steps(self, task_id: str) -> dict[str, Any]:
+        """导出工具调用与模型调用的时间、耗时、token 明细（脱敏后）."""
+        state = self.get(task_id)
+        events = await self.replay(task_id, 0)
+        steps: list[dict[str, Any]] = []
+        tool_calls: dict[str, dict[str, Any]] = {}
+        model_calls = 0
+        tool_count = 0
+        tokens_total = 0
+        input_total = 0
+        output_total = 0
+        model_duration_ms = 0
+        tool_duration_ms = 0
+        for event in events:
+            payload = event.payload
+            if event.type is EventType.AGENT_STEP:
+                model_calls += 1
+                tokens = payload.get("tokens")
+                input_tokens = payload.get("input_tokens")
+                output_tokens = payload.get("output_tokens")
+                duration_ms = payload.get("duration_ms")
+                if isinstance(tokens, int):
+                    tokens_total += tokens
+                if isinstance(input_tokens, int):
+                    input_total += input_tokens
+                if isinstance(output_tokens, int):
+                    output_total += output_tokens
+                if isinstance(duration_ms, int):
+                    model_duration_ms += duration_ms
+                steps.append(
+                    {
+                        "seq": event.seq,
+                        "kind": "model_call",
+                        "ts": event.ts.isoformat(),
+                        "agent": event.agent,
+                        "model": payload.get("model"),
+                        "step": payload.get("step"),
+                        "duration_ms": duration_ms,
+                        "tokens": tokens,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "tool_calls": payload.get("tool_calls", []),
+                    }
+                )
+            elif event.type is EventType.TOOL_CALLED:
+                tool_count += 1
+                call_id = str(payload.get("tool_call_id") or "")
+                step = {
+                    "seq": event.seq,
+                    "kind": "tool_call",
+                    "ts": event.ts.isoformat(),
+                    "agent": event.agent,
+                    "tool_call_id": call_id,
+                    "name": payload.get("name"),
+                    "arguments": redact_event_payload(payload.get("arguments", {})),
+                    "status": "called",
+                    "duration_ms": None,
+                    "completed_ts": None,
+                    "error": None,
+                    "error_code": None,
+                    "risk_level": payload.get("risk_level"),
+                    "approval": payload.get("approval"),
+                }
+                tool_calls[call_id] = step
+                steps.append(step)
+            elif event.type in (EventType.TOOL_RESULT, EventType.TOOL_FAILED):
+                call_id = str(payload.get("tool_call_id") or "")
+                outcome = tool_calls.get(call_id)
+                if outcome is None:
+                    continue
+                duration_ms = payload.get("duration_ms")
+                if isinstance(duration_ms, int):
+                    outcome["duration_ms"] = duration_ms
+                    tool_duration_ms += duration_ms
+                outcome["completed_ts"] = event.ts.isoformat()
+                outcome["status"] = "ok" if event.type is EventType.TOOL_RESULT else "failed"
+                outcome["error"] = redact_event_payload(payload.get("error"))
+                outcome["error_code"] = payload.get("error_code")
+                outcome["risk_level"] = payload.get("risk_level", outcome["risk_level"])
+                outcome["approval"] = payload.get("approval", outcome["approval"])
+        return {
+            "task_id": task_id,
+            "exported_at": utcnow().isoformat(),
+            "task": state.task.model_dump(mode="json"),
+            "steps": steps,
+            "summary": {
+                "model_calls": model_calls,
+                "tool_calls": tool_count,
+                "tokens": tokens_total,
+                "input_tokens": input_total,
+                "output_tokens": output_total,
+                "model_duration_ms": model_duration_ms,
+                "tool_duration_ms": tool_duration_ms,
+                "events_total": len(events),
+            },
+        }
+
     # ---- 统计（事件侧全部来自总线增量计数器，不再扫描历史） ----
+
+    def _cost_kwargs(self) -> dict[str, float]:
+        settings = self._c.settings
+        return {
+            "cost_input_per_1k": settings.cost_input_per_1k_tokens,
+            "cost_output_per_1k": settings.cost_output_per_1k_tokens,
+            "cost_per_1k": settings.cost_per_1k_tokens,
+        }
+
+    def _degradations(self) -> list[dict[str, str]]:
+        settings = self._c.settings
+        notes = self._c.runtime_health.snapshot()
+        items: list[dict[str, str]] = []
+        if settings.llm_api_key is None and settings.llm_mode != "replay":
+            items.append(
+                {
+                    "code": "mock_llm",
+                    "message": "模拟模式：当前结果由脚本生成的演示数据，不是真实模型的输出。",
+                }
+            )
+        if settings.llm_mode == "replay":
+            items.append(
+                {
+                    "code": "replay_llm",
+                    "message": "模型调用降级：当前处于录制回放模式，不调用真实模型。",
+                }
+            )
+        if settings.browser_mode == "fake":
+            items.append(
+                {
+                    "code": "fake_browser",
+                    "message": "浏览器降级：使用内置假浏览器（fixture），不抓取真实网页。",
+                }
+            )
+        if settings.sandbox_mode == "local":
+            items.append(
+                {
+                    "code": "local_sandbox",
+                    "message": "沙箱降级：本地模式运行，没有网络与文件系统隔离。",
+                }
+            )
+        if "browser" in notes:
+            items.append(
+                {
+                    "code": "browser_unavailable",
+                    "message": f"真实浏览器不可用：{notes['browser']}",
+                }
+            )
+        if "sandbox" in notes:
+            items.append(
+                {
+                    "code": "sandbox_unavailable",
+                    "message": f"沙箱不可用：{notes['sandbox']}",
+                }
+            )
+        return items
 
     def stats(self) -> dict[str, Any]:
         """steps/tokens 仍取 State 预算记账（权威来源，O(任务数)）.
@@ -765,11 +993,14 @@ class TaskService:
         statuses = [s.task.status.value for s in states]
         totals = self.bus.totals()
         tokens = sum(s.tokens_used for s in states)
+        status_counts = {status.value: statuses.count(status.value) for status in TaskStatus}
+        llm_summary = self._c.llm_metrics.summary(**self._cost_kwargs())
         return {
             "tasks": len(states),
             "completed": statuses.count("completed"),
             "running": statuses.count("running"),
             "failed": statuses.count("failed"),
+            "status_counts": status_counts,
             "tokens": tokens,
             "steps": sum(s.steps for s in states),
             "events": totals["events"],
@@ -777,42 +1008,189 @@ class TaskService:
             "injections": totals["injections"],
             "egress_blocked": totals["egress_blocked"],
             "approvals": totals["approvals"],
+            "approvals_pending": self._c.gate.pending_count(),
+            "approval_timeouts": totals["approval_timeout"],
+            "budget_exceeded": totals["budget_exceeded"],
             "per_agent": self.bus.per_agent(),
             "latencies": self.bus.latencies(),
             "recent": self.bus.recent_events(),
             "uptime_s": round(time.monotonic() - self._c.started_at, 1),
+            "memory_bytes": process_memory_bytes(),
+            "sse_connections": self.bus.active_subscribers(),
+            "queued_tasks": len(self._queued),
+            "avg_queue_wait_ms": round(
+                (self._queue_wait_total_s / self._queue_wait_count * 1000)
+                if self._queue_wait_count
+                else 0.0,
+                2,
+            ),
             "budget_tokens": settings.budget_tokens,
             "max_steps": settings.max_steps,
             "concurrency": settings.concurrency,
             # 运行模式标记（不含任何密钥）：前端据此显示模拟/降级提示条
             "mock_llm": settings.llm_api_key is None and settings.llm_mode != "replay",
+            "llm_mode": settings.llm_mode,
+            "llm_provider": settings.llm_provider,
+            "llm_model": settings.llm_model,
             "browser_mode": settings.browser_mode,
             "sandbox_mode": settings.sandbox_mode,
+            "sandbox_image": settings.sandbox_image,
+            "runtime_health": self._c.runtime_health.snapshot(),
+            "degradations": self._degradations(),
             "approval_timeout_s": settings.approval_timeout_s,
             # LLM 每调用延迟/token 明细 + 成本估算
-            "llm": self._c.llm_metrics.summary(),
+            "llm": llm_summary,
             "cost_per_1k_tokens": settings.cost_per_1k_tokens,
-            "cost_estimate": round(tokens / 1000 * settings.cost_per_1k_tokens, 6),
+            "cost_input_per_1k_tokens": settings.cost_input_per_1k_tokens,
+            "cost_output_per_1k_tokens": settings.cost_output_per_1k_tokens,
+            "cost_estimate": llm_summary["cost_estimate"],
+            "http": self._c.http_metrics.snapshot(),
         }
 
     def metrics(self) -> str:
-        statuses = [s.task.status.value for s in self.states.values()]
+        states = list(self.states.values())
+        statuses = [s.task.status.value for s in states]
         totals = self.bus.totals()
         writer = self.bus.health()
+        llm = self._c.llm_metrics.summary(**self._cost_kwargs())
+        models = self._c.llm_metrics.model_totals()
         lines = [
+            "# HELP aw_up 1 if the AgentWorkbench process is running",
+            "# TYPE aw_up gauge",
+            "aw_up 1",
             "# HELP aw_tasks Tasks known to this process",
             "# TYPE aw_tasks gauge",
-            f"aw_tasks {len(self.states)}",
-            f"aw_tasks_completed {statuses.count('completed')}",
-            f"aw_tasks_running {statuses.count('running')}",
-            f"aw_tasks_failed {statuses.count('failed')}",
-            f"aw_tokens_used {sum(s.tokens_used for s in self.states.values())}",
-            f"aw_steps {sum(s.steps for s in self.states.values())}",
-            f"aw_events {totals['events']}",
-            f"aw_event_write_failures {writer['failures']}",
-            f"aw_event_write_failures_consecutive {writer['consecutive_failures']}",
-            f"aw_event_write_retries {writer['retries']}",
-            f"aw_events_dropped {writer['dropped']}",
-            f"aw_llm_calls {self._c.llm_metrics.summary()['calls']}",
+            f"aw_tasks {len(states)}",
+            "# HELP aw_tasks_by_status Tasks by lifecycle status",
+            "# TYPE aw_tasks_by_status gauge",
         ]
+        lines.extend(
+            f'aw_tasks_by_status{{status="{status.value}"}} {statuses.count(status.value)}'
+            for status in TaskStatus
+        )
+        lines.extend(
+            [
+                "# HELP aw_tasks_completed Completed tasks (compat gauge)",
+                "# TYPE aw_tasks_completed gauge",
+                f"aw_tasks_completed {statuses.count('completed')}",
+                "# HELP aw_tasks_running Running tasks (compat gauge)",
+                "# TYPE aw_tasks_running gauge",
+                f"aw_tasks_running {statuses.count('running')}",
+                "# HELP aw_tasks_failed Failed tasks (compat gauge)",
+                "# TYPE aw_tasks_failed gauge",
+                f"aw_tasks_failed {statuses.count('failed')}",
+                "# HELP aw_tokens_used Total tokens recorded on task states",
+                "# TYPE aw_tokens_used counter",
+                f"aw_tokens_used {sum(s.tokens_used for s in states)}",
+                "# HELP aw_steps Total agent steps recorded on task states",
+                "# TYPE aw_steps counter",
+                f"aw_steps {sum(s.steps for s in states)}",
+                "# HELP aw_events Total events published",
+                "# TYPE aw_events counter",
+                f"aw_events {totals['events']}",
+                "# HELP aw_event_write_failures Total event persistence failures",
+                "# TYPE aw_event_write_failures counter",
+                f"aw_event_write_failures {writer['failures']}",
+                "# HELP aw_event_write_failures_consecutive Consecutive persistence failures",
+                "# TYPE aw_event_write_failures_consecutive gauge",
+                f"aw_event_write_failures_consecutive {writer['consecutive_failures']}",
+                "# HELP aw_event_write_retries Event persistence retries",
+                "# TYPE aw_event_write_retries counter",
+                f"aw_event_write_retries {writer['retries']}",
+                "# HELP aw_events_dropped Events dropped from write queue",
+                "# TYPE aw_events_dropped counter",
+                f"aw_events_dropped {writer['dropped']}",
+                "# HELP aw_sse_connections Active event stream subscriptions",
+                "# TYPE aw_sse_connections gauge",
+                f"aw_sse_connections {self.bus.active_subscribers()}",
+                "# HELP aw_tasks_queued Tasks waiting for a global concurrency slot",
+                "# TYPE aw_tasks_queued gauge",
+                f"aw_tasks_queued {len(self._queued)}",
+                "# HELP aw_task_queue_wait_seconds_sum Total time tasks waited in queue",
+                "# TYPE aw_task_queue_wait_seconds_sum counter",
+                f"aw_task_queue_wait_seconds_sum {round(self._queue_wait_total_s, 6)}",
+                "# HELP aw_task_queue_wait_seconds_count Tasks that passed the queue",
+                "# TYPE aw_task_queue_wait_seconds_count counter",
+                f"aw_task_queue_wait_seconds_count {self._queue_wait_count}",
+                "# HELP aw_task_queue_wait_seconds_avg Average queue wait time in seconds",
+                "# TYPE aw_task_queue_wait_seconds_avg gauge",
+                "aw_task_queue_wait_seconds_avg "
+                + str(
+                    round(self._queue_wait_total_s / self._queue_wait_count, 6)
+                    if self._queue_wait_count
+                    else 0.0
+                ),
+                "# HELP aw_approvals_pending Pending high-risk approval requests",
+                "# TYPE aw_approvals_pending gauge",
+                f"aw_approvals_pending {self._c.gate.pending_count()}",
+                "# HELP aw_approvals_timed_out_total Approval requests that timed out",
+                "# TYPE aw_approvals_timed_out_total counter",
+                f"aw_approvals_timed_out_total {totals['approval_timeout']}",
+                "# HELP aw_budget_exceeded_total Task budget exceeded occurrences",
+                "# TYPE aw_budget_exceeded_total counter",
+                f"aw_budget_exceeded_total {totals['budget_exceeded']}",
+                "# HELP aw_llm_calls Total LLM calls",
+                "# TYPE aw_llm_calls counter",
+                f"aw_llm_calls {llm['calls']}",
+                "# HELP aw_llm_tokens_total Total LLM tokens",
+                "# TYPE aw_llm_tokens_total counter",
+                f"aw_llm_tokens_total {llm['tokens']}",
+                "# HELP aw_llm_input_tokens_total Total LLM input tokens",
+                "# TYPE aw_llm_input_tokens_total counter",
+                f"aw_llm_input_tokens_total {llm['input_tokens']}",
+                "# HELP aw_llm_output_tokens_total Total LLM output tokens",
+                "# TYPE aw_llm_output_tokens_total counter",
+                f"aw_llm_output_tokens_total {llm['output_tokens']}",
+                "# HELP aw_llm_estimated_cost Estimated LLM cost since process start",
+                "# TYPE aw_llm_estimated_cost gauge",
+                f"aw_llm_estimated_cost {llm['cost_estimate']}",
+            ]
+        )
+        if models:
+            lines.extend(
+                [
+                    "# HELP aw_llm_model_calls Total LLM calls by model",
+                    "# TYPE aw_llm_model_calls counter",
+                ]
+            )
+            for model, slot in models.items():
+                lines.append(f'aw_llm_model_calls{{model="{_prom_label(model)}"}} {slot["calls"]}')
+            lines.extend(
+                [
+                    "# HELP aw_llm_model_tokens_total Total LLM tokens by model",
+                    "# TYPE aw_llm_model_tokens_total counter",
+                ]
+            )
+            for model, slot in models.items():
+                lines.append(
+                    f'aw_llm_model_tokens_total{{model="{_prom_label(model)}"}} {slot["tokens"]}'
+                )
+            lines.extend(
+                [
+                    "# HELP aw_llm_model_duration_seconds_sum Total LLM call duration by model",
+                    "# TYPE aw_llm_model_duration_seconds_sum counter",
+                    "# HELP aw_llm_model_duration_seconds_count LLM call count by model",
+                    "# TYPE aw_llm_model_duration_seconds_count counter",
+                ]
+            )
+            for model, slot in models.items():
+                escaped = _prom_label(model)
+                lines.append(
+                    f'aw_llm_model_duration_seconds_sum{{model="{escaped}"}} '
+                    f"{round(slot['total_ms'] / 1000, 6)}"
+                )
+                lines.append(
+                    f'aw_llm_model_duration_seconds_count{{model="{escaped}"}} {slot["calls"]}'
+                )
+        lines.extend(
+            [
+                "# HELP aw_process_memory_bytes Resident memory of this process in bytes",
+                "# TYPE aw_process_memory_bytes gauge",
+                f"aw_process_memory_bytes {process_memory_bytes()}",
+                "# HELP aw_process_uptime_seconds Seconds since process start",
+                "# TYPE aw_process_uptime_seconds gauge",
+                f"aw_process_uptime_seconds {round(time.monotonic() - self._c.started_at, 3)}",
+            ]
+        )
+        lines.extend(self._c.http_metrics.render())
         return "\n".join(lines) + "\n"
