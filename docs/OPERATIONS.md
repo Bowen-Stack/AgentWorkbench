@@ -68,7 +68,8 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_BUDGET_RESERVATION_TOKENS | 1000 | ≥1 | 在途模型调用 token 预占估计（不超过剩余预算，结算多退少补） |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_MAX_CONCURRENT_TASKS | 4 | ≥1 | 全局同时运行的任务上限，超出在信号量上排队 |
-| AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复的单 IP 每分钟上限，超出 429 + Retry-After |
+| AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复的单 IP 每分钟上限，超出 429 + Retry-After（先鉴权再限流） |
+| AW_TRUSTED_PROXIES | "" | 逗号分隔 IP/CIDR | 可信反向代理列表；默认空=始终按 TCP 对端地址计数，不信任 X-Forwarded-For；仅当对端属于列表时取 XFF 右侧首个非可信地址 |
 | AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
 | AW_APPROVAL_TIMEOUT_ACTION | fail | fail\|reject | reject=超时跳过该次调用继续任务 |
 | AW_REVIEW_MAX_ROUNDS | 2 | ≥1 | 评审轮数 |
@@ -94,9 +95,13 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_HISTORY_MAX_TASKS | 512 | ≥1 | 总线保留事件窗口的任务数上限（超出按 LRU 驱逐，回放走 EventStore） |
 | AW_SSE_QUEUE_SIZE | 256 | ≥1 | SSE 订阅队列上限，溢出丢最旧 |
 | AW_RETENTION_DAYS | 30 | ≥1 | 终态任务与产物保留天数（周期 gc 清理，应用启动后延迟 1 分钟首跑，之后每小时） |
+| AW_TRACE_MAX_BYTES | 10485760 | ≥0 | 单个 `trace.jsonl` 字节上限；超过后轮转为 `trace.jsonl.1`（只保留 1 个备份），0=不轮转 |
+| AW_REPLAY_RETENTION_DAYS | 30 | ≥1 | LLM 录制回放文件保留天数；周期 gc 按记录 `ts` 清理超期行（无 `ts` 的旧记录保留） |
 | AW_MEMORY_MAX_ITEMS | 500 | ≥1 | 长期记忆单命名空间条数上限，超出淘汰最旧（当前应用为单共享命名空间，无用户体系） |
 | AW_MEMORY_TTL_DAYS | 90 | ≥1 | 长期记忆条目存活天数，过期不参与检索 |
-| AW_COST_PER_1K_TOKENS | 0.0 | ≥0 | 成本估算单价（0=不估算） |
+| AW_COST_PER_1K_TOKENS | 0.0 | ≥0 | 旧版统一成本估算单价（未配置输入/输出分项单价时使用，0=不估算） |
+| AW_COST_INPUT_PER_1K_TOKENS | 0.0 | ≥0 | 输入 token 每 1k 单价；与输出单价任一 >0 时启用分项计费 |
+| AW_COST_OUTPUT_PER_1K_TOKENS | 0.0 | ≥0 | 输出 token 每 1k 单价；与输入单价任一 >0 时启用分项计费 |
 | AW_API_HOST | 127.0.0.1 | | 绑定地址；非回环必须配 AW_API_KEY |
 | AW_API_PORT | 8000 | 1–65535 | |
 | AW_API_KEY | None | SecretStr | 配置后 /api/* 需 X-API-Key 或 Bearer；非回环绑定必填；单密钥，无多用户 |
@@ -104,6 +109,7 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_LOG_LEVEL | INFO | | 日志级别 |
 | AW_OTEL_ENABLED | false | bool | OTel 追踪开关 |
 | AW_OTEL_ENDPOINT | None | URL | OTLP HTTP 导出端点 |
+| AW_OTEL_SAMPLE_RATIO | 1.0 | 0~1 | 追踪采样率（TraceIdRatioBased，父级采样优先） |
 | AW_ENV_FILE | — | 路径（meta） | CLI --env-file 内部使用，非 Settings 字段 |
 
 已删除的死配置：`AW_BROWSER_ALLOW_CLICK`、`AW_LLMFUSE_ENABLED`（P0 FUNC-06）；`AW_TRACE_RETENTION_DAYS`（C-H-004：从未接入生产清理，误设会在 extra=forbid 下报错提醒清理）。
@@ -113,22 +119,39 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 - 开发机双进程：uvicorn + vite dev（代理 /api）。
 - 单镜像（HYG-03）：`docker build -t agent-workbench .`。镜像构建包含前端构建、Python 依赖安装、
   Chromium 及其系统依赖安装（构建期需要联网下载约 300MB 浏览器文件；若基础镜像缺少 `libatomic1` 会先安装）。
+  构建期安装的工具固定版本（`pip==26.3.1`、`setuptools==84.2.1`、`uv==0.13.17`）；`uv export` 从 `uv.lock`
+  导出带哈希的依赖清单，`pip install --require-hashes` 在安装时校验每个包的哈希（前端 `npm ci` 同样校验
+  `package-lock.json` 的完整性哈希）。基础镜像按 digest 固定，依赖更新由 Dependabot 覆盖 pip / npm /
+  GitHub Actions / Dockerfile / Compose。
   镜像内 `AW_API_HOST=0.0.0.0` 与 uvicorn CMD 一致，因此**必须提供 `AW_API_KEY`**（见 C-G-001）；不设置会拒绝启动。
   同时对外绑定默认拒绝「无 LLM key 启动」：必须提供 `AW_LLM_API_KEY` + `AW_LLM_BASE_URL`，
   或在明确接受离线脚本响应时显式设置 `AW_ALLOW_MOCK=true`。
-- Compose（推荐）：`AW_API_KEY=... docker compose -f ops/docker-compose.yml up -d`。
+- Compose（推荐，完整启动步骤）：
+  1. 如需通过镜像站拉取沙箱镜像（无法直连 Docker Hub 时），在仓库根目录执行 `cp ops/.env.example ops/.env`，
+     在 `ops/.env` 中设置 `AW_SANDBOX_REGISTRY_MIRROR=https://…`。`ops/.env` 是 Compose 的项目级环境文件
+     （项目目录为 `ops`，Compose 会自动加载，无需导出到 shell），已被 `.gitignore` 忽略、不会提交；
+     该变量只注入 `sandbox-daemon`，**不会传给 `app` 应用进程**。不要把它写进 `ops/env/local.env`
+     ——那是应用配置，本地 `agent-workbench serve` 会因未知 `AW_*` 配置项拒绝启动。
+  2. 执行 `AW_API_KEY=<密钥> docker compose -f ops/docker-compose.yml up -d`（如果从其他目录调用或使用自定义
+     环境文件，可显式加 `--env-file ops/.env`）。
+  3. 等待 `sandbox-image` 预下载成功、`app` 启动并就绪：`docker compose -f ops/docker-compose.yml ps`，
+     访问 `/readyz` 返回 200 后使用。若镜像拉取失败，`sandbox-image` 以非零退出，`app` 不会启动；
+     检查 `docker compose -f ops/docker-compose.yml logs sandbox-image`，补好 `ops/.env` 中的镜像源后重试。
+  4. 停止：`docker compose -f ops/docker-compose.yml down`（保留数据卷；不要加 `-v`，除非确认要清空数据）。
 - **沙箱镜像默认预下载**：`sandbox-image` 服务不再使用可选 profile，`docker compose up` 默认会先启动它，
   通过内部 `tcp://sandbox-daemon:2375` 拉取 `${AW_SANDBOX_IMAGE:-python:3.12-slim}`；`app` 通过
   `depends_on: sandbox-image: condition: service_completed_successfully` 等待拉取成功后再启动。
-  拉取失败时该容器以非零退出，`app` 不会在缺失镜像的 daemon 上启动。
+  拉取失败时该容器以非零退出，`app` 不会在缺失镜像的 daemon 上启动。启动前可用
+  `AW_API_KEY=dummy docker compose -f ops/docker-compose.yml config -q` 校验编排与环境文件。
 - **真实浏览器默认开启**：compose 中 `AW_BROWSER_MODE` 默认为 `playwright`、`AW_BROWSER_HEADLESS` 默认为 `true`，
   使用镜像内置 Chromium；本地直接运行（不经 compose）默认仍为 `fake`，可用 `AW_BROWSER_MODE=playwright` 切换。
 - **编排与网络**：`sandbox-daemon`（rootless dind，仅内部 `aw-sandbox` 网络可达，不发布端口），
   app 保持非 root 且不挂载宿主机 Docker socket；沙箱代码/产物经 put_archive/get_archive 传输。
   `AW_SANDBOX_IMAGE` 同时约束 app 与预热/预下载服务；生产建议固定 digest。
-  rootless daemon 不继承宿主机 Docker 的 registry mirror；如部署网络需要镜像站，可在
-  `docker compose up` 时显式设置 Compose 专用 `AW_SANDBOX_REGISTRY_MIRROR=https://…/`。
-  它不是应用 `Settings` 字段，不应写入应用 env 文件；默认不配置任何第三方镜像站。
+  rootless daemon 不继承宿主机 Docker 的 registry mirror；如部署网络需要镜像站，请写入 `ops/.env`
+  （见上方步骤与 `ops/.env.example`）或通过 shell/`--env-file` 提供 Compose 专用
+  `AW_SANDBOX_REGISTRY_MIRROR=https://…/`。它不是应用 `Settings` 字段，只传给 `sandbox-daemon`，
+  不应写入 `ops/env/local.env` 等应用 env 文件；默认不配置任何第三方镜像站。
 - **应用镜像标签**：`image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.2}` 与 `pyproject.toml` 版本保持一致。
 - **资源与日志上限**：
 
@@ -142,16 +165,24 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
   调整并发（`AW_MAX_CONCURRENT_TASKS`）或沙箱内存时，需保证 `daemon` 限额大于并发沙箱内存之和加 daemon 自身开销。
 - 常用命令收纳于 Makefile（install/dev/test/lint/format/typecheck/coverage/e2e/size/build/image/eval/probes）；
   Node 版本见 `.nvmrc`。
-- 校验编排文件（不启动服务）：`AW_API_KEY=dummy docker compose -f ops/docker-compose.yml config -q`。
+- 校验编排文件（不启动服务）：`AW_API_KEY=dummy docker compose -f ops/docker-compose.yml config -q`
+  （会同时加载可选的 `ops/.env`，但不会启动容器）。
 
 ## 6. 备份与恢复
 
 当前是单实例 + SQLite 架构，数据都在 `artifacts/`（compose 中挂载到命名卷 `aw-artifacts`，默认卷名形如
 `ops_aw-artifacts`，以 `docker volume ls` 为准）与磁盘产物目录中，包含：
 
-- `workbench.db`（任务、事件、审批、长期记忆；WAL 模式，运行时伴随 `-wal` / `-shm`）；
+- `workbench.db`（任务、事件、审批；WAL 模式，运行时伴随 `-wal` / `-shm`。长期记忆在独立的 `longterm_memory.db`，同样使用 WAL）；
 - `checkpoints.db`（任务 checkpoint）；
-- `{task_id}/trace.jsonl`、`{task_id}/research/`、`{task_id}/report/` 等任务产物与报告版本。
+- `longterm_memory.db`（长期记忆条目，与 `workbench.db` 同目录）；
+- `llm_replay.jsonl`（若启用 `AW_LLM_MODE=record` 的录制回放文件）；
+- `{task_id}/trace.jsonl`（及轮转备份 `trace.jsonl.1`）、`{task_id}/research/`、`{task_id}/report/` 等任务产物与报告版本。
+
+**SQLite 一致性**：`workbench.db`、`checkpoints.db`、`longterm_memory.db` 均为 WAL 模式，冷备时必须把
+`.db`、`.db-wal`、`.db-shm` 作为一组一起备份；不要在数据库写入过程中只复制 `.db` 主文件。
+**产物目录**：`{task_id}/` 目录与数据库行分开存储，备份/恢复必须把 SQLite 文件与任务产物目录一起处理，
+只恢复数据库会缺少报告与产物文件。
 
 **建议的冷备份（一致性好）**：先停止 `app`，再打包数据卷，最后启动。SQLite 的 WAL 文件必须与主库一起快照，
 不要只复制 `.db` 文件而漏掉 `-wal`。
@@ -179,8 +210,10 @@ docker compose -f ops/docker-compose.yml start app
 说明：
 
 - `sandbox-daemon` 的数据卷只缓存沙箱镜像，丢失后重新执行 `sandbox-image` 预下载即可，不需要备份；
-- 手动删除单个终态任务会清除数据库行与内存状态，但任务产物目录保留到周期 gc；因此**只恢复数据库会缺少产物**，需要整卷一起备份/恢复；
-- `AW_RETENTION_DAYS`（默认 30 天）的周期 gc 会删除超期终态任务的数据库记录与对应 `{task_id}/` 目录；长期记忆条目由 `AW_MEMORY_MAX_ITEMS` / `AW_MEMORY_TTL_DAYS` 独立治理；
+- 删除单个终态/中断/待启动任务会同时清理任务/事件/审批/checkpoint 行、`{task_id}/` 产物目录、关联长期记忆与内存状态；
+- 周期 gc 按 `AW_RETENTION_DAYS`（默认 30 天）删除超期终态任务的数据库记录与产物目录，并清理无任务记录的孤儿产物目录、
+  过期长期记忆与超过 `AW_REPLAY_RETENTION_DAYS` 的回放记录；因此**只恢复数据库会缺少产物**，需要整卷一起备份/恢复；
+- 恢复后先检查 `/readyz` 与任务/记忆列表；建议定期在隔离实例演练一次完整恢复（停止 → 替换卷内容 → 启动 → 校验任务报告与 `trace.jsonl`）；
 - 目前没有内置在线热备命令，也没有导出/导入 API；备份由运维在应用停止窗口执行。
 
 ## 7. 日志保留
@@ -188,12 +221,93 @@ docker compose -f ops/docker-compose.yml start app
 - `app` 与 `sandbox-daemon` 的容器日志使用 `json-file` 驱动，单文件上限 10MB、最多 3 个（约 30MB/服务）；
   `sandbox-image` 为 5MB × 2。超过后 Docker 自动轮转，避免日志无限写满磁盘。
 - 应用使用 structlog 写结构化日志到容器 stdout/stderr；启动日志只打印数据目录名与运行模式，不打印 API key。
+  所有结构化日志与标准库 logging 都经过统一敏感字段过滤（凭据键名整体掩码、字符串里的密钥形态掩码），
+  异常只记录类型与脱敏后的摘要（不输出完整堆栈）；每个 HTTP 请求日志带 `request_id`（同时写入响应头 `X-Request-ID`）。
+- MCP stdio 子进程的 stdout 是第三方数据：解码失败时只记录行长度，不记录内容。
 - 本地 `scripts/start-dev.ps1` 启动的进程日志与 pid 写入仓库 `logs/`（已 gitignore），不自动轮转，长期开发使用请手动清理。
-- 事件/轨迹不是日志：`{task_id}/trace.jsonl` 与事件表是审计数据，大小不受日志轮转约束；当前没有单文件大小上限，
-  随 `AW_RETENTION_DAYS` 定期清理；如需限制磁盘占用，请缩短 `AW_RETENTION_DAYS` 并在宿主机监控 `artifacts` 卷用量。
-- OpenTelemetry 追踪可通过 `AW_OTEL_ENABLED` / `AW_OTEL_ENDPOINT` 导出，是否保留由外部追踪后端决定。
+- 事件/轨迹不是日志：`{task_id}/trace.jsonl` 与事件表是审计数据。单个 `trace.jsonl` 超过 `AW_TRACE_MAX_BYTES`
+  （默认 10MB，0=关闭）后轮转为 `trace.jsonl.1`（只保留 1 个备份），避免单文件无限增长；超期任务由
+  `AW_RETENTION_DAYS` 周期 gc 清理，可在宿主机监控 `artifacts` 卷用量。
+- 录制回放文件（`AW_LLM_REPLAY_FILE`）记录带 `ts` 时间戳，由周期 gc 按 `AW_REPLAY_RETENTION_DAYS`（默认 30 天）
+  清理超期记录；没有 `ts` 的旧记录保留不动。没有 `ts` 的历史 fixture 需要人工归档。
+- OpenTelemetry 追踪可通过 `AW_OTEL_ENABLED` / `AW_OTEL_ENDPOINT` 导出，采样率由 `AW_OTEL_SAMPLE_RATIO`（0~1）
+  控制；进程关闭时先 `force_flush` 再 `shutdown`，尽量发出批量导出器中未发送的 span。具体保留期由外部追踪后端决定。
 
-## 8. 生产部署安全基线
+### 7.1 数据保留速查
+
+| 数据 | 清理/保留策略 | 配置/入口 |
+|---|---|---|
+| 任务行、事件行、checkpoint、任务产物目录 | 终态任务超期由周期 gc 删除；删除单个任务时立即清理 | `AW_RETENTION_DAYS`、`DELETE /api/v1/tasks/{id}`、`POST /api/v1/admin/gc` |
+| `trace.jsonl` | 超过大小上限轮转为 `trace.jsonl.1`；随任务保留期删除 | `AW_TRACE_MAX_BYTES`、`AW_RETENTION_DAYS` |
+| 长期记忆 | 容量上限淘汰最旧、TTL 过期不参与检索、周期 gc 物理清理；仅评审通过的任务写入；用户可逐条删除或清空全部 | `AW_MEMORY_MAX_ITEMS`、`AW_MEMORY_TTL_DAYS`、`GET/DELETE /api/v1/memories`、前端「长期记忆」页面 |
+| 录制回放文件 | 周期 gc 按记录 `ts` 清理超期条目 | `AW_REPLAY_RETENTION_DAYS` |
+| 容器日志 | Docker `json-file` 10MB × 3 / 5MB × 2 自动轮转 | `ops/docker-compose.yml` |
+| 追踪数据 | 由外部追踪后端按自身策略保留 | `AW_OTEL_*` |
+
+## 8. 监控与告警
+
+### 8.1 指标接口
+
+- `GET /metrics` 输出 Prometheus 文本格式（配置 `AW_API_KEY` 时与 `/api/*` 一样需要认证，可用 `X-API-Key` 或
+  `Authorization: Bearer`，或在反向代理层放行内网抓取）。
+- 主要指标：
+  - HTTP：`aw_http_requests_total{method,path,status}`、`aw_http_request_errors_total{status}`、
+    `aw_http_error_ratio`、`aw_http_request_duration_seconds`（histogram，按秒分桶）；
+  - 任务与队列：`aw_tasks`、`aw_tasks_by_status{status}`、`aw_tasks_queued`、
+    `aw_task_queue_wait_seconds_sum/count/avg`；
+  - 事件流与写入：`aw_sse_connections`（当前事件流连接数）、`aw_events`、`aw_event_write_failures`、
+    `aw_event_write_failures_consecutive`、`aw_event_write_retries`、`aw_events_dropped`；
+  - 审批与预算：`aw_approvals_pending`、`aw_approvals_timed_out_total`、`aw_budget_exceeded_total`；
+  - 模型调用：`aw_llm_calls`、`aw_llm_tokens_total`、`aw_llm_input_tokens_total`、
+    `aw_llm_output_tokens_total`、`aw_llm_estimated_cost`，以及按模型的
+    `aw_llm_model_calls{model}`、`aw_llm_model_tokens_total{model}`、
+    `aw_llm_model_duration_seconds_sum/count{model}`；
+  - 进程：`aw_up`、`aw_process_memory_bytes`、`aw_process_uptime_seconds`。
+- 估算费用：`AW_COST_INPUT_PER_1K_TOKENS` 与 `AW_COST_OUTPUT_PER_1K_TOKENS` 分别配置输入/输出 token 单价；
+  任一大于 0 时按输入、输出 token 分项计费（供应商未返回拆分时按总量与输出单价保守估算）。未配置分项单价时
+  回退到旧的 `AW_COST_PER_1K_TOKENS` 统一单价；全为 0 时费用恒为 0。`/api/v1/stats` 的 `cost_estimate`、
+  `llm.by_model[*].cost_estimate` 与 `aw_llm_estimated_cost` 口径一致。
+
+### 8.2 Prometheus 抓取与告警规则
+
+仓库提供可直接加载的告警规则文件 `ops/alerts.yml`（`groups` + `rules` 标准格式），覆盖：
+
+| 告警 | 触发条件（默认阈值，可调） |
+|---|---|
+| `AgentWorkbenchDown` | 抓取目标不可用或 `aw_up == 0` 持续 1 分钟 |
+| `AgentWorkbenchHighServerErrorRate` / `HighClientErrorRate` | 5xx 比例 > 5%（5 分钟）/ 4xx 比例 > 50%（10 分钟） |
+| `AgentWorkbenchTaskBacklog` | 排队任务 > 5 或待启动任务 > 20 持续 10 分钟 |
+| `AgentWorkbenchApprovalTimeout` | 10 分钟内出现审批超时 |
+| `AgentWorkbenchBudgetExceeded` / `AgentWorkbenchCostSpike` | 15 分钟内出现预算超限 / 估算费用超过阈值（默认 10，按实际单价调整） |
+| `AgentWorkbenchEventWriteFailures` / `ConsecutiveWriteFailures` | 5 分钟内有事件写入失败 / 连续失败 > 10 |
+
+抓取配置示例（密钥放到 `authorization` 或用 `x-api-key` header；不要把密钥写进仓库）：
+
+```yaml
+scrape_configs:
+  - job_name: agentworkbench
+    metrics_path: /metrics
+    authorization:
+      credentials_file: /etc/prometheus/aw-api-key
+    static_configs:
+      - targets: ["127.0.0.1:8000"]
+
+rule_files:
+  - /etc/prometheus/alerts.yml   # 复制仓库 ops/alerts.yml
+```
+
+规则中的指标名与 `/metrics` 实际导出一致（测试 `test_metrics_cover_http_queue_approvals_budget_models_and_process`
+会校验）；阈值请结合真实流量调整，费用告警只有在配置了单价时才有意义。
+
+### 8.3 追踪与日志关联
+
+- 开启 `AW_OTEL_ENABLED=true` 后，LLM 与工具调用生成 span；`AW_OTEL_ENDPOINT` 配置 OTLP HTTP 导出，未配置时输出到控制台。
+- `AW_OTEL_SAMPLE_RATIO`（0~1，默认 1.0）使用 `ParentBased(TraceIdRatioBased)` 采样；高流量环境可降低采样率。
+- 应用关闭时按 `force_flush` → `shutdown` 顺序关闭 provider，减少未发送 span 丢失。
+- 每个 HTTP 请求绑定 `request_id`（取请求头 `X-Request-ID` 或生成 UUID），响应头回写 `X-Request-ID`，同请求内的
+  结构化日志都带该字段，便于把访问日志、错误日志与追踪关联起来。
+
+## 9. 生产部署安全基线
 
 | 项 | 要求 | 原因 / 配置 |
 |---|---|---|
@@ -206,10 +320,12 @@ docker compose -f ops/docker-compose.yml start app
 | 网络暴露 | 宿主机仅发布到 `127.0.0.1:8000`，由反向代理终止 TLS 并转发；显式配置 `AW_EXTRA_TRUSTED_HOSTS`（如代理域名） | 应用自身不做账号体系与 TLS；`TrustedHostMiddleware` 默认只信任绑定地址/localhost/127.0.0.1 |
 | 资源与日志 | 保持 compose 中的 mem/CPU/pids 上限与日志轮转 | 防止单实例被并发任务或大日志拖垮 |
 | 数据备份 | 定期按第 6 节冷备 `aw-artifacts` 卷并演练恢复 | SQLite 单实例数据无内置副本 |
-| 数据保留 | 设置 `AW_RETENTION_DAYS`（默认 30），按合规要求调整 | 周期 gc 清理超期终态任务与产物 |
+| 数据保留 | 设置 `AW_RETENTION_DAYS`、`AW_TRACE_MAX_BYTES`、`AW_REPLAY_RETENTION_DAYS`，按合规要求调整 | 周期 gc 清理超期终态任务/产物/记忆/回放记录；trace 按大小轮转 |
+| 限流与代理 | 反向代理后按需设置 `AW_TRUSTED_PROXIES`（代理 IP/CIDR）；默认不信任 `X-Forwarded-For` | 先鉴权再限流；仅可信代理解析真实客户端地址 |
+| 监控告警 | 抓取 `/metrics` 并加载 `ops/alerts.yml`；配置费用单价以启用费用告警 | 见第 8 节 |
 | 单实例 | 只运行一个 `app` 副本 | 任务表/总线在进程内存中，SQLite 单写者；多副本会出现状态不一致 |
 
-## 9. 排障
+## 10. 排障
 
 | 现象 | 原因与处置 |
 |---|---|
@@ -221,7 +337,7 @@ docker compose -f ops/docker-compose.yml start app
 | 任务一直 running（旧版本） | P0 前 REL-01 缺陷；现在任何异常都落终态，看 task.failed 的 error |
 | 浏览器工具报 UrlBlockedError | URL 策略拦截：非 http/https、内网/保留地址、端口不在 `AW_BROWSER_ALLOWED_PORTS`、或不在 `AW_BROWSER_DOMAIN_ALLOWLIST`；见 SECURITY.md L2 |
 | 浏览器启动失败（playwright 模式） | 确认 `AW_BROWSER_MODE=playwright` 时 Chromium 已安装：本地执行 `python -m playwright install --with-deps chromium`；镜像内 `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright` 已内置；以 `awb` 用户运行时需 `/ms-playwright` 可读 |
-| 沙箱执行失败：镜像不存在或下载失败 | 观察 `docker compose -f ops/docker-compose.yml logs sandbox-image`（拉取命令的退出码与报错）：检查 `AW_SANDBOX_IMAGE` 拼写、registry 网络或 `AW_SANDBOX_REGISTRY_MIRROR`；重新执行 `docker compose -f ops/docker-compose.yml run --rm sandbox-image` 验证；必要时手动 `docker compose -f ops/docker-compose.yml up sandbox-image`。**当前后端把 `ImageNotFound`/拉取失败与 daemon 不可用都统一映射为 `Docker sandbox is unavailable`，若需从错误文案直接区分需要后端按异常类型拆分（已列入后端配合事项）** |
+| 沙箱执行失败：镜像不存在或下载失败 | 观察 `docker compose -f ops/docker-compose.yml logs sandbox-image`（拉取命令的退出码与报错）：检查 `AW_SANDBOX_IMAGE` 拼写、registry 网络或 `ops/.env` 中的 `AW_SANDBOX_REGISTRY_MIRROR`（示例见 `ops/.env.example`；不要写进 `ops/env/local.env`）；重新执行 `docker compose -f ops/docker-compose.yml run --rm sandbox-image` 验证；必要时手动 `docker compose -f ops/docker-compose.yml up sandbox-image`。**当前后端把 `ImageNotFound`/拉取失败与 daemon 不可用都统一映射为 `Docker sandbox is unavailable`，若需从错误文案直接区分需要后端按异常类型拆分（已列入后端配合事项）** |
 | 沙箱执行失败：沙箱服务不可用 | 检查 `docker compose ps sandbox-daemon` 是否 healthy、`docker compose logs sandbox-daemon` 是否有 rootlesskit/dockerd 报错；确认 app 容器内 `DOCKER_HOST=tcp://sandbox-daemon:2375` 可达且未手动停止 daemon。同样需要后端区分错误文案时对照上述日志判断 |
 | CI docker 用例 ImageNotFound | runner 需预拉 `python:3.12-slim`（ci.yml 已含 pull 步骤） |
 | 报告页提示「报告尚未生成」 | 任务未完成或报告未定稿（后端返回 404）；等待任务完成或在任务详情页续跑 |

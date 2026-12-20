@@ -9,11 +9,11 @@
 
 | 范围 | 命令 | 结果 |
 |---|---|---|
-| 后端全量 + 覆盖率 | `.venv/Scripts/python.exe -m pytest backend/tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85` | 536 passed, 1 skipped，总覆盖率 89.30%（65.1s） |
+| 后端全量 + 覆盖率 | `.venv/Scripts/python.exe -m pytest backend/tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85` | 609 passed, 1 skipped，总覆盖率 89.75%（约 86s；core 99.54%、security 95.39%） |
 | 静态检查 | `.venv/Scripts/python.exe -m ruff check src backend/tests` | All checks passed |
-| 严格类型检查 | `.venv/Scripts/python.exe -m mypy --strict src/agent_workbench` | Success: no issues found in 92 source files |
-| 前端单元测试 | `cd frontend && npm run test` | 13 files / 137 tests passed（约 4.6s） |
-| 前端 E2E + 无障碍 | `cd frontend && npx playwright test` | 8 passed（15.4s；独立端口 18080/15173、临时数据目录、MockProvider、假浏览器） |
+| 严格类型检查 | `.venv/Scripts/python.exe -m mypy --strict src/agent_workbench` | Success: no issues found in 95 source files |
+| 前端单元测试 | `cd frontend && npm run test` | 14 files / 169 tests passed |
+| 前端 E2E + 无障碍 | `cd frontend && npx playwright test` | 12 passed（约 33s；独立端口 18080/15173、临时数据目录、MockProvider、假浏览器；含移动端任务详情无横向溢出） |
 | 镜像构建 | `docker build -t agentworkbench:verify .` | 构建成功；容器内以 uid 10001 启动 Chromium 并渲染成功（`PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`） |
 | Compose 校验 | `AW_API_KEY=dummy docker compose -f ops/docker-compose.yml config -q` | 通过（仅校验，未启动本机服务） |
 | 真模型对照 | `python -m agent_workbench.eval --compare`（deepseek-chat） | native `taskSuccess` 10/12、json 4/12；`runErrors` 为空；详见 `docs/EVAL.md` §3.4 |
@@ -34,13 +34,13 @@
 ## 3. 本地最小验证步骤
 
 ```powershell
-.venv\Scripts\python.exe -m pytest backend\tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85   # 536 passed, 1 skipped，约 65s
+.venv\Scripts\python.exe -m pytest backend\tests -q --cov=agent_workbench --cov-report=json:coverage.json --cov-fail-under=85   # 609 passed, 1 skipped，约 86s
 .venv\Scripts\python.exe -m ruff check src backend\tests
 .venv\Scripts\python.exe -m mypy --strict src\agent_workbench
 
 cd frontend
-npm run test         # 13 files / 137 passed
-npx playwright test  # 8 passed（独立端口 + 临时数据目录；不复用本机 8000 服务）
+npm run test         # 14 files / 169 passed
+npx playwright test  # 12 passed（独立端口 + 临时数据目录；不复用本机 8000 服务）
 
 cd ..
 $env:AW_API_KEY='<local-key>'; $env:AW_IMAGE_TAG='0.1.2'

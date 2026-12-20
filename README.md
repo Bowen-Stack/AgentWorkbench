@@ -18,16 +18,17 @@
 - **自研编排循环**：Supervisor 规划（契约校验 + 回喂重试）→ 按依赖拓扑派发 Researcher / Coder 子任务 → 汇总 → Reviewer 引用回访评审 → 定稿；任何未预期异常都落到终态，不留永久 running 的任务。
 - **工具与边界**：工具返回统一包进 `<untrusted_source>` 再进模型上下文；六层防御覆盖输入清洗、工具白名单、高风险审批（fail-closed）、浏览器只读策略与 Docker 禁网沙箱。对外出站工具参数只做**密钥形态与高熵字符串**的启发式检测（如 `sk-` 密钥、Bearer token、大块高熵 base64、长裸 hex）；**不提供个人信息（PII）识别或掩码**。
 - **可恢复与可回放**：SQLite WAL checkpoint 持久化，真进程硬杀后可 `resume` 不重跑已完成子任务；record/replay 确定性回放；离线冒烟评测作为回归门禁。
-- **运行治理**：任务写接口固定窗口限流（默认 120 次/分钟）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）；长期记忆为单共享命名空间（存储层预留 `user_id` 字段但应用未接入用户体系），默认 500 条上限与 90 天 TTL。
-- **界面反馈**：任务创建后自动开始；模拟模型运行时页面顶部持续提示「脚本生成的演示数据」；任务详情展示中文事件说明、失败/预算原因、待审批提示与倒计时；报告页支持复制/下载 Markdown、下载轨迹，并展示任务目标、质量结论、评审意见与引用列表。
+- **运行治理**：先鉴权再限流（未认证请求不消耗任务限流配额；默认按 TCP 对端地址计数，`AW_TRUSTED_PROXIES` 配置可信代理后才解析 `X-Forwarded-For`）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）、按输入/输出 token 分别配置单价估算费用；长期记忆为单共享命名空间（仅评审通过的任务写入），可在「长期记忆」页面查看/逐条删除/清空全部，默认 500 条上限与 90 天 TTL。
+- **界面反馈**：任务创建后自动开始；模拟模型、录制回放、假浏览器、本地沙箱降级或真实浏览器/沙箱不可用时页面顶部持续提示；任务详情展示中文事件说明、失败/预算原因、待审批提示与倒计时，长任务事件窗口裁剪时保留流式输出片段；报告页支持复制/下载 Markdown、下载轨迹、导出可审计执行步骤，并展示任务目标、质量结论、评审意见与引用列表。
+- **可观测与运维**：`/metrics` 提供 HTTP 请求量/延迟直方图/按状态码错误率、当前 SSE 连接数、排队任务数与平均等待、各状态任务数、待审批与审批超时、预算超限、按模型调用次数/token/耗时、进程内存与运行时间、事件写入失败等指标；`ops/alerts.yml` 为可直接加载的 Prometheus 告警规则；结构化日志与标准库日志统一过滤敏感字段、异常只记类型与脱敏摘要、请求日志带 `request_id`；追踪可配采样率且关闭时刷新未发送 span。
 
 ## 数字（2026-12-20 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
 
 | 指标 | 数值 | 口径 |
 |---|---|---|
-| 后端测试 / 覆盖率 | 536 passed, 1 skipped；覆盖率 89.30% | `pytest --cov=agent_workbench`（离线，约 65 s），门槛 85%；ruff / mypy strict / import-linter 通过 |
-| 前端单元测试 | 137 passed（13 个文件） | `cd frontend && npm test`（Vitest + Testing Library） |
-| 前端端到端 / 无障碍 | 8 passed | `npm run test:e2e`（独立端口与临时数据目录、MockProvider、假浏览器，axe WCAG AA 扫描 0 serious/critical） |
+| 后端测试 / 覆盖率 | 609 passed, 1 skipped；覆盖率 89.75% | `pytest --cov=agent_workbench`（离线，约 1.5 分钟），门槛 85%（core/security ≥95%）；ruff / mypy strict / import-linter 通过 |
+| 前端单元测试 | 169 passed（14 个文件） | `cd frontend && npm test`（Vitest + Testing Library） |
+| 前端端到端 / 无障碍 | 12 passed | `npm run test:e2e`（独立端口与临时数据目录、MockProvider、假浏览器，axe WCAG AA 扫描 0 serious/critical；含移动端任务详情无横向溢出） |
 | 离线冒烟评测 | 5/5 任务通过，quality=passed，引用 1/1–2/2，tokens 450–670，wall 0.01–0.02 s | `python -m agent_workbench.eval`（MockProvider，只证明链路通，不代表模型效果） |
 | 同条件对照（本机复测） | 12 任务单轮：两臂 `task_success` 均 12/12，引用回访 100%（native 36/36、json 31/31）；tokens 183161 vs 194587，steps 58 vs 70 | `--compare`，DashScope qwen-plus；单轮不具统计显著性，方法见 [docs/EVAL.md](docs/EVAL.md) |
 | 跨任务验证（仓库记录） | 24 任务 × 2 轮 × 2 臂 = 96 次，任务级置换检验 | 2026-12-15 记录，本机未重跑；见 [docs/EVAL.md](docs/EVAL.md) |
@@ -159,12 +160,14 @@ docker build -t agent-workbench .
 # 裸 docker run 没有沙箱 daemon 连接，sandbox.run_python 会失败（见下）
 docker run -e AW_API_KEY=... -p 127.0.0.1:8000:8000 agent-workbench
 # 推荐：docker compose（含 rootless 沙箱 daemon 与沙箱镜像预下载；需 AW_API_KEY）
+# 需要镜像站时先 cp ops/.env.example ops/.env 并填写 AW_SANDBOX_REGISTRY_MIRROR
+# （ops/.env 仅 Compose 读取且已被 Git 忽略，不会传给 app 进程，也不要写进 ops/env/local.env）
 AW_API_KEY=... docker compose -f ops/docker-compose.yml up -d
 ```
 
 Compose 默认行为（详见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）：
 
-- 先把沙箱镜像预下载到内部沙箱 daemon（`sandbox-image` 服务默认执行，成功后 `app` 才启动，不再需要 `--profile warmup`）；
+- 先把沙箱镜像预下载到内部沙箱 daemon（`sandbox-image` 服务默认执行，成功后 `app` 才启动，不再需要 `--profile warmup`）；无法直连 Docker Hub 时在 `ops/.env`（示例 `ops/.env.example`）设置 `AW_SANDBOX_REGISTRY_MIRROR`，启动与校验步骤见 `docs/OPERATIONS.md` 第 5 节；
 - `AW_BROWSER_MODE` 默认为 `playwright`（真实浏览器），本地开发直接跑源码时仍为 `fake`；
 - 应用镜像默认标签与 `pyproject.toml` 版本一致（`0.1.2`，可用 `AW_IMAGE_TAG` 覆盖）；
 - 所有服务设置了内存 / CPU / pids 上限与 `json-file` 日志轮转。
@@ -194,7 +197,10 @@ Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；
 | `AW_MAX_STEPS` / `AW_BUDGET_TOKENS` | `20` / `200000` | 单任务步数与 token 预算 |
 | `AW_MAX_CONCURRENT_TASKS` | `4` | 全局同时运行的任务上限，超出的排队 |
 | `AW_RATE_LIMIT_PER_MINUTE` | `120` | 任务写接口（创建 / 启动 / 恢复）每 IP 每分钟请求上限，超限返回 429 + `Retry-After` |
-| `AW_MEMORY_MAX_ITEMS` / `AW_MEMORY_TTL_DAYS` | `500` / `90` | 长期记忆单共享命名空间（当前无用户体系）的条数上限与过期天数 |
+| `AW_TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；默认空=不信任代理头，按 TCP 对端计数 |
+| `AW_COST_INPUT_PER_1K_TOKENS` / `AW_COST_OUTPUT_PER_1K_TOKENS` | `0` / `0` | 输入/输出 token 每 1k 单价，任一 >0 时启用分项费用估算 |
+| `AW_TRACE_MAX_BYTES` / `AW_REPLAY_RETENTION_DAYS` | `10485760` / `30` | `trace.jsonl` 轮转大小上限 / 录制回放文件保留天数 |
+| `AW_MEMORY_MAX_ITEMS` / `AW_MEMORY_TTL_DAYS` | `500` / `90` | 长期记忆单共享命名空间（当前无用户体系）的条数上限与过期天数；另有 `GET/DELETE /api/v1/memories` 与前端页面管理 |
 | `AW_APPROVAL_TIMEOUT_S` / `AW_APPROVAL_TIMEOUT_ACTION` | `300` / `fail` | 审批超时；fail=任务失败，reject=跳过该次调用 |
 | `AW_API_KEY` | 空 | 配置后 /api/* 需携带；非回环绑定必填；单密钥，非多用户认证 |
 | `AW_BROWSER_MODE` | 本地 `fake`；compose `playwright` | `fake`（fixture）/ `playwright`（真实抓取，需 Chromium） |
@@ -217,8 +223,8 @@ python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_
 # 真实任务对照 / 跨任务统计验证 / LangGraph 对照见 docs/EVAL.md（--compare / --cross-task / --langgraph-compare）
 ```
 
-当前基线（2026-12-20 本机实测）：后端 **536 通过 / 1 跳过**（Docker 用例无 daemon 时跳过，CI 中实际执行），覆盖率 89.30%；
-前端 **137 个单元/组件测试**（13 个文件）+ **8 个 e2e 与无障碍测试**；CI 矩阵 ubuntu/windows × Python 3.12/3.13，覆盖率门禁（整体 ≥85%、core/security ≥95%）
+当前基线（2026-12-20 本机实测）：后端 **609 通过 / 1 跳过**（Docker 用例无 daemon 时跳过，CI 中实际执行），覆盖率 89.75%；
+前端 **169 个单元/组件测试**（14 个文件）+ **12 个 e2e 与无障碍测试**；CI 矩阵 ubuntu/windows × Python 3.12/3.13，覆盖率门禁（整体 ≥85%、core/security ≥95%）
 由 `make coverage` 与 CI 执行。端到端测试使用独立端口（默认后端 18080、前端 15173）与临时数据目录，强制 MockProvider 与假浏览器，不复用本机已有服务。
 
 ## 安全模型（摘要）
@@ -234,7 +240,7 @@ python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_
 | L5 | 角色-工具白名单，越权调用先于执行被拒 | `src/agent_workbench/core/registry.py` |
 | L6 | 每任务独立代码沙箱，task_id 由执行上下文注入 | `src/agent_workbench/tools/sandbox/runner.py` |
 
-**诚实的边界**：单实例、单用户口径；API 认证为可选单 API key（非回环绑定强制），无租户隔离、无多用户体系；不支持自定义 Agent。
+**诚实的边界**：单实例、单用户口径；API 认证为可选单 API key（非回环绑定强制），无租户隔离、无多用户体系；不支持自定义 Agent。日志与 MCP stdout 只记录脱敏内容/长度，异常只保留类型与脱敏摘要；`trace.jsonl` 有大小轮转，录制回放与长期记忆有保留期和清理入口。
 artifact 读写限本任务目录，报告版本化不覆盖。出网检测是启发式，可能误报/漏报；它**只识别密钥形态和高熵字符串，不识别也不掩码邮箱、手机号、身份证号等个人信息**。其他已知缺口见
 [docs/AUDIT.md](docs/AUDIT.md) 与 ROADMAP。
 
@@ -248,9 +254,10 @@ artifact 读写限本任务目录，报告版本化不覆盖。出网检测是�
 - 待审批项已落库并在重启后恢复；审批 `operator` 由服务端认证面推导（`api-key` / `local-user`），不是强身份审计；MCP stdio server 仍是受信任扩展代码。
 - 出网检测是启发式（存在误报与漏报），不做 PII 掩码；沙箱运行期错误目前无法从文案区分镜像下载失败与 daemon 不可用（需后端补充，排障见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）。
 - 引用回访有并发上限（Semaphore=5），但引用数极多时仍可能耗时较长。
-- 备份与恢复需要运维侧按 [docs/OPERATIONS.md](docs/OPERATIONS.md) 执行（停止应用后快照数据卷）；日志保留由容器日志轮转与 `AW_RETENTION_DAYS` 共同约束。
+- 备份与恢复需要运维侧按 [docs/OPERATIONS.md](docs/OPERATIONS.md) 第 6 节执行（停止应用后快照数据卷，SQLite 主库与 WAL/SHM 及产物目录一并处理并定期演练恢复）；日志保留由容器日志轮转、`trace.jsonl` 大小轮转、`AW_RETENTION_DAYS` / `AW_REPLAY_RETENTION_DAYS` / 长期记忆 TTL 共同约束，详见 [docs/OPERATIONS.md](docs/OPERATIONS.md) 第 7 节。
+- 监控与告警：抓取 `/metrics` 并加载 `ops/alerts.yml`（服务不可用、错误率、任务堆积、审批超时、预算/费用异常、事件写入失败），说明见 [docs/OPERATIONS.md](docs/OPERATIONS.md) 第 8 节。
 
-完整清单与修复方案见 [docs/AUDIT.md](docs/AUDIT.md)。
+历史体检报告见 [docs/AUDIT.md](docs/AUDIT.md)（历史记录，已过时；当前口径以 [docs/SECURITY.md](docs/SECURITY.md) 与 [docs/OPERATIONS.md](docs/OPERATIONS.md) 为准）。
 
 ## 项目结构
 
@@ -289,8 +296,8 @@ AgentWorkbench/
 | [docs/SECURITY.md](docs/SECURITY.md) | 威胁模型、防御层次、已知缺口、生产部署安全基线 |
 | [docs/EVAL.md](docs/EVAL.md) | 评测口径单一事实源：四档评测、禁止措辞、原始记录与限制 |
 | [docs/API.md](docs/API.md) | HTTP / SSE 接口、事件目录、工具目录 |
-| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 配置参考、运行与部署、备份恢复、日志保留、资源限制、排障手册 |
-| [docs/AUDIT.md](docs/AUDIT.md) | 深度体检报告：85 项问题、证据与修复方案 |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | 配置参考、运行与部署、备份恢复、日志与数据保留、监控告警、资源限制、排障手册 |
+| [docs/AUDIT.md](docs/AUDIT.md) | 历史深度体检报告（2026-11-26，已过时；以 SECURITY.md / OPERATIONS.md 为准） |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 通往高质量工程的路线图与质量门禁 |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | 贡献流程、编码规范、PR 检查单 |
 | [CHANGELOG.md](CHANGELOG.md) | 阶段复检记录 |
@@ -308,7 +315,7 @@ M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；产品方�
 .venv\Scripts\python.exe -m mypy --strict src\agent_workbench
 ```
 
-当前实测：536 passed / 1 skipped，覆盖率 89.30%，ruff 与 mypy strict 全绿；环境、未执行项与常见故障排查见 [VERIFY.md](VERIFY.md)。
+当前实测：609 passed / 1 skipped，覆盖率 89.75%，ruff 与 mypy strict 全绿；环境、未执行项与常见故障排查见 [VERIFY.md](VERIFY.md)。
 
 ## 许可证
 
