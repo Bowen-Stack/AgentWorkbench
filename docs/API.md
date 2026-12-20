@@ -196,7 +196,7 @@ quality_status ∈ not_evaluated/passed/failed/needs_human_review；
   - `model`：`provider` ∈ `deployment|openai|anthropic|ollama`（非 `deployment` 必须等于部署 `AW_LLM_PROVIDER`，否则 422）、`model`（空=部署默认）、`temperature`(0–2，默认 0.7)、`max_tokens`(16–32768 或 null)；
   - `tools`：≤64 个、不重复、必须已注册；
   - `memory`：`enabled` 默认 false、`namespace`（`^[a-z0-9][a-z0-9_-]{0,47}$`，`default` 用部署默认命名空间，其余映射为 `agent:<namespace>`）；
-  - `max_steps`(1–200，默认 20)、`token_budget`(500–2,000,000，默认 200000)。
+  - `max_steps`(1–200，默认 20)、`token_budget`(500–2,000,000，默认 200000)；实际生效值为定义内上限与部署上限的较小值（单 Agent：`min(AW_MAX_STEPS, max_steps)` 与 `min(AW_BUDGET_TOKENS, token_budget)`；研究模式替换角色：`min(AW_RESEARCH_MAX_STEPS, max_steps)` 与角色 token 硬上限 `token_budget`）。
 - `AgentVersion`：`{id, agent_id, version, status: draft|published|superseded, content, created_at, published_at}`。
 - `AgentDetail` = 摘要 + `published`（当前发布版本）+ `draft`（当前活动草稿）+ `versions`（降序全量历史）。`AgentSummary` 含 `published_version`, `published_version_id`, `latest_version`, `draft_version`, `has_unpublished_changes`, `updated_at`。
 - 请求体全部 `extra="forbid"`：不允许多余字段（包括任何密钥字段），定义与导出 JSON 均不含密钥。

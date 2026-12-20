@@ -27,9 +27,9 @@
 
 | 指标 | 数值 | 口径 |
 |---|---|---|
-| 后端测试 / 覆盖率 | 609 passed, 1 skipped；覆盖率 89.75% | `pytest --cov=agent_workbench`（离线，约 1.5 分钟），门槛 85%（core/security ≥95%）；ruff / mypy strict / import-linter 通过 |
-| 前端单元测试 | 169 passed（14 个文件） | `cd frontend && npm test`（Vitest + Testing Library） |
-| 前端端到端 / 无障碍 | 12 passed | `npm run test:e2e`（独立端口与临时数据目录、MockProvider、假浏览器，axe WCAG AA 扫描 0 serious/critical；含移动端任务详情无横向溢出） |
+| 后端测试 / 覆盖率 | 640 passed, 1 skipped；覆盖率 89.99%（core 99.13% / security 95.40%） | `pytest --cov=agent_workbench`（离线，约 1.5 分钟），门槛 85%（core/security ≥95%）；ruff / mypy strict / import-linter 通过 |
+| 前端单元测试 | 192 passed（18 个文件） | `cd frontend && npm test`（Vitest + Testing Library） |
+| 前端端到端 / 无障碍 | 15 passed | `npm run test:e2e`（独立端口与临时数据目录、MockProvider、假浏览器，axe WCAG AA 扫描 0 serious/critical；含 Agent 管理页、自定义 Agent 创建/发布/试运行/任务流程与移动端任务详情无横向溢出） |
 | 离线冒烟评测 | 5/5 任务通过，quality=passed，引用 1/1–2/2，tokens 450–670，wall 0.01–0.02 s | `python -m agent_workbench.eval`（MockProvider，只证明链路通，不代表模型效果） |
 | 同条件对照（本机复测） | 12 任务单轮：两臂 `task_success` 均 12/12，引用回访 100%（native 36/36、json 31/31）；tokens 183161 vs 194587，steps 58 vs 70 | `--compare`，DashScope qwen-plus；单轮不具统计显著性，方法见 [docs/EVAL.md](docs/EVAL.md) |
 | 跨任务验证（仓库记录） | 24 任务 × 2 轮 × 2 臂 = 96 次，任务级置换检验 | 2026-12-15 记录，本机未重跑；见 [docs/EVAL.md](docs/EVAL.md) |
@@ -225,8 +225,8 @@ python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_
 # 真实任务对照 / 跨任务统计验证 / LangGraph 对照见 docs/EVAL.md（--compare / --cross-task / --langgraph-compare）
 ```
 
-当前基线（2026-12-20 本机实测）：后端 **609 通过 / 1 跳过**（Docker 用例无 daemon 时跳过，CI 中实际执行），覆盖率 89.75%；
-前端 **169 个单元/组件测试**（14 个文件）+ **12 个 e2e 与无障碍测试**；CI 矩阵 ubuntu/windows × Python 3.12/3.13，覆盖率门禁（整体 ≥85%、core/security ≥95%）
+当前基线（2026-12-20 第三轮实测）：后端 **640 通过 / 1 跳过**（Docker 用例无 daemon 时跳过，CI 中实际执行），覆盖率 89.99%（core 99.13% / security 95.40%）；
+前端 **192 个单元/组件测试**（18 个文件）+ **15 个 e2e 与无障碍测试**；真实模型自定义 Agent 冒烟（隔离进程 / qwen-plus）完成，单次任务 364 tokens。CI 矩阵 ubuntu/windows × Python 3.12/3.13，覆盖率门禁（整体 ≥85%、core/security ≥95%）
 由 `make coverage` 与 CI 执行。端到端测试使用独立端口（默认后端 18080、前端 15173）与临时数据目录，强制 MockProvider 与假浏览器，不复用本机已有服务。
 
 ## 安全模型（摘要）
@@ -317,7 +317,7 @@ M0–M3 原型已完成，当前处于 **P3 产品化**维护阶段；产品方�
 .venv\Scripts\python.exe -m mypy --strict src\agent_workbench
 ```
 
-当前实测：609 passed / 1 skipped，覆盖率 89.75%，ruff 与 mypy strict 全绿；环境、未执行项与常见故障排查见 [VERIFY.md](VERIFY.md)。
+当前实测：640 passed / 1 skipped，覆盖率 89.99%，ruff、mypy strict 与 import-linter 全绿；环境、未执行项与常见故障排查见 [VERIFY.md](VERIFY.md)。
 
 ## 许可证
 

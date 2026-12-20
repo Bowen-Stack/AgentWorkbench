@@ -555,7 +555,7 @@ export function TaskList() {
                 {usableAgents.length === 0 && !agentsQuery.isPending && (
                   <p className="mt-2 font-mono text-[11px] text-muted">
                     暂无已发布的自定义 Agent；可在{' '}
-                    <Link to="/agents" className="text-brand hover:underline">
+                    <Link to="/agents" className="text-brand underline underline-offset-2">
                       Agent 管理
                     </Link>{' '}
                     创建并发布。
