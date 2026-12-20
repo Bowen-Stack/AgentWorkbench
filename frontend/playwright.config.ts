@@ -133,7 +133,10 @@ export default defineConfig({
       env: authBackendEnv,
     },
     {
-      command: `npm run dev -- --host 127.0.0.1 --port ${authFrontendPort} --strictPort`,
+      // Vite 8.4+ allows one dev server per project root, command and mode. This server
+      // only exists for the auth-enabled spec, so it runs under its own mode. The frontend
+      // does not read the mode, and the flag is also accepted by older Vite versions.
+      command: `npm run dev -- --host 127.0.0.1 --port ${authFrontendPort} --strictPort --mode e2e-auth`,
       cwd: frontendDir,
       port: authFrontendPort,
       reuseExistingServer: false,
