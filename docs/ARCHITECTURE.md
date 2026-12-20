@@ -80,15 +80,15 @@ cli (Typer / Rich)            ──HTTP/SSE──┤
 - 内置预设（`agents/presets.py`）不落库：`preset-supervisor|researcher|coder|reviewer` 固定版本 1、只读；复制/基于预设新建生成自定义草稿。导入导出格式为 `agent-workbench.agent/v1`（`{format, exported_at, agent: AgentContent}`），导入时 Pydantic `extra=forbid` + 工具存在性/提供方校验。
 
 **运行时接入（`api/service.py`、`core/loop.py`、`agents/*`）**
-- 单 Agent `Orchestrator` 增加可选 `system_prompt / allowed_tools / agent_ref / initial_messages / pre_messages / on_complete`；`AgentRunner` 增加 `allowed_tools`、`step_limit`、`token_budget` 与 `agent_ref`；定义内步数/token 上限与部署上限同时生效（取较小值），研究模式角色 token 预算在记账后做硬上限判定。自定义模型配置通过 `Settings.model_copy` 传 `llm_temperature / llm_max_tokens / llm_model`，由 `provider_factory` 新建 provider 并在任务收尾时关闭。
+- 单 Agent `Orchestrator` 增加可选 `system_prompt / allowed_tools / agent_ref / initial_messages / pre_messages / on_complete`；`AgentRunner` 增加 `allowed_tools`、`step_limit`、`token_budget` 与 `agent_ref`；定义内步数/token 上限与部署上限同时生效（取较小值），研究模式角色 worker 的 token 上限同样取 `min(AW_BUDGET_TOKENS, token_budget)`；所有模型调用（Runner 循环、Supervisor 直接调用、Reviewer 结论调用）在发起前按消息内容估算输入 + 最大输出 token，预计超出剩余预算时不调用模型直接按预算耗尽处理，响应返回后按实际 usage 结算（超限响应不落账）。自定义模型配置通过 `Settings.model_copy` 传 `llm_temperature / llm_max_tokens / llm_model`，由 `provider_factory` 新建 provider 并在任务收尾时关闭。
 - 系统提示词由 `compose_custom_system_prompt` 生成：用户提示词在**前**，平台安全规则 `PLATFORM_AGENT_RULES` 与 `UNTRUSTED_RULES` 由平台追加在**后**；工具权限由 `ToolRegistry` 的 allowlist 分支、高风险 `ApprovalGate`、`security/egress.check_arguments`、浏览器 URL 策略与沙箱独立执行，不依赖提示词措辞。
 - 研究模式：Supervisor 保持原有规划/汇总/评审编排；`Researcher` / `Coder` / `Reviewer` 可接收快照替换提示词、provider、工具白名单、步数/token 上限与长期记忆；子任务描述仍作为内部指令，外部内容隔离框架不变。
-- 试运行：`AgentService.stream_dry_run` 使用未启动 writer 的临时 `MessageBus`（不落盘）、独立临时 task id、`ApprovalGate(timeout=0)`（高风险调用自动超时拒绝），流式产出与任务事件同构的 SSE 帧，结束关闭 provider，不写任务/长期记忆。
+- 试运行：`AgentService.stream_dry_run` 使用未启动 writer 的临时 `MessageBus`（不落盘）、独立临时 task id，并把 `dryrun-*` 会话登记在内存注册表中；`ApprovalGate(timeout=approval_timeout_s)` 等待人工审批，客户端经 `POST /api/v1/agents/{id}/dry-run/{run_id}/approve` 批准/拒绝后继续流式执行（批准的工具真实运行，拒绝/超时按跳过处理）。流式产出与任务事件同构的 SSE 帧，结束关闭 provider 并清理会话与审批状态，不写任务/事件/长期记忆。
 
 ## 4. 前端结构
 
-- `pages/`：TaskList（看板 + Agent 选择）、TaskDetail（事件流 + 成本遥测 + Agent 版本徽标）、Report（报告页 + Agent 版本徽标）、Agents（自定义 Agent 管理与版本历史）、Memories（长期记忆）。
-- `components/`：EventStream（含审批条）、AgentEditor（表单 + 版本历史 + 对话式试运行）、AgentUsage（任务 Agent 名称/版本）、charts、motion、transit 等。
+- `pages/`：TaskList（看板 + Agent 选择）、TaskDetail（事件流 + 成本遥测 + Agent 版本徽标）、Report（报告页 + Agent 版本徽标）、Agents（自定义 Agent 管理与版本历史）、Memories（长期记忆，可按默认命名空间或自定义 Agent 的命名空间查看/删除）。
+- `components/`：EventStream（含审批条）、AgentEditor（表单 + 版本历史 + 对话式试运行，试运行中显示高风险工具的批准/拒绝按钮）、AgentUsage（任务 Agent 名称/版本）、charts、motion、transit 等。
 - `hooks/useSSE.ts`：SSE 订阅与重连；`stores/`：Zustand；`lib/api.ts`：fetch 封装与试运行 POST SSE 解析；`lib/agentSecretScan.ts`：提示词疑似密钥建议性扫描。
 - 看板**只渲染真实遥测或明确空状态**（P0 FUNC-09，有 Vitest 守护）。
 

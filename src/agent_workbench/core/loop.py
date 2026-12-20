@@ -24,7 +24,6 @@ from agent_workbench.core.models import (
 from agent_workbench.core.registry import ToolContext, ToolRegistry
 from agent_workbench.core.run_context import (
     ApprovalTimeoutError,
-    BudgetExceededError,
     MaxStepsError,
     RunContext,
 )
@@ -102,11 +101,14 @@ class AgentRunner:
         while True:
             if self._step_limit is not None and local_steps >= self._step_limit:
                 raise MaxStepsError("max steps reached")
-            if self._token_budget is not None:
-                stats = state.agent_stats.get(agent)
-                if stats is not None and stats.tokens >= self._token_budget:
-                    raise BudgetExceededError("token budget exceeded")
-            await ctx.reserve(agent, self._max_steps)
+            # 预算在调用前估算（输入消息 + 最大输出），预计超限时不发起模型调用；
+            # 角色级 token_budget 与任务级 budget_tokens 都在预留阶段检查。
+            await ctx.reserve(
+                agent,
+                self._max_steps,
+                messages=messages,
+                token_budget=self._token_budget,
+            )
             local_steps += 1
             try:
                 self._compress_messages(state, messages)
@@ -114,11 +116,7 @@ class AgentRunner:
             except BaseException:
                 await ctx.release()
                 raise
-            await ctx.account(response, agent)
-            if self._token_budget is not None:
-                stats = state.agent_stats.get(agent)
-                if stats is not None and stats.tokens >= self._token_budget:
-                    raise BudgetExceededError("token budget exceeded")
+            await ctx.account(response, agent, token_budget=self._token_budget)
             await self._bus.publish(
                 task_id,
                 EventType.AGENT_STEP,
@@ -249,9 +247,15 @@ class AgentRunner:
 
         return await self._provider.generate_stream(messages, tools=tools, on_chunk=on_chunk)
 
+    async def precheck(self, state: State, messages: list[Message], agent: str) -> None:
+        """直接模型调用（不经 AgentRunner.run 循环）前的预算预估."""
+        await RunContext(state, self._bus, self._settings, agent_ref=self._agent_ref).precheck_call(
+            agent, messages, token_budget=self._token_budget
+        )
+
     async def account(self, state: State, response: LLMResponse, agent: str) -> None:
         await RunContext(state, self._bus, self._settings, agent_ref=self._agent_ref).account(
-            response, agent
+            response, agent, token_budget=self._token_budget
         )
 
     def _compress_messages(self, state: State, messages: list[Message]) -> None:

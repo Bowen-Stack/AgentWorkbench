@@ -481,6 +481,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/dry-run/{run_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Dry Run */
+        post: operations["approve_dry_run_api_v1_agents__agent_id__dry_run__run_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/report": {
         parameters: {
             query?: never;
@@ -589,6 +606,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/memories/namespaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Memory Namespaces
+         * @description 列出当前用户的自定义 Agent 已启用的独立记忆命名空间及所属 Agent.
+         */
+        get: operations["list_memory_namespaces_api_v1_memories_namespaces_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/memories": {
         parameters: {
             query?: never;
@@ -598,14 +635,14 @@ export interface paths {
         };
         /**
          * List Memories
-         * @description 查看当前用户的长期记忆条目（跨任务沉淀；按用户隔离）.
+         * @description 查看当前用户的长期记忆条目；默认命名空间，或通过 namespace 查看指定 Agent 命名空间.
          */
         get: operations["list_memories_api_v1_memories_get"];
         put?: never;
         post?: never;
         /**
          * Clear Memories
-         * @description 清空当前用户的全部长期记忆.
+         * @description 清空当前用户在指定命名空间下的全部长期记忆（默认命名空间或指定 Agent 命名空间）.
          */
         delete: operations["clear_memories_api_v1_memories_delete"];
         options?: never;
@@ -625,7 +662,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Memory
-         * @description 删除当前用户的一条长期记忆.
+         * @description 删除当前用户的一条长期记忆（仅限默认命名空间或指定 Agent 命名空间内的条目）.
          */
         delete: operations["delete_memory_api_v1_memories__memory_id__delete"];
         options?: never;
@@ -1014,6 +1051,19 @@ export interface components {
         AuthStatusResponse: {
             /** Status */
             status: string;
+        };
+        /**
+         * DryRunApprovalBody
+         * @description 试运行中的高风险工具审批决策（operator 由服务端推导，不接受客户端自报）.
+         */
+        DryRunApprovalBody: {
+            /** Approvalid */
+            approvalId: string;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "approve" | "reject";
         };
         /** DryRunBody */
         DryRunBody: {
@@ -2198,6 +2248,44 @@ export interface operations {
             };
         };
     };
+    approve_dry_run_api_v1_agents__agent_id__dry_run__run_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DryRunApprovalBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_report_api_v1_tasks__task_id__report_get: {
         parameters: {
             query?: never;
@@ -2397,7 +2485,7 @@ export interface operations {
             };
         };
     };
-    list_memories_api_v1_memories_get: {
+    list_memory_namespaces_api_v1_memories_namespaces_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2419,9 +2507,44 @@ export interface operations {
             };
         };
     };
+    list_memories_api_v1_memories_get: {
+        parameters: {
+            query?: {
+                namespace?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     clear_memories_api_v1_memories_delete: {
         parameters: {
-            query?: never;
+            query?: {
+                namespace?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2439,11 +2562,22 @@ export interface operations {
                     };
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     delete_memory_api_v1_memories__memory_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                namespace?: string | null;
+            };
             header?: never;
             path: {
                 memory_id: string;

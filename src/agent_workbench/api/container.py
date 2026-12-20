@@ -176,6 +176,7 @@ class AppContainer:
         await self.user_store.delete_expired_sessions()
 
     async def shutdown(self) -> None:
+        await self.agent_service.aclose()
         await self.service.aclose()
         await self.bus.stop()
         # H1：关闭 MCP client 连接（含 stdio 子进程终止）

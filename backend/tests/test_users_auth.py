@@ -15,10 +15,12 @@ import pytest
 from pydantic import SecretStr
 
 from agent_workbench.agents.custom import memory_store_for
+from agent_workbench.api.agent_service import _DryRunSession
 from agent_workbench.api.main import create_app
 from agent_workbench.api.service import TaskNotFound, TaskService
 from agent_workbench.config import Settings
-from agent_workbench.core.approval import _PendingApproval
+from agent_workbench.core.approval import ApprovalGate, _PendingApproval
+from agent_workbench.core.bus import MessageBus
 from agent_workbench.core.models import (
     DEFAULT_OWNER_ID,
     TERMINAL_TASK_STATUSES,
@@ -985,3 +987,147 @@ def test_task_service_get_checks_owner(tmp_path: Path) -> None:
     assert service.get(state.task.id, "owner-a") is state
     with pytest.raises(TaskNotFound, match="not found"):
         service.get(state.task.id, "owner-b")
+
+
+# ---- 用户体系与自定义 Agent 记忆命名空间、试运行审批叠加后的隔离 ----
+
+
+async def test_memory_namespaces_scoped_per_user(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        alice = await _register(client, "alice")
+        bob = await _register(client, "bob")
+        alice_headers = _bearer(alice["token"])
+        bob_headers = _bearer(bob["token"])
+        alice_id = alice["user"]["id"]
+        bob_id = bob["user"]["id"]
+
+        content = _agent_content("带记忆的助手")
+        content["spec"]["memory"] = {"enabled": True, "namespace": "notes"}
+        created = await client.post("/api/v1/agents", headers=alice_headers, json=content)
+        assert created.status_code == 201, created.text
+
+        base: LongTermMemory = app.state.container.longterm_memory
+        alice_notes = base.scoped(f"user:{alice_id}:agent:notes")
+        bob_notes = base.scoped(f"user:{bob_id}:agent:notes")
+        alice_item = MemoryItem(content="alice 的笔记记忆")
+        bob_item = MemoryItem(content="bob 的笔记记忆")
+        await alice_notes.add(alice_item)
+        await bob_notes.add(bob_item)
+
+        # 可用命名空间只来自当前用户自己的 Agent 定义
+        alice_namespaces = (
+            await client.get("/api/v1/memories/namespaces", headers=alice_headers)
+        ).json()
+        assert [item["namespace"] for item in alice_namespaces] == ["notes"]
+        assert alice_namespaces[0]["agents"][0]["id"] == created.json()["id"]
+        bob_namespaces = (
+            await client.get("/api/v1/memories/namespaces", headers=bob_headers)
+        ).json()
+        assert bob_namespaces == []
+
+        # bob 自己没有启用该命名空间的 Agent：422，且看不到 alice 的条目
+        denied = await client.get(
+            "/api/v1/memories", headers=bob_headers, params={"namespace": "notes"}
+        )
+        assert denied.status_code == 422
+        assert (
+            await client.delete(
+                f"/api/v1/memories/{alice_item.id}",
+                headers=bob_headers,
+                params={"namespace": "notes"},
+            )
+        ).status_code == 422
+        assert (
+            await client.delete(
+                "/api/v1/memories", headers=bob_headers, params={"namespace": "notes"}
+            )
+        ).status_code == 422
+        assert [item.id for item in await alice_notes.all()] == [alice_item.id]
+
+        alice_memories = (
+            await client.get(
+                "/api/v1/memories", headers=alice_headers, params={"namespace": "notes"}
+            )
+        ).json()
+        assert [item["content"] for item in alice_memories] == ["alice 的笔记记忆"]
+
+        # 两个用户各自启用同名命名空间时互不可见：bob 不能删 alice 的条目，清空只影响自己
+        bob_content = _agent_content("bob 的助手")
+        bob_content["spec"]["memory"] = {"enabled": True, "namespace": "notes"}
+        assert (
+            await client.post("/api/v1/agents", headers=bob_headers, json=bob_content)
+        ).status_code == 201
+        bob_memories = (
+            await client.get("/api/v1/memories", headers=bob_headers, params={"namespace": "notes"})
+        ).json()
+        assert [item["content"] for item in bob_memories] == ["bob 的笔记记忆"]
+        assert (
+            await client.delete(
+                f"/api/v1/memories/{alice_item.id}",
+                headers=bob_headers,
+                params={"namespace": "notes"},
+            )
+        ).status_code == 404
+        assert [item.id for item in await alice_notes.all()] == [alice_item.id]
+        cleared = await client.delete(
+            "/api/v1/memories", headers=bob_headers, params={"namespace": "notes"}
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["deleted"] == 1
+        assert await bob_notes.all() == []
+        assert [item.id for item in await alice_notes.all()] == [alice_item.id]
+
+        # 内部前缀仍然被拒绝，不能借此拼出其他用户的命名空间
+        for label in ("agent:notes", f"user:{alice_id}:agent:notes"):
+            blocked = await client.get(
+                "/api/v1/memories", headers=bob_headers, params={"namespace": label}
+            )
+            assert blocked.status_code == 422
+
+
+async def test_dry_run_approval_restricted_to_initiating_user(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    async with app.router.lifespan_context(app), _client(app) as client:
+        alice = await _register(client, "alice")
+        bob = await _register(client, "bob")
+        alice_headers = _bearer(alice["token"])
+        bob_headers = _bearer(bob["token"])
+        alice_id = alice["user"]["id"]
+        created = await client.post("/api/v1/agents", headers=alice_headers, json=_agent_content())
+        assert created.status_code == 201, created.text
+        agent_id = created.json()["id"]
+
+        # 直接放入一个处于等待审批状态的试运行会话（与真实试运行相同的数据结构）
+        agent_service = app.state.agent_service
+        gate = ApprovalGate(MessageBus(tmp_path), timeout_s=60)
+        run_id = "dryrun-abc123"
+        holder: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+        session = _DryRunSession(agent_id=agent_id, gate=gate, owner_id=alice_id)
+        session.runner = asyncio.ensure_future(holder)
+        agent_service._dry_runs[run_id] = session
+        request = ApprovalRequest(
+            task_id=run_id, tool_call=ToolCall(name="shell.exec", arguments={})
+        )
+        gate._pending[request.id] = _PendingApproval(
+            run_id, request, asyncio.get_running_loop().create_future()
+        )
+        gate._deadlines[request.id] = time.monotonic() + 60
+
+        url = f"/api/v1/agents/{agent_id}/dry-run/{run_id}/approve"
+        # bob 不是发起试运行的用户：404，待审批项保持不变
+        denied = await client.post(
+            url, headers=bob_headers, json={"approvalId": request.id, "decision": "approve"}
+        )
+        assert denied.status_code == 404
+        assert request.id in gate._pending
+
+        approved = await client.post(
+            url, headers=alice_headers, json={"approvalId": request.id, "decision": "approve"}
+        )
+        assert approved.status_code == 200, approved.text
+        assert gate._operators[request.id] == "alice"
+
+        holder.set_result(None)
+        await session.runner
+        agent_service._dry_runs.clear()

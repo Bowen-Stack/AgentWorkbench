@@ -56,6 +56,17 @@ export type AgentExport = {
 }
 export type DryRunMessage = components['schemas']['DryRunMessage']
 export type DryRunBody = components['schemas']['DryRunBody']
+export type DryRunApprovalBody = components['schemas']['DryRunApprovalBody']
+
+/** 自定义 Agent 长期记忆命名空间（GET /api/v1/memories/namespaces）。 */
+export interface MemoryNamespaceAgent {
+  id: string
+  name: string
+}
+export interface MemoryNamespaceInfo {
+  namespace: string
+  agents: MemoryNamespaceAgent[]
+}
 
 /* ---- Users & authentication (hand-written until types are regenerated) ---- */
 

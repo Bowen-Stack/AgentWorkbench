@@ -16,6 +16,7 @@ import type {
   AuthResponse,
   DryRunBody,
   MemoryItem,
+  MemoryNamespaceInfo,
   ReplayExport,
   Stats,
   Task,
@@ -359,13 +360,27 @@ export const api = {
   getResult: (id: string) => request<TaskResult>(`/api/v1/tasks/${id}/result`),
   getTraceText: (id: string) => requestText(`/api/v1/tasks/${id}/trace`),
   getReplay: (id: string) => request<ReplayExport>(`/api/v1/tasks/${id}/replay`),
-  listMemories: () => request<MemoryItem[]>('/api/v1/memories'),
-  deleteMemory: (id: string) =>
-    request<{ status: string; memory_id: string }>(`/api/v1/memories/${id}`, {
-      method: 'DELETE',
-    }),
-  clearMemories: () =>
-    request<{ status: string; deleted: number }>('/api/v1/memories', { method: 'DELETE' }),
+  listMemoryNamespaces: () => request<MemoryNamespaceInfo[]>('/api/v1/memories/namespaces'),
+  listMemories: (namespace?: string) =>
+    request<MemoryItem[]>(
+      namespace
+        ? `/api/v1/memories?namespace=${encodeURIComponent(namespace)}`
+        : '/api/v1/memories',
+    ),
+  deleteMemory: (id: string, namespace?: string) =>
+    request<{ status: string; memory_id: string }>(
+      namespace
+        ? `/api/v1/memories/${id}?namespace=${encodeURIComponent(namespace)}`
+        : `/api/v1/memories/${id}`,
+      { method: 'DELETE' },
+    ),
+  clearMemories: (namespace?: string) =>
+    request<{ status: string; deleted: number }>(
+      namespace
+        ? `/api/v1/memories?namespace=${encodeURIComponent(namespace)}`
+        : '/api/v1/memories',
+      { method: 'DELETE' },
+    ),
 
   // ---- Custom agent definitions ----
   listAgents: () => request<AgentListResponse>('/api/v1/agents'),
@@ -402,4 +417,17 @@ export const api = {
     onEvent: (event: AgentEvent) => void,
     signal?: AbortSignal,
   ) => streamDryRun(id, body, onEvent, signal),
+  approveDryRun: (
+    id: string,
+    runId: string,
+    approvalId: string,
+    decision: ApprovalDecision['decision'],
+  ) =>
+    request<{ status: string }>(
+      `/api/v1/agents/${id}/dry-run/${encodeURIComponent(runId)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ approvalId, decision }),
+      },
+    ),
 }

@@ -155,6 +155,27 @@ describe('api endpoints', () => {
     expect(fetchMock.mock.calls[3][1]).toMatchObject({ method: 'DELETE' })
   })
 
+  it('supports agent memory namespaces and dry-run approvals', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
+    vi.stubGlobal('fetch', fetchMock)
+    await api.listMemoryNamespaces()
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/memories/namespaces')
+    await api.listMemories('notes')
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/memories?namespace=notes')
+    await api.deleteMemory('m1', 'notes')
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/memories/m1?namespace=notes')
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({ method: 'DELETE' })
+    await api.clearMemories('notes')
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/v1/memories?namespace=notes')
+    expect(fetchMock.mock.calls[3][1]).toMatchObject({ method: 'DELETE' })
+    await api.approveDryRun('a1', 'dryrun-1', 'appr-1', 'approve')
+    expect(fetchMock.mock.calls[4][0]).toBe('/api/v1/agents/a1/dry-run/dryrun-1/approve')
+    expect(fetchMock.mock.calls[4][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ approvalId: 'appr-1', decision: 'approve' }),
+    })
+  })
+
   it('GETs the structured result payload', async () => {
     const result = {
       task_id: 't1',
