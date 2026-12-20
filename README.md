@@ -1,8 +1,8 @@
 # AgentWorkbench · 多 Agent 研究与评测平台
 
-纯 Python 后端（FastAPI）+ React 18 前端。自研 Agent 编排循环，内置多 Agent（Supervisor / Researcher / Coder / Reviewer）固定角色协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务，并提供离线评测门禁与同条件对照评测。
+纯 Python 后端（FastAPI）+ React 18 前端。自研 Agent 编排循环，内置多 Agent（Supervisor / Researcher / Coder / Reviewer）角色协作完成「调研 → 浏览收集 → 代码执行 → 评审 → 出报告」的端到端任务；支持**用户自定义 Agent**（预设复制、提示词/模型/工具/记忆/预算配置、草稿与不可变已发布版本、回滚、导入导出、对话式试运行，以及多 Agent 研究模式的工作角色替换），并提供离线评测门禁与同条件对照评测。
 
-> **产品定位**：AgentWorkbench 是一个**多 Agent 研究与评测平台**，也是**单实例部署、单用户口径**的工具。它**不支持用户自定义 Agent**（四个角色的职责、提示词与工具绑定固定在内置实现中），也**没有多用户体系、租户隔离或账号权限**（API 认证仅是可选的单 API key）。如果你需要多用户协作或自定义 Agent，本项目当前不提供这些能力。
+> **产品定位**：AgentWorkbench 是一个**多 Agent 研究与评测平台**，也是**单实例部署、单用户口径**的工具：支持**用户自定义 Agent**（四个内置角色作为只读预设，可复制出自己的版本化 Agent 定义，在单实例内对所有使用者可见），但**没有多用户体系、租户隔离或账号权限**（API 认证仅是可选的单 API key）。如果你需要多用户协作或租户隔离，本项目当前不提供这些能力。
 
 [![ci](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/ci.yml)
 [![codeql](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Bowen-Stack/AgentWorkbench/actions/workflows/codeql.yml)
@@ -19,7 +19,8 @@
 - **工具与边界**：网页/工具输出、上游结果、评审意见、修订草稿、引用、长期记忆与上下文压缩摘要等外部及中间内容统一包进 `<untrusted_source>` 再进模型上下文（Supervisor 下发的子任务描述按内部任务指令处理，其工具调用仍受白名单/审批/沙箱/出网检测约束）；六层防御覆盖输入清洗、工具白名单、高风险审批（fail-closed）、浏览器只读策略与 Docker 禁网沙箱。对外出站工具参数只做**密钥形态与高熵字符串**的启发式检测（如 `sk-` 密钥、Bearer token、大块高熵 base64、长裸 hex）；**不提供个人信息（PII）识别或掩码**。
 - **可恢复与可回放**：SQLite WAL checkpoint 持久化，真进程硬杀后可 `resume` 不重跑已完成子任务；record/replay 确定性回放；离线冒烟评测作为回归门禁。
 - **运行治理**：先鉴权再限流（未认证请求不消耗任务限流配额；默认按 TCP 对端地址计数，`AW_TRUSTED_PROXIES` 配置可信代理后才解析 `X-Forwarded-For`）、全局并发上限（默认 4，超出的任务排队）、token 预算先判后记（超预算不落账）、按输入/输出 token 分别配置单价估算费用；长期记忆为单共享命名空间（仅评审通过的任务写入），可在「长期记忆」页面查看/逐条删除/清空全部，默认 500 条上限与 90 天 TTL。
-- **界面反馈**：任务创建后自动开始；模拟模型、录制回放、假浏览器、本地沙箱降级或真实浏览器/沙箱不可用时页面顶部持续提示；任务详情展示中文事件说明、失败/预算原因、待审批提示与倒计时，长任务事件窗口裁剪时保留流式输出片段；报告页支持复制/下载 Markdown、下载轨迹、导出可审计执行步骤，并展示任务目标、质量结论、评审意见与引用列表。
+- **自定义 Agent**：新增「Agent 管理」页面与 `/api/v1/agents` 接口。内置四个只读预设（`preset-supervisor` / `researcher` / `coder` / `reviewer`），可复制、导入/导出 JSON、从空白创建；定义包含系统提示词、模型提供方/模型名/温度/最大输出 token、工具白名单、长期记忆开关与命名空间、最大步数与 token 预算；草稿每次保存生成新版本，已发布版本不可修改，回滚以历史内容创建新版本。任务创建时可选择已发布版本（单 Agent 模式）或按调研/编码/评审角色替换（研究模式，Supervisor 不变），任务行保存版本快照。平台安全规则（不可信内容隔离、工具权限、高风险审批、出网检测、地址策略与沙箱）始终由平台在用户提示词之外追加并由确定性机制执行，用户提示词不能移除；试运行通过独立流式接口验证草稿或已发布版本，不落任务/事件/记忆。模型密钥只来自部署配置，自定义模型提供方必须与部署一致。
+- **界面反馈**：任务创建后自动开始；模拟模型、录制回放、假浏览器、本地沙箱降级或真实浏览器/沙箱不可用时页面顶部持续提示；任务详情展示中文事件说明、失败/预算原因、待审批提示与倒计时，长任务事件窗口裁剪时保留流式输出片段，并显示所用 Agent 名称与版本快照；报告页支持复制/下载 Markdown、下载轨迹、导出可审计执行步骤，并展示任务目标、质量结论、评审意见、引用列表与 Agent 名称/版本。
 - **可观测与运维**：`/metrics` 提供 HTTP 请求量/延迟直方图/按状态码错误率、当前 SSE 连接数、排队任务数与平均等待、各状态任务数、待审批与审批超时、预算超限、按模型调用次数/token/耗时、进程内存与运行时间、事件写入失败等指标；`ops/alerts.yml` 为可直接加载的 Prometheus 告警规则；结构化日志与标准库日志统一过滤敏感字段、异常只记类型与脱敏摘要、请求日志带 `request_id`；追踪可配采样率且关闭时刷新未发送 span。
 
 ## 数字（2026-12-20 本机实测，机器与方法见 [docs/perf.md](docs/perf.md)）
@@ -35,7 +36,7 @@
 
 版本 0.1.2 · Python ≥ 3.12 · 本地未配置 LLM 时，回环地址（`127.0.0.1` / `localhost` / `::1`）自动使用 MockProvider，对外绑定地址需显式 `AW_ALLOW_MOCK=true`（见 [docs/OPERATIONS.md](docs/OPERATIONS.md)），**离线即可跑通全链路**。生产编排默认要求真实模型与真实浏览器（见下文部署）。
 
-> **这个项目不是什么**：不是生产级多 Agent 平台，不支持用户自定义 Agent，没有多用户体系或数据隔离，也没有实现个人信息（PII）掩码。它是 **单实例部署的多 Agent 循环、工具治理与评测实验平台**：内存态任务表 + SQLite 存储，面向单个研究或评测使用者。
+> **这个项目不是什么**：不是生产级多 Agent 平台，没有多用户体系或租户隔离，也没有实现个人信息（PII）掩码。它是 **单实例部署的多 Agent 循环、工具治理与评测实验平台**：内存态任务表 + SQLite 存储，面向单个研究或评测使用者；自定义 Agent 由单实例内所有使用者共享。
 > 断点续跑覆盖**真进程硬杀**场景：规划后 / 首个子任务后 / 评审中 kill 进程，新进程 `resume` 不重跑已完成子任务
 > （`backend/tests/test_crash_recovery_process.py`）。历史体检项与路线见 [docs/AUDIT.md](docs/AUDIT.md)、[docs/ROADMAP.md](docs/ROADMAP.md)。
 
@@ -51,7 +52,7 @@
 |---|---|---|---|
 | 前端 | Vue 3 | Vue 3 | **React 18 + TypeScript** |
 | 后端控制面 | Java Spring Boot | Java Spring Boot | **纯 Python（FastAPI）** |
-| 编排 | DAG 工作流（无自主循环） | LangGraph 单 Agent | **自研编排循环，多 Agent 监督式协作 + 子任务依赖图（角色固定，不支持自定义 Agent）** |
+| 编排 | DAG 工作流（无自主循环） | LangGraph 单 Agent | **自研编排循环，多 Agent 监督式协作 + 子任务依赖图 + 版本化自定义 Agent（预设/草稿/发布/回滚/试运行）** |
 | 真实世界操作 | 无 | 无 | **Playwright 只读浏览器 + Docker 禁网沙箱** |
 | 安全 | 租户隔离 + 提示注入围栏 | 租户隔离 + 提示注入围栏 | **不可信输入的六层纵深防御 + 注入回归用例；无多用户/租户体系** |
 | 可回放 | — | — | **record/replay 确定性回放 + 离线冒烟门禁；对照评测见 docs/EVAL.md** |
@@ -193,10 +194,11 @@ Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；
 |---|---|---|
 | `AW_LLM_API_KEY` | 空 | 为空且为回环地址时走 MockProvider；对外绑定需同时设 `AW_ALLOW_MOCK=true` |
 | `AW_LLM_BASE_URL` / `AW_LLM_MODEL` | 空 / `gpt-4o-mini` | OpenAI 兼容端点 |
+| `AW_LLM_TEMPERATURE` / `AW_LLM_MAX_TOKENS` | 空 / 空 | 自定义 Agent 覆盖的默认温度（0–2）与最大输出 token（16–32768）；留空不显式下发 |
 | `AW_ALLOW_MOCK` | 空（按绑定地址判定） | 显式允许无 key 时走 MockProvider；`false` 则无 key 启动即拒绝 |
 | `AW_MAX_STEPS` / `AW_BUDGET_TOKENS` | `20` / `200000` | 单任务步数与 token 预算 |
 | `AW_MAX_CONCURRENT_TASKS` | `4` | 全局同时运行的任务上限，超出的排队 |
-| `AW_RATE_LIMIT_PER_MINUTE` | `120` | 任务写接口（创建 / 启动 / 恢复）每 IP 每分钟请求上限，超限返回 429 + `Retry-After` |
+| `AW_RATE_LIMIT_PER_MINUTE` | `120` | 任务写接口（创建 / 启动 / 恢复）与 Agent 试运行（dry-run）每 IP 每分钟请求上限，超限返回 429 + `Retry-After` |
 | `AW_TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；默认空=不信任代理头，按 TCP 对端计数 |
 | `AW_COST_INPUT_PER_1K_TOKENS` / `AW_COST_OUTPUT_PER_1K_TOKENS` | `0` / `0` | 输入/输出 token 每 1k 单价，任一 >0 时启用分项费用估算 |
 | `AW_TRACE_MAX_BYTES` / `AW_REPLAY_RETENTION_DAYS` | `10485760` / `30` | `trace.jsonl` 轮转大小上限 / 录制回放文件保留天数 |
@@ -237,17 +239,17 @@ python -m agent_workbench.eval --nightly       # 真模型冒烟门禁（需 AW_
 | L2 | 浏览器只读白名单 + URL 策略（协议/DNS/端口）+ 仅本机监听的固定出口代理（PinnedEgressProxy，逐请求含重定向与子资源） | `src/agent_workbench/security/url_policy.py`、`src/agent_workbench/tools/browser/` |
 | L3 | 高风险动作人工审批，超时 fail-closed，载荷带脱敏参数；待审批项落库，重启后可恢复 | `src/agent_workbench/core/approval.py`、`src/agent_workbench/security/redact.py` |
 | L4 | 工具参数出网/外泄启发式检测（仅密钥形态与高熵字符串，**无 PII 掩码**） | `src/agent_workbench/security/egress.py` |
-| L5 | 角色-工具白名单，越权调用先于执行被拒 | `src/agent_workbench/core/registry.py` |
+| L5 | 角色-工具白名单；自定义 Agent 只下发定义内显式选择的工具（`custom_accessible=true`），未选工具/越权调用先于执行被拒；平台安全规则追加在用户提示词之后 | `src/agent_workbench/core/registry.py`、`src/agent_workbench/agents/custom.py` |
 | L6 | 每任务独立代码沙箱，task_id 由执行上下文注入 | `src/agent_workbench/tools/sandbox/runner.py` |
 
-**诚实的边界**：单实例、单用户口径；API 认证为可选单 API key（非回环绑定强制），无租户隔离、无多用户体系；不支持自定义 Agent。日志与 MCP stdout 只记录脱敏内容/长度，异常只保留类型与脱敏摘要；`trace.jsonl` 有大小轮转，录制回放与长期记忆有保留期和清理入口。
+**诚实的边界**：单实例、单用户口径；API 认证为可选单 API key（非回环绑定强制），无租户隔离、无多用户体系；自定义 Agent 定义在单实例内对所有使用者可见、明文存储（前端对疑似密钥给出建议性警告但不阻断保存），模型提供方必须与部署配置一致。日志与 MCP stdout 只记录脱敏内容/长度，异常只保留类型与脱敏摘要；`trace.jsonl` 有大小轮转，录制回放与长期记忆有保留期和清理入口。
 artifact 读写限本任务目录，报告版本化不覆盖。出网检测是启发式，可能误报/漏报；它**只识别密钥形态和高熵字符串，不识别也不掩码邮箱、手机号、身份证号等个人信息**。其他已知缺口见
 [docs/AUDIT.md](docs/AUDIT.md) 与 ROADMAP。
 
 ## 已知限制
 
-- **不支持用户自定义 Agent**：四个角色的提示词、工具白名单与模型配置固定在代码和环境变量中，没有 Agent 模型/CRUD 界面。
-- **没有多用户体系**：单实例部署，任务、报告与长期记忆对所有访问者共享；API key 只是单密钥门禁，不能区分用户或做数据隔离。
+- **自定义 Agent 的边界**：自定义 Agent 定义与版本在单实例内对所有使用者共享，没有用户级权限隔离；Supervisor 的规划与派发逻辑固定不可替换（只允许替换研究模式下的调研/编码/评审工作角色）；模型提供方只能选择部署已配置的 provider（密钥不进入定义）；系统提示词中的疑似密钥扫描是前端建议性警告，定义与快照以明文存入 SQLite；试运行仍会消耗模型 token，受任务写接口限流约束，且不写入任务/事件/长期记忆。
+- **没有多用户体系**：单实例部署，任务、报告、长期记忆与自定义 Agent 定义对所有访问者共享；API key 只是单密钥门禁，不能区分用户或做数据隔离。
 - 浏览器为只读工具集，不支持点击等交互（P3 决策项）；`playwright` 模式需要 Chromium 与系统依赖（镜像已内置）。
 - 离线 smoke 集仅 5 个手写 fixture 任务，只用于链路冒烟；nightly 真模型门禁仍使用 fixture 网页。
 - 离线指标只代表链路回归，不代表模型泛化能力；对照评测结论的适用范围见 [docs/EVAL.md](docs/EVAL.md)。
@@ -304,7 +306,7 @@ AgentWorkbench/
 
 ## 路线图
 
-M0–M3 原型已完成，当前处于 **P3 产品化**探索阶段；产品方向已确定为**多 Agent 研究与评测平台**（不增加用户自定义 Agent、不建设多用户体系，保持单实例部署）。
+M0–M3 原型已完成，当前处于 **P3 产品化**维护阶段；产品方向已确定为**多 Agent 研究与评测平台**（支持版本化自定义 Agent，不建设多用户体系，保持单实例部署）。
 历史 P0/P1/P2 各项的落地情况与仍未关闭的缺口以 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/AUDIT.md](docs/AUDIT.md) 为准，不笼统宣称“全部关闭”。
 
 ## 本地一键验证

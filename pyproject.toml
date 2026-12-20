@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-workbench"
 version = "0.1.2"
-description = "多 Agent 研究与评测平台：自研编排循环，内置多 Agent 协作完成调研、浏览器操作、代码执行、报告生成与评测（单实例、无自定义 Agent）"
+description = "多 Agent 研究与评测平台：自研编排循环，内置多 Agent 协作与用户自定义 Agent，完成调研、浏览器操作、代码执行、报告生成与评测（单实例、无多用户体系）"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
