@@ -40,7 +40,7 @@ export function CountUp({
   style?: CSSProperties
 }) {
   const [display, setDisplay] = useState(value)
-  // AW3-17: honor the OS reduced-motion setting instead of animating numbers.
+  //  honor the OS reduced-motion setting instead of animating numbers.
   const reduceMotion = useReducedMotion()
   // Transition from the last shown value, not from 0: live telemetry refetches
   // every 2s and a reset-to-zero sweep makes running numbers unreadable.

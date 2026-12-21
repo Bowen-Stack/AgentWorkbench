@@ -153,13 +153,15 @@ class SandboxRunPythonTool(Tool):
                 if stream is None:
                     return 0
                 total = 0
-                while True:
-                    chunk = await stream.read(4096)
+                # 读满 limit 即停止，不再继续把子进程的无限输出读进内存丢弃。
+                # 旧实现 total 无界增长、读循环永不中断，一个 `while True: print(...)`
+                # 会让读取任务持续运行到超时，白耗 CPU/内存。停止读取后子进程的 stdout
+                # 管道会在写满时阻塞，由外层 wait_for(timeout) 触发 kill。
+                while total < limit:
+                    chunk = await stream.read(min(4096, limit - total))
                     if not chunk:
                         break
-                    remaining = limit - total
-                    if remaining > 0:
-                        chunks.append(chunk[:remaining])
+                    chunks.append(chunk)
                     total += len(chunk)
                 return total
 

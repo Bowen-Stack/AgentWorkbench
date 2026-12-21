@@ -465,7 +465,7 @@ class _FatalWorker(WorkerAgent):
 
 
 async def test_scheduler_unwraps_base_exception_group(tmp_path: Path) -> None:
-    """AW3-25：TaskGroup 抛 BaseExceptionGroup 时解包出原始 BaseException."""
+    """TaskGroup 抛 BaseExceptionGroup 时解包出原始 BaseException."""
     scheduler = _scheduler_stack(tmp_path, {"researcher": _FatalWorker}, concurrency=1)
     subtasks = [SubTask(id="s1", kind="research", description="d", assignee="researcher")]
     with pytest.raises(_FatalSignal, match="fatal"):
@@ -694,7 +694,7 @@ async def test_replan_failure_falls_back_to_review_failed(tmp_path: Path) -> Non
 async def test_memory_write_failure_is_logged_not_silently_swallowed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """AW3-23：任务完成后长期记忆写入失败仍保持 completed，但必须记录异常日志."""
+    """任务完成后长期记忆写入失败仍保持 completed，但必须记录异常日志."""
     from agent_workbench.memory.longterm import LongTermMemory as _LTM  # noqa: PLC0415
     from agent_workbench.observability.logging import configure_logging  # noqa: PLC0415
 

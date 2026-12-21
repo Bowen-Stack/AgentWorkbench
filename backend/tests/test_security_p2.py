@@ -81,7 +81,7 @@ def test_redact_event_payload_masks_secret_values() -> None:
     }
     out = redact_event_payload(payload)
     assert "x" * 24 not in out["result"]
-    # 代码字面量与普通摘要保留（AW3-03：只掩码高置信度凭据）
+    # 代码字面量与普通摘要保留（只掩码高置信度凭据）
     assert out["code"] == payload["code"]
     assert blob not in out["blob"]
     assert redact_event_payload(f"raw {DIGEST} end") == f"raw {DIGEST} end"
@@ -227,7 +227,7 @@ async def test_stats_separate_egress_from_injections(tmp_path: Path) -> None:
 
 
 def test_redaction_key_variants_and_goal_exemption() -> None:
-    """AW3-03：带连字符的凭据键被掩码；任务目标字段不做密钥式替换."""
+    """带连字符的凭据键被掩码；任务目标字段不做密钥式替换."""
     from agent_workbench.security.redact import redact_storage_payload  # noqa: PLC0415
 
     digest = "ab" * 32

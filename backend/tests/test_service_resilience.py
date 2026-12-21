@@ -203,7 +203,7 @@ async def test_terminal_commit_failure_marks_not_ready_then_recovers(
 async def test_resume_launch_failure_returns_503_and_emits_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AW3-06：续跑初始化失败不卡在 RUNNING；落 FAILED + 结束事件，接口明确报错."""
+    """续跑初始化失败不卡在 RUNNING；落 FAILED + 结束事件，接口明确报错."""
     from agent_workbench.memory.persistence import TaskRepository  # noqa: PLC0415
 
     settings = _settings(tmp_path)
@@ -291,7 +291,7 @@ async def test_queued_cancel_emits_terminal_event(tmp_path: Path) -> None:
 
 
 async def test_shutdown_awaits_periodic_gc_task(tmp_path: Path) -> None:
-    """AW3-23：关停时取消周期清理任务并等待其退出（包括取消收尾）."""
+    """关停时取消周期清理任务并等待其退出（包括取消收尾）."""
     import asyncio  # noqa: PLC0415
 
     app = create_app(_settings(tmp_path))

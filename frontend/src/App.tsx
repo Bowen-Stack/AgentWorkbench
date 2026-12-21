@@ -184,7 +184,7 @@ function Header() {
           </button>
         </div>
       </div>
-      {/* AW3-17: narrow screens get an expandable navigation entry. */}
+      {/*  narrow screens get an expandable navigation entry. */}
       {menuOpen && (
         <nav
           id="mobile-nav"

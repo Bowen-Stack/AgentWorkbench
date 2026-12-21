@@ -190,9 +190,12 @@ class AgentRunner:
         if tool is not None and tool.risk == "high" and permitted:
             status = await self._gate.request(state, call, agent)
             if status == "timeout":
+                # 无论 fail/reject 模式都先写 call.error，保证工具事件流里
+                # 超时也带 error_code，而不是 error=null（此前 fail 模式直接 raise，
+                # 事件里只有 APPROVAL_TIMEOUT、无 tool 错误标记）。
+                call.error = "approval timeout: call skipped"
+                call.error_code = ToolErrorCode.TIMEOUT
                 if self._settings.approval_timeout_action == "reject":
-                    call.error = "approval timeout: call skipped"
-                    call.error_code = ToolErrorCode.TIMEOUT
                     await self._publish_tool_outcome(state, call, agent)
                     await self._append_tool_message(messages, call.name, call.error, call.id)
                     return

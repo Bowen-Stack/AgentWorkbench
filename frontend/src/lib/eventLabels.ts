@@ -1,6 +1,6 @@
 import type { AgentEvent } from './types'
 
-/** AW3-12: plain-language Chinese labels for event types. */
+/**  plain-language Chinese labels for event types. */
 export const EVENT_LABELS: Record<string, string> = {
   'agent.started': '开始执行',
   'agent.step': '模型思考',

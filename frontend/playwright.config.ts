@@ -34,7 +34,7 @@ const pythonCandidates = [
 // CI installs the backend into the runner's Python (no .venv); fall back to PATH python.
 const backendPython = pythonCandidates.find((candidate) => existsSync(candidate)) ?? 'python'
 
-// AW3-11: e2e must never reuse a developer's :8000 backend or read its local env.
+//  e2e must never reuse a developer's :8000 backend or read its local env.
 // Use dedicated ports, a throwaway working/data directory, scripted mock model and
 // the fake browser so the run is hermetic and deterministic.
 const backendPort = Number(process.env.AW_E2E_BACKEND_PORT ?? 18080)

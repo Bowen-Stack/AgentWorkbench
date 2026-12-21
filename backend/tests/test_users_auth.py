@@ -56,6 +56,7 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
         "checkpoint_db": tmp_path / "ck.db",
         "llm_api_key": None,
         "auth_enabled": True,
+        "auth_allow_registration": True,
         "auth_rate_limit_per_minute": 1000,
     }
     values.update(overrides)
@@ -318,6 +319,7 @@ async def test_session_expiry_requires_relogin(tmp_path: Path) -> None:
 
 
 async def test_auth_endpoints_rate_limited(tmp_path: Path) -> None:
+    # 登录/注册按来源 IP 各自独立分桶（高水位 DoS 防护），跨类型不共享配额。
     app = create_app(_settings(tmp_path, auth_rate_limit_per_minute=2))
     async with app.router.lifespan_context(app), _client(app) as client:
         assert (
@@ -332,12 +334,20 @@ async def test_auth_endpoints_rate_limited(tmp_path: Path) -> None:
                 json={"username": "user2", "password": "password-123"},
             )
         ).status_code == 201
-        third = await client.post(
-            "/api/v1/auth/login",
-            json={"identifier": "user1", "password": "password-123"},
+        # 注册桶已用满 2 次，第 3 次注册被限流（与登录桶互不影响）。
+        blocked = await client.post(
+            "/api/v1/auth/register",
+            json={"username": "user3", "password": "password-123"},
         )
-        assert third.status_code == 429
-        assert int(third.headers["retry-after"]) >= 1
+        assert blocked.status_code == 429
+        assert int(blocked.headers["retry-after"]) >= 1
+        # 登录桶仍独立，首次登录不受注册桶影响。
+        assert (
+            await client.post(
+                "/api/v1/auth/login",
+                json={"identifier": "user1", "password": "password-123"},
+            )
+        ).status_code == 200
 
 
 # ---- 初始管理员 / 注册开关 / 管理员能力 ----
@@ -949,14 +959,11 @@ async def test_stats_and_metrics_scoped_per_user_admin_global(tmp_path: Path) ->
         assert admin_stats["completed"] == 1
         assert admin_stats["events"] >= alice_stats["events"]
 
-        alice_metrics = (await client.get("/metrics", headers=ah)).text
-        bob_metrics = (await client.get("/metrics", headers=bh)).text
+        # /metrics 暴露进程级全局指标，仅管理员可见；普通用户 403。
+        assert (await client.get("/metrics", headers=ah)).status_code == 403
+        assert (await client.get("/metrics", headers=bh)).status_code == 403
         admin_metrics = (await client.get("/metrics", headers=mh)).text
-        assert "\naw_tasks 1\n" in alice_metrics
-        assert "\naw_tasks 1\n" in bob_metrics
         assert "\naw_tasks 2\n" in admin_metrics
-        assert "\naw_llm_calls 0\n" in bob_metrics
-        assert "\naw_llm_calls 0\n" not in alice_metrics
 
 
 # ---- 限流按用户计数 ----

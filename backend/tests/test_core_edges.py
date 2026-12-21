@@ -398,7 +398,7 @@ def test_compaction_handles_empty_middle_and_many_excerpts(tmp_path: Path) -> No
     gate = ApprovalGate(bus, settings.approval_timeout_s)
     runner = AgentRunner(MockProvider(script=[]), _registry(), bus, settings, gate, "supervisor")
     state = _state(tmp_path)
-    state.steps = 100  # AW3-25：步数过半不再单独触发压缩
+    state.steps = 100  # 步数过半不再单独触发压缩
 
     short = [
         Message(role="system", content="s"),

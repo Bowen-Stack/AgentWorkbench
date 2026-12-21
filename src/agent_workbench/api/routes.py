@@ -321,6 +321,11 @@ def register_output_routes(app: FastAPI, service: TaskService) -> None:
 def register_event_routes(  # noqa: PLR0915 -- SSE 路由组装集中在一处
     app: FastAPI, service: TaskService, bus: MessageBus
 ) -> None:
+    # 单用户 SSE 连接计数（配合 bus 的全局 max_sse_connections 上限）
+    _sse_settings = app.state.settings
+    _sse_per_user: dict[str, int] = {}
+    _max_sse_per_user = _sse_settings.max_sse_connections_per_user
+
     @app.get("/api/v1/tasks/{task_id}/events")
     async def stream_events(  # noqa: PLR0915 -- SSE 入口参数与校验集中
         task_id: str,
@@ -349,9 +354,22 @@ def register_event_routes(  # noqa: PLR0915 -- SSE 路由组装集中在一处
 
         async def generator() -> AsyncIterator[dict[str, str]]:  # noqa: PLR0912
             sent = start_seq
+            uid = principal.user_id
+            # 单用户连接上限，超限返回错误事件并结束
+            if _sse_per_user.get(uid, 0) >= _max_sse_per_user:
+                yield {"event": "error", "data": "too many concurrent event streams"}
+                return
+            _sse_per_user[uid] = _sse_per_user.get(uid, 0) + 1
             # 订阅放进生成器内部，整个生命周期都在 try/finally 保护下，
             # 任何时点被取消都保证 unsubscribe。
-            queue = bus.subscribe(task_id)
+            try:
+                queue = bus.subscribe(task_id)
+            except RuntimeError as exc:
+                _sse_per_user[uid] -= 1
+                if _sse_per_user[uid] <= 0:
+                    _sse_per_user.pop(uid, None)
+                yield {"event": "error", "data": str(exc)}
+                return
             try:
                 # 回放超出内存保留窗口时由服务层读 EventStore
                 replayed = await service.replay(
@@ -401,6 +419,9 @@ def register_event_routes(  # noqa: PLR0915 -- SSE 路由组装集中在一处
                         return
             finally:
                 bus.unsubscribe(task_id, queue)
+                _sse_per_user[uid] -= 1
+                if _sse_per_user[uid] <= 0:
+                    _sse_per_user.pop(uid, None)
 
         return EventSourceResponse(generator())
 
@@ -413,11 +434,13 @@ def register_misc_routes(app: FastAPI, service: TaskService) -> None:
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics(
-        principal: Annotated[Principal, Depends(get_principal)],
+        principal: Annotated[Principal, Depends(require_admin)],
     ) -> PlainTextResponse:
-        return PlainTextResponse(
-            service.metrics(principal.user_id, global_view=_global_view(principal))
-        )
+        # /metrics 暴露进程级全局指标（SSE 连接数、排队数、事件写入健康、
+        # 全局任务/token 等），非管理员不得访问。此前用 get_principal + global_view
+        # 只按任务过滤，但 sse_connections/queued/event_write 等进程级指标仍会泄漏全局
+        # 信息，与 README「普通用户看不到全局指标」矛盾。改为仅管理员可见。
+        return PlainTextResponse(service.metrics(principal.user_id, global_view=True))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

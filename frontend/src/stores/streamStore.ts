@@ -5,7 +5,7 @@ import { isTerminal, matchesRun } from '../lib/types'
 export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed'
 
 /**
- * AW3-12: bound the in-memory event list so a long-running task cannot make
+ *  bound the in-memory event list so a long-running task cannot make
  * every append copy an ever-growing array. The UI only shows a recent window.
  */
 export const MAX_STREAM_EVENTS = 2000

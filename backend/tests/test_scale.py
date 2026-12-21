@@ -274,7 +274,7 @@ async def test_gc_retention(tmp_path: Path) -> None:
 
 
 async def test_delete_cleans_artifacts_and_longterm_memory(tmp_path: Path) -> None:
-    """AW3-02：删除任务同时清理产物目录与引用该任务的长期记忆条目."""
+    """删除任务同时清理产物目录与引用该任务的长期记忆条目."""
     from agent_workbench.memory.longterm import MemoryItem  # noqa: PLC0415
 
     container = AppContainer(_settings(tmp_path))

@@ -18,6 +18,8 @@ _REPORT_PATH = re.compile(r"^/api/v1/tasks/[^/]+/report/?$")
 _TASK_MUTATION_PATH = re.compile(r"^/api/v1/tasks(?:/[^/]+/(?:start|resume))?/?$")
 _AGENT_DRY_RUN_PATH = re.compile(r"^/api/v1/agents/[^/]+/dry-run/?$")
 _AUTH_PATH = re.compile(r"^/api/v1/auth/(?:register|login)/?$")
+_LOGIN_PATH = re.compile(r"^/api/v1/auth/login/?$")
+_REGISTER_PATH = re.compile(r"^/api/v1/auth/register/?$")
 # 限流分桶表超过该规模时清理过期桶，防止大量源地址撑爆内存
 _MAX_RATE_LIMIT_BUCKETS = 1024
 
@@ -196,8 +198,11 @@ class RateLimitMiddleware:
             path = str(scope.get("path", ""))
             now = time.monotonic()
             if self._auth_max_requests > 0 and _AUTH_PATH.match(path):
-                # 注册/登录按客户端地址限流（此时还没有认证主体），防暴力尝试
-                key = f"auth:{self.client_address(scope)}"
+                # 登录/注册各自独立分桶，且只作「来源 IP 高水位」DoS 防护
+                # （阈值远高于账号维度失败计数）。此前两者共用一个桶、10 次就锁死，
+                # 任一匿名请求都会消耗配额，正确密码也被 429。
+                kind = "login" if _LOGIN_PATH.match(path) else "register"
+                key = f"auth:{kind}:{self.client_address(scope)}"
                 allowed, retry_after = self._hit(
                     key,
                     now,

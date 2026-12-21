@@ -76,6 +76,7 @@ class MessageBus:
         history_limit: int = 500,
         history_max_tasks: int = 512,
         subscriber_queue_size: int = 256,
+        max_subscribers: int = 500,
         write_queue_size: int = 10_000,
         write_failure_threshold: int = 50,
         trace_max_bytes: int = 10 * 1024 * 1024,
@@ -86,6 +87,7 @@ class MessageBus:
         self._history_limit = history_limit
         self._max_history_tasks = max(1, history_max_tasks)
         self._subscriber_queue_size = subscriber_queue_size
+        self._max_subscribers = max(1, max_subscribers)
         # 发布前富化事件载荷（api 层注入，把 LLM 延迟/tokens 挂到 agent.step）
         self._enricher = enricher
         self._seq: dict[str, int] = {}
@@ -198,6 +200,9 @@ class MessageBus:
         return event
 
     def subscribe(self, task_id: str) -> asyncio.Queue[AgentEvent]:
+        # 全局 SSE 连接上限——每个连接持有一个 Queue，无界增长会耗尽内存/FD
+        if self.active_subscribers() >= self._max_subscribers:
+            raise RuntimeError("too many concurrent event stream subscribers")
         queue: asyncio.Queue[AgentEvent] = asyncio.Queue(maxsize=self._subscriber_queue_size)
         self._subscribers.setdefault(task_id, []).append(queue)
         return queue

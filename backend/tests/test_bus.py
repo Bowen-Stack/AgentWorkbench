@@ -283,7 +283,7 @@ async def test_writer_survives_sink_failure(tmp_path: Path) -> None:
 
 
 async def test_history_window_tasks_are_bounded_with_lru_eviction(tmp_path: Path) -> None:
-    """AW3-04：内存事件窗口任务数有上限，超出按 LRU 驱逐（回放仍走 EventStore）."""
+    """内存事件窗口任务数有上限，超出按 LRU 驱逐（回放仍走 EventStore）."""
     bus = MessageBus(tmp_path, history_limit=2, history_max_tasks=2)
     await bus.start()
     try:

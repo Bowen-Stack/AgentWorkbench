@@ -15,6 +15,7 @@ import asyncio
 import json
 import re
 import secrets
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -284,6 +285,35 @@ async def _issue_session(
     return AuthResponse(token=token, expires_at=expires_at, user=user.to_public())
 
 
+# 账号维度登录失败计数（失败才计数、成功清零），防单账号暴力破解。
+# 中间件层的 auth IP 限流只作高水位 DoS 防护，真正的暴力破解防护在这里按账号维度做，
+# 避免 IP 桶（尤其反代后塌缩）把同来源的正常用户误锁。
+_LOGIN_FAILURES: dict[str, tuple[float, int]] = {}
+_LOGIN_FAILURE_WINDOW_S = 60.0
+_LOGIN_MAX_FAILURES = 5
+_LOGIN_FAILURE_BUCKETS_MAX = 10_000
+
+
+def _login_failure_count(identifier: str, now: float) -> int:
+    start, count = _LOGIN_FAILURES.get(identifier, (now, 0))
+    if now - start >= _LOGIN_FAILURE_WINDOW_S:
+        return 0
+    return count
+
+
+def _record_login_failure(identifier: str, now: float) -> None:
+    start, count = _LOGIN_FAILURES.get(identifier, (now, 0))
+    if now - start >= _LOGIN_FAILURE_WINDOW_S:
+        start, count = now, 0
+    _LOGIN_FAILURES[identifier] = (start, count + 1)
+    if len(_LOGIN_FAILURES) > _LOGIN_FAILURE_BUCKETS_MAX:
+        _LOGIN_FAILURES.clear()
+
+
+def _reset_login_failures(identifier: str) -> None:
+    _LOGIN_FAILURES.pop(identifier, None)
+
+
 def register_auth_routes(  # noqa: PLR0915 -- 认证/用户管理路由集中注册
     app: FastAPI, settings: Settings, user_store: UserStore
 ) -> None:
@@ -315,13 +345,21 @@ def register_auth_routes(  # noqa: PLR0915 -- 认证/用户管理路由集中注
     async def login(body: LoginBody) -> AuthResponse:
         _require_enabled(settings)
         identifier = body.identifier.strip().lower()
+        now = time.monotonic()
+        # 账号已锁定（连续失败达阈值）时直接拒绝，不验密。
+        if _login_failure_count(identifier, now) >= _LOGIN_MAX_FAILURES:
+            raise HTTPException(
+                status_code=429, detail="too many failed login attempts, try again later"
+            )
         user = await user_store.get_by_identifier(identifier)
         encoded = user.password_hash if user is not None else dummy_password_hash()
         matched = await asyncio.to_thread(verify_password, body.password, encoded)
         if user is None or not matched:
+            _record_login_failure(identifier, now)
             raise HTTPException(status_code=401, detail="invalid username or password")
         if not user.is_active:
             raise HTTPException(status_code=403, detail="account is disabled")
+        _reset_login_failures(identifier)
         return await _issue_session(settings, user_store, user)
 
     @app.post("/api/v1/auth/logout", response_model=AuthStatusResponse)
@@ -368,6 +406,26 @@ def register_auth_routes(  # noqa: PLR0915 -- 认证/用户管理路由集中注
                 status_code=409, detail="username or email already registered"
             ) from None
         return user.to_public()
+
+    @app.delete("/api/v1/admin/users/{user_id}", status_code=204)
+    async def delete_user(
+        user_id: str,
+        principal: Annotated[Principal, Depends(require_admin)],
+    ) -> None:
+        # 管理员删除账号（连同会话）。保护：不能删自己、不能删最后一个活跃管理员。
+        _require_enabled(settings)
+        target = await user_store.get_by_id(user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="user not found")
+        if target.id == principal.user_id:
+            raise HTTPException(status_code=400, detail="cannot delete yourself")
+        if target.is_admin and target.is_active and await user_store.count_active_admins() <= 1:
+            raise HTTPException(status_code=400, detail="cannot delete the only active admin")
+        deleted = await user_store.delete_user(user_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="user not found")
+        # 说明：该用户的任务/自定义 Agent/长期记忆等业务数据按 owner 归属，删除账号后
+        # 这些数据不可再访问；正式上线前请评估是否需要在删除前导出或一并清理。
 
     @app.patch("/api/v1/admin/users/{user_id}", response_model=UserPublic)
     async def update_user(
