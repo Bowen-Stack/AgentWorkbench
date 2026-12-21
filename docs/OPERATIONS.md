@@ -196,7 +196,7 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
   （见上方步骤与 `ops/.env.example`）或通过 shell/`--env-file` 提供 Compose 专用
   `AW_SANDBOX_REGISTRY_MIRROR=https://…/`。它不是应用 `Settings` 字段，只传给 `sandbox-daemon`，
   不应写入 `ops/env/local.env` 等应用 env 文件；默认不配置任何第三方镜像站。
-- **应用镜像标签**：`image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.2}` 与 `pyproject.toml` 版本保持一致。
+- **应用镜像标签**：`image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.2.1}` 与 `pyproject.toml` 版本保持一致。
 - **资源与日志上限**：
 
   | 服务 | mem_limit | cpus | pids_limit | 日志轮转 |

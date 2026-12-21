@@ -50,7 +50,7 @@
 | 同条件对照（本机复测） | 12 任务单轮：两臂 `task_success` 均 12/12，引用回访 100%（native 36/36、json 31/31）；tokens 183161 vs 194587，steps 58 vs 70 | `--compare`，DashScope qwen-plus；单轮不具统计显著性，方法见 [docs/EVAL.md](docs/EVAL.md) |
 | 跨任务验证（仓库记录） | 24 任务 × 2 轮 × 2 臂 = 96 次，任务级置换检验 | 2026-12-15 记录，本机未重跑；见 [docs/EVAL.md](docs/EVAL.md) |
 
-版本 0.1.2 · Python ≥ 3.12 · 本地未配置 LLM 时，回环地址（`127.0.0.1` / `localhost` / `::1`）自动使用 MockProvider，对外绑定地址需显式 `AW_ALLOW_MOCK=true`（见 [docs/OPERATIONS.md](docs/OPERATIONS.md)），**离线即可跑通全链路**。生产编排默认要求真实模型与真实浏览器（见下文部署）。
+版本 0.2.1 · Python ≥ 3.12 · 本地未配置 LLM 时，回环地址（`127.0.0.1` / `localhost` / `::1`）自动使用 MockProvider，对外绑定地址需显式 `AW_ALLOW_MOCK=true`（见 [docs/OPERATIONS.md](docs/OPERATIONS.md)），**离线即可跑通全链路**。生产编排默认要求真实模型与真实浏览器（见下文部署）。
 
 > **这个项目不是什么**：不是生产级多 Agent 平台，也不是多租户 SaaS；没有实现个人信息（PII）掩码，没有找回密码/邮箱验证，也不支持多副本水平扩展。它是 **单实例部署的多 Agent 循环、工具治理与评测实验平台**：内存态任务表 + SQLite 存储；默认单用户模式，开启 `AW_AUTH_ENABLED=true` 后可在同一实例内按用户隔离数据（自定义 Agent 默认私有，内置预设只读共享）。
 > 断点续跑覆盖**真进程硬杀**场景：规划后 / 首个子任务后 / 评审中 kill 进程，新进程 `resume` 不重跑已完成子任务
@@ -187,7 +187,7 @@ Compose 默认行为（详见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）：
 
 - 先把沙箱镜像预下载到内部沙箱 daemon（`sandbox-image` 服务默认执行，成功后 `app` 才启动，不再需要 `--profile warmup`）；无法直连 Docker Hub 时在 `ops/.env`（示例 `ops/.env.example`）设置 `AW_SANDBOX_REGISTRY_MIRROR`，启动与校验步骤见 `docs/OPERATIONS.md` 第 5 节；
 - `AW_BROWSER_MODE` 默认为 `playwright`（真实浏览器），本地开发直接跑源码时仍为 `fake`；
-- 应用镜像默认标签与 `pyproject.toml` 版本一致（`0.1.2`，可用 `AW_IMAGE_TAG` 覆盖）；
+- 应用镜像默认标签与 `pyproject.toml` 版本一致（`0.2.1`，可用 `AW_IMAGE_TAG` 覆盖）；
 - 所有服务设置了内存 / CPU / pids 上限与 `json-file` 日志轮转。
 
 ### Docker 沙箱
