@@ -90,7 +90,6 @@ async def test_initialize_handshake() -> None:
     from agent_workbench import __version__  # noqa: PLC0415
 
     assert init_req.params["clientInfo"]["version"] == __version__
-    assert init_req.params["clientInfo"]["version"] == "0.1.2"
     # 握手成功后发 initialized 通知
     assert transport.notifications[0].method == "notifications/initialized"
 
