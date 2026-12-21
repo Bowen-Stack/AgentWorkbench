@@ -17,6 +17,24 @@ function formatDate(value: string): string {
 const INPUT_CLASS =
   'mt-1 w-full rounded-md border border-hud bg-paper/60 px-3 py-2 text-sm text-ink focus:border-brand/60'
 
+// Mirrors src/agent_workbench/config.py (auth_password_min_length default 8)
+// and src/agent_workbench/api/auth.py (_PASSWORD_MAX = 128). The backend remains
+// authoritative if a deployment overrides the minimum length.
+const PASSWORD_MIN_LENGTH = 8
+const PASSWORD_MAX_LENGTH = 128
+
+function passwordValidationError(password: string, confirmation: string): string | null {
+  if (!password) return '请输入新密码'
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    return `密码至少需要 ${PASSWORD_MIN_LENGTH} 个字符`
+  }
+  if (password.length > PASSWORD_MAX_LENGTH) {
+    return `密码不能超过 ${PASSWORD_MAX_LENGTH} 个字符`
+  }
+  if (password !== confirmation) return '两次输入的密码不一致'
+  return null
+}
+
 export function AdminUsers() {
   useDocumentTitle('用户管理')
   const auth = useAuth()
@@ -27,6 +45,10 @@ export function AdminUsers() {
   const [isAdmin, setIsAdmin] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [resetTarget, setResetTarget] = useState<UserPublic | null>(null)
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [resetError, setResetError] = useState<string | null>(null)
 
   const users = useQuery({
     queryKey: ['admin-users'],
@@ -69,6 +91,37 @@ export function AdminUsers() {
     onError: (exc) => setActionError(`更新失败：${errorText(exc)}`),
   })
 
+  const resetPassword = useMutation({
+    mutationFn: (input: { user: UserPublic; password: string }) =>
+      api.updateUser(input.user.id, { password: input.password }),
+    onSuccess: (updated) => {
+      invalidate()
+      setResetTarget(null)
+      setNewPassword('')
+      setConfirmPassword('')
+      setResetError(null)
+      setActionError(null)
+      setNotice(`已重置用户「${updated.username}」的密码`)
+    },
+    onError: (exc) => setResetError(`重置密码失败：${errorText(exc)}`),
+  })
+
+  function openReset(user: UserPublic): void {
+    setResetTarget(user)
+    setNewPassword('')
+    setConfirmPassword('')
+    setResetError(null)
+    setActionError(null)
+    setNotice(null)
+  }
+
+  function closeReset(): void {
+    setResetTarget(null)
+    setNewPassword('')
+    setConfirmPassword('')
+    setResetError(null)
+  }
+
   if (!auth.enabled || !auth.user) return null
   if (!auth.user.is_admin) {
     return (
@@ -84,6 +137,17 @@ export function AdminUsers() {
     setActionError(null)
     setNotice(null)
     createUser.mutate()
+  }
+
+  function onResetPassword(event: FormEvent<HTMLFormElement>, user: UserPublic): void {
+    event.preventDefault()
+    setResetError(null)
+    const validationError = passwordValidationError(newPassword, confirmPassword)
+    if (validationError) {
+      setResetError(validationError)
+      return
+    }
+    resetPassword.mutate({ user, password: newPassword })
   }
 
   return (
@@ -173,40 +237,118 @@ export function AdminUsers() {
             {users.data.map((user) => {
               const isSelf = user.id === auth.user?.id
               return (
-                <li key={user.id} className="flex flex-wrap items-center gap-3 py-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-                      <span>{user.username}</span>
-                      {user.is_admin && <span className="pill on">管理员</span>}
-                      {!user.is_active && <span className="pill text-danger">已停用</span>}
-                      {isSelf && <span className="pill">当前用户</span>}
-                    </p>
-                    <p className="mt-1 break-all font-mono text-[11px] text-muted">
-                      {user.email ?? '未设置邮箱'} · 创建于 {formatDate(user.created_at)}
-                    </p>
+                <li key={user.id} className="flex flex-col py-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                        <span>{user.username}</span>
+                        {user.is_admin && <span className="pill on">管理员</span>}
+                        {!user.is_active && <span className="pill text-danger">已停用</span>}
+                        {isSelf && <span className="pill">当前用户</span>}
+                      </p>
+                      <p className="mt-1 break-all font-mono text-[11px] text-muted">
+                        {user.email ?? '未设置邮箱'} · 创建于 {formatDate(user.created_at)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="pill"
+                        aria-expanded={resetTarget?.id === user.id}
+                        aria-label={`重置密码 ${user.username}`}
+                        disabled={resetPassword.isPending}
+                        onClick={() =>
+                          resetTarget?.id === user.id ? closeReset() : openReset(user)
+                        }
+                      >
+                        重置密码
+                      </button>
+                      <button
+                        type="button"
+                        className="pill"
+                        disabled={isSelf || updateUser.isPending}
+                        onClick={() =>
+                          updateUser.mutate({ user, patch: { is_active: !user.is_active } })
+                        }
+                      >
+                        {user.is_active ? '停用' : '启用'}
+                      </button>
+                      <button
+                        type="button"
+                        className="pill"
+                        disabled={isSelf || updateUser.isPending}
+                        onClick={() =>
+                          updateUser.mutate({ user, patch: { is_admin: !user.is_admin } })
+                        }
+                      >
+                        {user.is_admin ? '取消管理员' : '设为管理员'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="pill"
-                      disabled={isSelf || updateUser.isPending}
-                      onClick={() =>
-                        updateUser.mutate({ user, patch: { is_active: !user.is_active } })
-                      }
+                  {resetTarget?.id === user.id && (
+                    <form
+                      className="mt-3 rounded-md border border-hud bg-paper/40 p-3"
+                      aria-label={`重置密码：${user.username}`}
+                      noValidate
+                      onSubmit={(event) => onResetPassword(event, user)}
                     >
-                      {user.is_active ? '停用' : '启用'}
-                    </button>
-                    <button
-                      type="button"
-                      className="pill"
-                      disabled={isSelf || updateUser.isPending}
-                      onClick={() =>
-                        updateUser.mutate({ user, patch: { is_admin: !user.is_admin } })
-                      }
-                    >
-                      {user.is_admin ? '取消管理员' : '设为管理员'}
-                    </button>
-                  </div>
+                      <p className="text-sm font-semibold text-ink">
+                        为「{user.username}」设置新密码
+                      </p>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <label className="flex flex-col gap-1 text-sm font-semibold text-ink-soft">
+                          新密码
+                          <input
+                            name="reset-password"
+                            type="password"
+                            className={INPUT_CLASS}
+                            required
+                            minLength={PASSWORD_MIN_LENGTH}
+                            maxLength={PASSWORD_MAX_LENGTH}
+                            autoComplete="new-password"
+                            value={newPassword}
+                            onChange={(event) => setNewPassword(event.target.value)}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-sm font-semibold text-ink-soft">
+                          确认新密码
+                          <input
+                            name="reset-password-confirm"
+                            type="password"
+                            className={INPUT_CLASS}
+                            required
+                            minLength={PASSWORD_MIN_LENGTH}
+                            maxLength={PASSWORD_MAX_LENGTH}
+                            autoComplete="new-password"
+                            value={confirmPassword}
+                            onChange={(event) => setConfirmPassword(event.target.value)}
+                          />
+                        </label>
+                      </div>
+                      <p className="mt-2 text-[12px] text-ink-soft">
+                        密码至少 {PASSWORD_MIN_LENGTH} 个字符、最多 {PASSWORD_MAX_LENGTH}{' '}
+                        个字符；具体要求以服务端返回为准。
+                      </p>
+                      {resetError && (
+                        <p role="alert" className="mt-2 text-sm font-semibold text-danger">
+                          {resetError}
+                        </p>
+                      )}
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button type="submit" className="btn" disabled={resetPassword.isPending}>
+                          {resetPassword.isPending ? '重置中…' : '确认重置'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          disabled={resetPassword.isPending}
+                          onClick={closeReset}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </li>
               )
             })}

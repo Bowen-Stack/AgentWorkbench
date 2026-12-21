@@ -250,6 +250,97 @@ describe('admin user management', () => {
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith('u-bob', { is_active: false }))
   })
 
+  it('resets a user password from the user list with confirmation', async () => {
+    const admin = user({ id: 'u-admin', username: 'admin', is_admin: true })
+    const bob = user({ id: 'u-bob', username: 'bob', email: null, is_admin: false })
+    setAuthToken('admin-token')
+    vi.spyOn(api, 'getAuthConfig').mockResolvedValue({
+      auth_enabled: true,
+      registration_open: true,
+    })
+    vi.spyOn(api, 'me').mockResolvedValue(admin)
+    vi.spyOn(api, 'getStats').mockResolvedValue(STATS)
+    vi.spyOn(api, 'listUsers').mockResolvedValue([admin, bob])
+    const updateSpy = vi.spyOn(api, 'updateUser').mockResolvedValue(bob)
+    window.history.pushState({}, '', '/admin/users')
+    render(<App />)
+
+    expect(await screen.findByText(/未设置邮箱/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重置密码 admin' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '重置密码 bob' }))
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'new-secret-123' } })
+    fireEvent.change(screen.getByLabelText('确认新密码'), {
+      target: { value: 'new-secret-123' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }))
+
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith('u-bob', { password: 'new-secret-123' }),
+    )
+    const status = await screen.findByText('已重置用户「bob」的密码')
+    expect(status).toHaveAttribute('role', 'status')
+    expect(status.textContent).not.toContain('new-secret-123')
+    expect(screen.queryByLabelText('新密码')).not.toBeInTheDocument()
+  })
+
+  it('validates reset password length and confirmation before calling the API', async () => {
+    const admin = user({ id: 'u-admin', username: 'admin', is_admin: true })
+    const bob = user({ id: 'u-bob', username: 'bob', email: null, is_admin: false })
+    setAuthToken('admin-token')
+    vi.spyOn(api, 'getAuthConfig').mockResolvedValue({
+      auth_enabled: true,
+      registration_open: true,
+    })
+    vi.spyOn(api, 'me').mockResolvedValue(admin)
+    vi.spyOn(api, 'getStats').mockResolvedValue(STATS)
+    vi.spyOn(api, 'listUsers').mockResolvedValue([admin, bob])
+    const updateSpy = vi.spyOn(api, 'updateUser').mockResolvedValue(bob)
+    window.history.pushState({}, '', '/admin/users')
+    render(<App />)
+
+    await screen.findByText(/未设置邮箱/)
+    fireEvent.click(screen.getByRole('button', { name: '重置密码 bob' }))
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'short12' } })
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'short12' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('密码至少需要 8 个字符')
+
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'new-secret-123' } })
+    fireEvent.change(screen.getByLabelText('确认新密码'), {
+      target: { value: 'different-123' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('两次输入的密码不一致')
+    expect(updateSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows backend reset password errors without echoing the password', async () => {
+    const admin = user({ id: 'u-admin', username: 'admin', is_admin: true })
+    const bob = user({ id: 'u-bob', username: 'bob', email: null, is_admin: false })
+    setAuthToken('admin-token')
+    vi.spyOn(api, 'getAuthConfig').mockResolvedValue({
+      auth_enabled: true,
+      registration_open: true,
+    })
+    vi.spyOn(api, 'me').mockResolvedValue(admin)
+    vi.spyOn(api, 'getStats').mockResolvedValue(STATS)
+    vi.spyOn(api, 'listUsers').mockResolvedValue([admin, bob])
+    vi.spyOn(api, 'updateUser').mockRejectedValue(
+      new ApiError('password must be at least 12 characters', 422),
+    )
+    window.history.pushState({}, '', '/admin/users')
+    render(<App />)
+
+    await screen.findByText(/未设置邮箱/)
+    fireEvent.click(screen.getByRole('button', { name: '重置密码 bob' }))
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'twelvechars1' } })
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'twelvechars1' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认重置' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('重置密码失败：password must be at least 12 characters')
+    expect(alert.textContent).not.toContain('twelvechars1')
+  })
+
   it('shows a forbidden message for non-admin users', async () => {
     const alice = user({ id: 'u-alice', username: 'alice', is_admin: false })
     setAuthToken('alice-token')

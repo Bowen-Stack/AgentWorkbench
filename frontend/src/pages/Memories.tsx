@@ -93,11 +93,13 @@ export function Memories() {
     <div className="wrap min-w-0 space-y-4 pb-10 pt-10">
       <header className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">
-          <p className="micro">跨任务沉淀 · 仅评审通过的任务会写入</p>
+          <p className="micro">跨任务沉淀 · 按命名空间记录任务结论与评审摘要</p>
           <h1 className="display mt-1 text-2xl font-extrabold text-ink">长期记忆</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-soft">
-            任务完成后，只有通过评审的结论摘要才会进入这里，供后续任务在规划时参考。 自定义 Agent
-            配置了独立记忆命名空间时，可按 Agent 切换查看、逐条删除或清空该命名空间的记忆。
+            默认命名空间由研究模式 Supervisor 在评审通过后写入任务结论摘要，供后续任务在规划时参考。
+            自定义 Agent 启用长期记忆后，单 Agent
+            完成、工作角色子任务完成以及评审时都会向其命名空间写入摘要（并不都经过评审通过），命名空间设为
+            default 时同样写入默认命名空间。可按 Agent 切换查看、逐条删除或清空该命名空间的记忆。
           </p>
         </div>
         <label className="flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
@@ -203,8 +205,8 @@ export function Memories() {
           <h2 className="display text-base font-bold text-ink">暂无长期记忆</h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-ink-soft">
             {activeNamespace === 'default'
-              ? '完成一个通过评审的研究任务后，结论摘要会出现在这里。'
-              : '该 Agent 命名空间下暂无记忆；使用对应 Agent 运行任务后会写入这里。'}
+              ? '完成一个通过评审的研究任务后，结论摘要会出现在这里；启用长期记忆且使用 default 命名空间的自定义 Agent 也会写入这里。'
+              : '该 Agent 命名空间下暂无记忆；对应 Agent 完成单 Agent 任务、工作角色子任务或评审后会写入这里。'}
           </p>
           <Link to="/" className="btn mt-4">
             去新建任务

@@ -242,7 +242,7 @@ Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；
 默认 `AW_AUTH_ENABLED=false`：不显示登录页，接口行为与旧版一致，所有数据归属内置 `default` 用户，API 认证仅是可选的单 `AW_API_KEY`。设置 `AW_AUTH_ENABLED=true` 后：
 
 - 除 `/api/v1/auth/config`、`/api/v1/auth/register`、`/api/v1/auth/login` 外，`/api/*` 与 `/metrics` 都需要有效会话令牌（`Authorization: Bearer`）或已配置 `AW_API_KEY` 时绑定到 `AW_AUTH_API_KEY_USER` 指定用户的 API key；前端未登录会跳转到登录页，并提供注册（若开放）与退出登录。
-- 建议首次启动时同时设置 `AW_AUTH_ADMIN_USERNAME` / `AW_AUTH_ADMIN_PASSWORD` 创建初始管理员；`AW_AUTH_ALLOW_REGISTRATION=false` 可关闭自助注册，改由管理员在「用户管理」页或 `POST /api/v1/admin/users` 建号、停用/启用与调整管理员（重置密码经 `PATCH /api/v1/admin/users/{id}` 的 `password` 字段完成，页面暂未提供该按钮）。普通用户没有管理员权限，也看不到全局统计/指标；管理员可查看全局统计与指标、调用 `/api/v1/admin/gc`。
+- 建议首次启动时同时设置 `AW_AUTH_ADMIN_USERNAME` / `AW_AUTH_ADMIN_PASSWORD` 创建初始管理员；`AW_AUTH_ALLOW_REGISTRATION=false` 可关闭自助注册，改由管理员在「用户管理」页或 `POST /api/v1/admin/users` 建号、停用/启用与调整管理员（重置密码可在「用户管理」页面点击「重置密码」完成，也支持经 `PATCH /api/v1/admin/users/{id}` 的 `password` 字段调用）。普通用户没有管理员权限，也看不到全局统计/指标；管理员可查看全局统计与指标、调用 `/api/v1/admin/gc`。
 - 任务、事件流、审批、导出、自定义 Agent 定义/版本与长期记忆按用户归属隔离；内置四个预设对所有用户只读可见；自定义 Agent 默认仅创建者可读写。历史数据在迁移到 schema v7 时归入 `default` 用户。
 - 密码以标准库 `hashlib.scrypt` 加盐慢哈希存储，会话令牌在数据库中只保存 SHA-256 摘要，登出或管理员停用后立即失效；注册/登录限流按客户端地址计数（`AW_AUTH_RATE_LIMIT_PER_MINUTE`）。
 - CLI 提供 `agent-workbench login [--register]`、`logout`、`whoami`；会话令牌默认保存在 `~/.agent-workbench/credentials.json`（权限 0600），也可通过 `AW_TOKEN` 环境变量或全局 `--token` 传入。
