@@ -56,6 +56,7 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
         "checkpoint_db": tmp_path / "ck.db",
         "llm_api_key": None,
         "auth_enabled": True,
+        "auth_allow_registration": True,
         "auth_rate_limit_per_minute": 1000,
     }
     values.update(overrides)

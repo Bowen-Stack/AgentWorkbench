@@ -74,6 +74,9 @@ python ops/stress_check.py         # 内存压力检查（只在专用实例上�
 | AW_BUDGET_RESERVATION_TOKENS | 1000 | ≥1 | 在途模型调用 token 预占估计（不超过剩余预算，结算多退少补）；未配置模型最大输出 token 时也作为调用前「最大输出」估算值 |
 | AW_CONCURRENCY | 2 | ≥1 | 子任务并发上限 |
 | AW_MAX_CONCURRENT_TASKS | 4 | ≥1 | 全局同时运行的任务上限，超出在信号量上排队 |
+| AW_MAX_PENDING_TASKS | 50 | ≥1 | 排队等待执行的任务上限，防止无限创建导致队列无界堆积 |
+| AW_MAX_SSE_CONNECTIONS | 500 | ≥1 | SSE 事件流全局并发连接上限，超出拒绝新连接（防 Queue/FD 耗尽） |
+| AW_MAX_SSE_CONNECTIONS_PER_USER | 20 | ≥1 | 单个用户的 SSE 并发连接上限，防止单账号占满全局额度 |
 | AW_RATE_LIMIT_PER_MINUTE | 120 | ≥1 | 任务创建/启动/恢复与自定义 Agent 试运行（dry-run）的单 IP 每分钟上限，超出 429 + Retry-After（先鉴权再限流） |
 | AW_TRUSTED_PROXIES | "" | 逗号分隔 IP/CIDR | 可信反向代理列表；默认空=始终按 TCP 对端地址计数，不信任 X-Forwarded-For；仅当对端属于列表时取 XFF 右侧首个非可信地址 |
 | AW_APPROVAL_TIMEOUT_S | 300 | ≥0 | 0=立即超时（fail-closed） |
