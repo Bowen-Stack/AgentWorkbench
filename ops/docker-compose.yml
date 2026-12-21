@@ -9,7 +9,7 @@
 # 该变量只注入 sandbox-daemon，不会传给 app 应用进程；不要写进 ops/env/local.env。
 services:
   app:
-    image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.1.2}
+    image: ghcr.io/bowen-stack/agentworkbench:${AW_IMAGE_TAG:-0.2.1}
     build:
       context: ..
       dockerfile: Dockerfile

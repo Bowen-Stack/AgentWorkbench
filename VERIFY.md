@@ -43,7 +43,7 @@ npm run test         # 14 files / 169 passed
 npx playwright test  # 12 passed（独立端口 + 临时数据目录；不复用本机 8000 服务）
 
 cd ..
-$env:AW_API_KEY='<local-key>'; $env:AW_IMAGE_TAG='0.1.2'
+$env:AW_API_KEY='<local-key>'; $env:AW_IMAGE_TAG='0.2.1'
 docker compose -f ops/docker-compose.yml up -d
 ```
 
