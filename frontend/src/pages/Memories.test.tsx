@@ -116,6 +116,30 @@ describe('Memories page', () => {
     await waitFor(() => expect(clearSpy).toHaveBeenCalledWith('notes'))
   })
 
+  it('explains default and custom-agent memory write timing separately', async () => {
+    vi.spyOn(api, 'listMemoryNamespaces').mockResolvedValue([
+      { namespace: 'notes', agents: [{ id: 'a1', name: '笔记助手' }] },
+    ])
+    vi.spyOn(api, 'listMemories').mockResolvedValue([])
+    renderMemories()
+    expect(await screen.findByRole('heading', { name: '长期记忆' })).toBeInTheDocument()
+    expect(screen.queryByText(/只有通过评审的结论摘要才会进入这里/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/默认命名空间由研究模式 Supervisor 在评审通过后写入任务结论摘要/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /单 Agent 完成、工作角色子任务完成以及评审时都会向其命名空间写入摘要（并不都经过评审通过）/,
+      ),
+    ).toBeInTheDocument()
+    expect(await screen.findByText(/完成一个通过评审的研究任务后/)).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('记忆命名空间'), { target: { value: 'notes' } })
+    expect(
+      await screen.findByText(/对应 Agent 完成单 Agent 任务、工作角色子任务或评审后会写入这里/),
+    ).toBeInTheDocument()
+  })
+
   it('shows an auth prompt on 401', async () => {
     vi.spyOn(api, 'listMemories').mockRejectedValue(new ApiError('unauthorized', 401))
     renderMemories()

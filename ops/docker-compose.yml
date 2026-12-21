@@ -78,7 +78,7 @@ services:
         max-file: "3"
 
   sandbox-daemon:
-    image: docker:28-dind-rootless
+    image: docker:29-dind-rootless
     # rootless 镜像的 ENTRYPOINT 已是 dockerd-entrypoint.sh；可选镜像站由部署者显式提供。
     command:
       - sh
@@ -126,7 +126,7 @@ services:
 
   # 默认预下载：在 rootless daemon 内拉取与实际执行相同的镜像，app 等它成功后再启动。
   sandbox-image:
-    image: docker:28-cli
+    image: docker:29-cli
     command: ["docker", "pull", "${AW_SANDBOX_IMAGE:-python:3.12-slim}"]
     environment:
       DOCKER_HOST: tcp://sandbox-daemon:2375

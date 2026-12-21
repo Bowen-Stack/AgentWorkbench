@@ -75,7 +75,7 @@ jobs:
         run: docker build -t agent-workbench:scan .
 
       - name: Trivy 扫描镜像（SARIF）
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # 0.33.1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: agent-workbench:scan
           version: v0.77.0
@@ -86,13 +86,13 @@ jobs:
           exit-code: '0'
 
       - name: 上传 Trivy SARIF 到代码扫描
-        uses: github/codeql-action/upload-sarif@075813154bb72dbcbacdf7bb5c3cb3853cc90463 # v3.31.4
+        uses: github/codeql-action/upload-sarif@c3d42c5d08633d8b33635fbd94b000a0e2585b3c # v3.31.4
         with:
           sarif_file: trivy-image.sarif
           category: container-image
 
       - name: Trivy 漏洞门禁（存在可修复的 CRITICAL/HIGH 即失败）
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # 0.33.1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: agent-workbench:scan
           version: v0.77.0
