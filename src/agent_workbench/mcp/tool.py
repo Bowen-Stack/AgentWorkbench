@@ -86,6 +86,7 @@ def create_mcp_tool(  # noqa: PLR0913 -- 参数均为可选治理配置，非坏
     allowed_roles: frozenset[str] | None = None,
     timeout_s: float = 30.0,
     name_prefix: str = "mcp",
+    custom_accessible: bool = False,
 ) -> type[Tool]:
     """把 MCP 工具定义动态生成为 Tool 子类.
 
@@ -112,6 +113,10 @@ def create_mcp_tool(  # noqa: PLR0913 -- 参数均为可选治理配置，非坏
         "args_model": args_model,
         "risk": risk,
         "allowed_roles": allowed_roles,
+        # MCP 工具默认不对自定义 Agent 开放。第三方 server 暴露的工具能力未知、
+        # risk 默认 high，此前 custom_accessible 继承基类默认 True，自定义 Agent 的
+        # allowlist 分支只看该标志而不看角色，等于绕过 allowed_roles 的角色白名单。
+        "custom_accessible": custom_accessible,
         "timeout_s": timeout_s,
         "run": run,
         "__module__": __name__,

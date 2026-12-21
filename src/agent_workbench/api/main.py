@@ -98,7 +98,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:  # noqa: PLR0915
             # 关闭时先 force_flush 再 shutdown，确保批量导出器里未发送的 span 尽量发出
             shutdown_tracing()
 
-    app = FastAPI(title="AgentWorkbench", version=__version__, lifespan=lifespan)
+    # 开启用户体系时关闭 /docs 与 /openapi.json——公开的交互式 API 文档会暴露
+    # 内部契约（任务/审批/自定义 Agent 端点），多用户部署下不应匿名可读。单用户本地模式保留。
+    app = FastAPI(
+        title="AgentWorkbench",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None if settings.auth_enabled else "/docs",
+        redoc_url=None,
+        openapi_url=None if settings.auth_enabled else "/openapi.json",
+    )
     app.state.settings = settings
     app.state.container = container
     app.state.service = service

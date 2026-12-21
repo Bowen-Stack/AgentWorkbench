@@ -93,6 +93,7 @@ async def load_mcp_tools(
     *,
     allowed_roles: frozenset[str] | None = None,
     risk: RiskLevel = "high",
+    custom_accessible: bool = False,
 ) -> list[MCPClient]:
     """连接所有 MCP server，把其工具注册进 registry，返回已连接的 client 列表.
 
@@ -114,6 +115,7 @@ async def load_mcp_tools(
                     callable_,
                     risk=risk,
                     allowed_roles=allowed_roles,
+                    custom_accessible=custom_accessible,
                 )
                 registry.register(tool_cls())
     except Exception:

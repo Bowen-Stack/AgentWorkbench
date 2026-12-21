@@ -126,7 +126,8 @@ class UserStore:
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(self._db_path) as db:
-            await apply_migrations(db)
+            # 传 cache_key 让首次迁移后跳过重复 PRAGMA/建表/commit
+            await apply_migrations(db, cache_key=str(self._db_path))
             yield db
 
     async def ensure_ready(self) -> None:
@@ -248,7 +249,9 @@ class UserStore:
             await db.commit()
             if cursor.rowcount == 0:
                 return None
-        if is_active is False:
+        # 改密（password_hash 非空）与停用（is_active=False）都必须吊销该用户
+        # 的全部会话——否则旧会话在 TTL 内仍可用，改密/停用形同虚设。
+        if is_active is False or password_hash is not None:
             await self.revoke_sessions_for_user(user_id)
         return await self.get_by_id(user_id)
 
@@ -339,6 +342,14 @@ class UserStore:
             )
             await db.commit()
             return cursor.rowcount
+
+    async def delete_user(self, user_id: str) -> bool:
+        """删除用户及其全部会话。返回是否真的删除了用户行。"""
+        async with self._connect() as db:
+            await db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            cursor = await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            await db.commit()
+            return cursor.rowcount == 1
 
     async def delete_expired_sessions(self) -> int:
         async with self._connect() as db:

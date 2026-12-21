@@ -251,7 +251,7 @@ async def test_stdio_transport_does_not_leak_parent_env(monkeypatch: pytest.Monk
 async def test_stdio_overlong_line_error_is_discarded_and_reader_continues(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """AW3-08/注入 reader：超长行异常丢弃该行后继续读取后续响应."""
+    """/注入 reader：超长行异常丢弃该行后继续读取后续响应."""
     calls = 0
 
     async def readline() -> bytes:
@@ -280,7 +280,7 @@ async def test_stdio_overlong_line_error_is_discarded_and_reader_continues(
 async def test_stdio_real_subprocess_accepts_large_lines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AW3-08：单行超过旧 64KB 上限仍可正常收发（默认上限已提高到 4MiB）."""
+    """单行超过旧 64KB 上限仍可正常收发（默认上限已提高到 4MiB）."""
     server = (
         "import json, sys\n"
         "line = sys.stdin.readline()\n"
@@ -303,7 +303,7 @@ async def test_stdio_real_subprocess_accepts_large_lines(
 async def test_stdio_real_subprocess_discards_overlong_line_and_continues(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AW3-08：超过上限的超长行被丢弃，后续正常响应仍可读取，连接不断开."""
+    """超过上限的超长行被丢弃，后续正常响应仍可读取，连接不断开."""
     from agent_workbench.mcp import transport as transport_module  # noqa: PLC0415
 
     monkeypatch.setattr(transport_module, "_STDIO_LINE_LIMIT", 512)
@@ -326,7 +326,7 @@ async def test_stdio_real_subprocess_discards_overlong_line_and_continues(
 
 @pytest.mark.asyncio
 async def test_stdio_close_cancels_and_reaps_reader_task() -> None:
-    """AW3-23：close 取消并回收后台读取任务，等待中的请求得到 TransportError."""
+    """close 取消并回收后台读取任务，等待中的请求得到 TransportError."""
     started = asyncio.Event()
 
     async def readline() -> bytes:

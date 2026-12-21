@@ -215,7 +215,7 @@ Compose 部署内置 `sandbox-daemon`（rootless dind，仅内部网络可达；
 | `AW_LLM_TEMPERATURE` / `AW_LLM_MAX_TOKENS` | 空 / 空 | 自定义 Agent 覆盖的默认温度（0–2）与最大输出 token（16–32768）；留空不显式下发 |
 | `AW_ALLOW_MOCK` | 空（按绑定地址判定） | 显式允许无 key 时走 MockProvider；`false` 则无 key 启动即拒绝 |
 | `AW_MAX_STEPS` / `AW_BUDGET_TOKENS` | `20` / `200000` | 单任务步数与 token 预算 |
-| `AW_MAX_CONCURRENT_TASKS` | `4` | 全局同时运行的任务上限，超出的排队 |
+| `AW_MAX_CONCURRENT_TASKS` | `4` | 全局同时运行的任务上限，超出的排队（排队中的任务对外状态显示为 running，实际等待并发槽位后才开始执行） |
 | `AW_RATE_LIMIT_PER_MINUTE` | `120` | 任务写接口（创建 / 启动 / 恢复）与 Agent 试运行（dry-run）每分钟请求上限；单用户模式按 TCP 对端地址计数，开启用户体系后按用户计数，超限返回 429 + `Retry-After` |
 | `AW_TRUSTED_PROXIES` | 空 | 可信反向代理 IP/CIDR（逗号分隔）；默认空=不信任代理头，按 TCP 对端计数 |
 | `AW_COST_INPUT_PER_1K_TOKENS` / `AW_COST_OUTPUT_PER_1K_TOKENS` | `0` / `0` | 输入/输出 token 每 1k 单价，任一 >0 时启用分项费用估算 |

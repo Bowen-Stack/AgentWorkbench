@@ -60,7 +60,7 @@ describe('header navigation (FE-09)', () => {
   })
 })
 
-describe('mobile navigation (AW3-17)', () => {
+describe('mobile navigation ', () => {
   it('opens an expandable navigation menu and closes it after navigating', async () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([])
     vi.spyOn(api, 'getStats').mockResolvedValue(STATS)

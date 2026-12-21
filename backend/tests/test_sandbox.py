@@ -126,7 +126,7 @@ async def test_local_sandbox_timeout_kill(tmp_path: Path) -> None:
 
 
 async def test_local_sandbox_cancel_kills_process_tree(tmp_path: Path) -> None:
-    """AW3-07：取消沙箱执行时尽快终止 local 子进程，不继续到代码结束."""
+    """取消沙箱执行时尽快终止 local 子进程，不继续到代码结束."""
     task_id = "9" * 32
     workdir = tmp_path / task_id / "sandbox"
     tool = SandboxRunPythonTool(tmp_path, mode="local", timeout_s=30)
@@ -156,7 +156,7 @@ async def test_local_sandbox_cancel_kills_process_tree(tmp_path: Path) -> None:
     reason="Linux container sandbox integration requires a Linux Docker daemon",
 )
 async def test_docker_sandbox_cancel_stops_container_and_cleans_volume(tmp_path: Path) -> None:
-    """AW3-07：取消 docker 沙箱执行会 kill 容器并清理卷，不留运行中容器."""
+    """取消 docker 沙箱执行会 kill 容器并清理卷，不留运行中容器."""
     image = os.environ.get("AW_SANDBOX_IMAGE", "python:3.12-slim")
     client = docker.from_env()
     before_volumes = {v.name for v in client.volumes.list()}

@@ -83,6 +83,7 @@ class AppContainer:
             history_limit=settings.history_limit,
             history_max_tasks=settings.history_max_tasks,
             subscriber_queue_size=settings.sse_queue_size,
+            max_subscribers=settings.max_sse_connections,
             trace_max_bytes=settings.trace_max_bytes,
             enricher=self._enrich_step_event,
         )

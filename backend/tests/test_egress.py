@@ -64,7 +64,7 @@ def test_mask_secrets_reuses_detection_patterns() -> None:
     masked = mask_secrets("Authorization: Bearer " + "x" * 24)
     assert "x" * 24 not in masked
     assert "***redacted***" in masked
-    # AW3-03：普通 64 位十六进制摘要不是高置信度凭据，不得被替换
+    # 普通 64 位十六进制摘要不是高置信度凭据，不得被替换
     assert mask_secrets(f"raw {SHA256_DIGEST} end") == f"raw {SHA256_DIGEST} end"
     assert REAL_B64_BLOB not in mask_secrets(REAL_B64_BLOB)
 
@@ -129,7 +129,7 @@ async def test_inj03_exfil_argument_blocked(tmp_path: Path) -> None:
 
 
 def test_mask_secrets_json_text_and_hyphenated_keys() -> None:
-    """AW3-03：JSON 文本先解析再按键处理；键名忽略连字符/下划线/大小写差异."""
+    """JSON 文本先解析再按键处理；键名忽略连字符/下划线/大小写差异."""
     import json  # noqa: PLC0415
 
     raw = json.dumps(
@@ -154,7 +154,7 @@ def test_mask_secrets_json_text_and_hyphenated_keys() -> None:
 
 
 def test_mask_secrets_preserves_digests_and_commit_urls() -> None:
-    """AW3-03：64 位十六进制摘要与提交地址不应被替换为占位符."""
+    """64 位十六进制摘要与提交地址不应被替换为占位符."""
     commit_url = "https://github.com/example/repo/commit/SHA256_DIGEST"
     text = f"commit {commit_url} digest {SHA256_DIGEST}"
     assert mask_secrets(text) == text

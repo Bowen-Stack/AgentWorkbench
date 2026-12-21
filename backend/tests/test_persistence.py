@@ -436,7 +436,7 @@ async def test_repository_redacts_final_output_before_persisting(tmp_path: Path)
 async def test_storage_redaction_preserves_digests_commit_urls_and_goal(
     tmp_path: Path,
 ) -> None:
-    """AW3-03：报告与任务目标中的摘要/提交地址不因落盘脱敏而变化."""
+    """报告与任务目标中的摘要/提交地址不因落盘脱敏而变化."""
     digest = "ab" * 32
     commit_url = f"https://github.com/example/repo/commit/{digest}"
     goal = f"分析提交 {commit_url} 与摘要 {digest}"
@@ -581,7 +581,7 @@ async def test_crash_resume_skips_done_subtasks(tmp_path: Path) -> None:
 async def test_graceful_shutdown_restart_resume_emits_single_current_run_terminal(
     tmp_path: Path,
 ) -> None:
-    """AW3-01：正常停服不发布 task.cancelled；重启续跑后当前运行只有一个末尾终态事件."""
+    """正常停服不发布 task.cancelled；重启续跑后当前运行只有一个末尾终态事件."""
     settings = _settings(tmp_path)
     started_event = asyncio.Event()
 
@@ -766,7 +766,7 @@ async def test_run_mode_resume_after_restart(tmp_path: Path) -> None:
 async def test_failed_retryable_task_resumes_preserving_completed_subtasks(
     tmp_path: Path,
 ) -> None:
-    """AW3-21：模型临时错误失败的任务可续跑，已完成子任务结果保留且不重跑."""
+    """模型临时错误失败的任务可续跑，已完成子任务结果保留且不重跑."""
     settings = _settings(tmp_path, concurrency=1)
 
     class _FlakyProvider(MockProvider):
@@ -827,7 +827,7 @@ async def test_failed_retryable_task_resumes_preserving_completed_subtasks(
 
 
 async def test_non_retryable_failure_cannot_resume(tmp_path: Path) -> None:
-    """AW3-21：逻辑类失败不可重试，resume 返回 409."""
+    """逻辑类失败不可重试，resume 返回 409."""
     settings = _settings(tmp_path)
 
     class _BrokenLogicProvider(MockProvider):
@@ -1019,7 +1019,7 @@ async def test_restart_recovers_full_event_counters_beyond_history_limit(
 async def test_startup_loads_recent_events_only_and_aggregates_counters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AW3-04：启动按每任务近期窗口加载，累计计数来自数据库聚合查询."""
+    """启动按每任务近期窗口加载，累计计数来自数据库聚合查询."""
     settings = _settings(tmp_path, history_limit=3)
     repo = TaskRepository(settings.state_db)
     store = EventStore(settings.state_db)
@@ -1068,7 +1068,7 @@ async def test_startup_loads_recent_events_only_and_aggregates_counters(
 
 
 async def test_event_table_unique_constraint_migration(tmp_path: Path) -> None:
-    """AW3-05：新库/旧库迁移后 (task_id, seq) 唯一，重复序号插入被拒绝."""
+    """新库/旧库迁移后 (task_id, seq) 唯一，重复序号插入被拒绝."""
     db_path = tmp_path / "legacy.db"
     legacy = MIGRATIONS[:4]  # 尚无唯一约束的旧库
 
@@ -1111,7 +1111,7 @@ async def test_event_table_unique_constraint_migration(tmp_path: Path) -> None:
 
 
 async def test_startup_seq_uses_max_of_trace_and_database(tmp_path: Path) -> None:
-    """AW3-05：启动序号取 trace.jsonl 与事件库的较大值，避免崩溃后的序号错位."""
+    """启动序号取 trace.jsonl 与事件库的较大值，避免崩溃后的序号错位."""
     settings = _settings(tmp_path)
     repo = TaskRepository(settings.state_db)
     store = EventStore(settings.state_db)
@@ -1139,7 +1139,7 @@ async def test_startup_seq_uses_max_of_trace_and_database(tmp_path: Path) -> Non
 async def test_startup_cleans_orphan_db_records_after_failed_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AW3-05：删除任务中途失败留下的孤儿事件/审批/checkpoint 在下次启动清理."""
+    """删除任务中途失败留下的孤儿事件/审批/checkpoint 在下次启动清理."""
     settings = _settings(tmp_path)
     repo = TaskRepository(settings.state_db)
     store = EventStore(settings.state_db)
@@ -1338,7 +1338,7 @@ async def test_restarted_interrupted_approval_is_rejected_and_cleaned(tmp_path: 
 async def test_large_serialization_and_file_io_run_off_event_loop(  # noqa: PLR0915
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AW3-22：任务/checkpoint 大对象序列化放到线程，期间事件循环仍可推进."""
+    """任务/checkpoint 大对象序列化放到线程，期间事件循环仍可推进."""
     import threading  # noqa: PLC0415
 
     from agent_workbench.memory import checkpoint as checkpoint_module  # noqa: PLC0415

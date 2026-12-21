@@ -238,7 +238,7 @@ async def test_browser_launch_failure_marks_runtime_health(
     assert "***redacted***" in notes["browser"]
 
 
-# ---- AW3-13：Agent 间内容统一隔离 ----
+# ---- Agent 间内容统一隔离 ----
 
 
 def _state_with(description: str = "抓取", draft_url: str = "https://example.com/x") -> State:

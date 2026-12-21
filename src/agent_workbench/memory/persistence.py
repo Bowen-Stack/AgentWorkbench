@@ -186,8 +186,21 @@ _TASK_SELECT = (
 )
 
 
-async def apply_migrations(db: aiosqlite.Connection) -> int:
-    """把库升级到最新 schema；返回当前版本。新于代码支持的版本直接拒绝."""
+# 单实例进程内缓存「已迁移」的库版本。此前每个连接（含每个认证请求）都执行
+# PRAGMA journal_mode + CREATE TABLE + 版本查询 + commit，带用户体系后每次请求都触发
+# 一次 SQLite 写事务。首次迁移后跳过这些重复工作，只保留每连接的 busy_timeout。
+_migrated_versions: dict[str, int] = {}
+
+
+async def apply_migrations(db: aiosqlite.Connection, *, cache_key: str | None = None) -> int:
+    """把库升级到最新 schema；返回当前版本。新于代码支持的版本直接拒绝.
+
+    单实例下传入 cache_key 后，首次迁移成功即缓存版本，后续连接跳过迁移（WAL 一旦
+    设置即持久化，busy_timeout 每连接仍设置）。
+    """
+    if cache_key is not None and cache_key in _migrated_versions:
+        await db.execute("PRAGMA busy_timeout=5000")
+        return _migrated_versions[cache_key]
     await db.execute("PRAGMA journal_mode=WAL")
     await db.execute("PRAGMA busy_timeout=5000")
     await db.execute(
@@ -220,6 +233,8 @@ async def apply_migrations(db: aiosqlite.Connection) -> int:
         except BaseException:
             await db.rollback()
             raise
+    if cache_key is not None:
+        _migrated_versions[cache_key] = target
     return target
 
 

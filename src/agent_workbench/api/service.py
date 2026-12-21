@@ -244,7 +244,7 @@ class TaskService:
                 state = await self._resolve_resume_state(loaded)
                 state.phase = AgentPhase.PENDING
             self.states[state.task.id] = state
-        # AW3-05：上次删除中途失败可能留下孤儿记录，启动时按任务表清理
+        # 上次删除中途失败可能留下孤儿记录，启动时按任务表清理
         known_task_ids = set(self.states)
         await self._c.repository.delete_orphan_approvals()
         orphan_events = await self._c.event_store.delete_orphans(known_task_ids)
@@ -899,6 +899,10 @@ class TaskService:
 
     def _launch(self, state: State) -> None:
         task_id = state.task.id
+        # 排队任务上限——此前 _queued 无界增长，无限创建可耗尽内存
+        pending_cap = self._c.settings.max_pending_tasks
+        if len(self._queued) >= pending_cap:
+            raise TaskLaunchError(f"task queue is full ({pending_cap} pending tasks)")
         stack = self._build_stack(state.task.mode, task_id)
 
         async def _run_in_slot() -> State:

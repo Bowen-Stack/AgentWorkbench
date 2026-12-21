@@ -475,7 +475,7 @@ async def test_account_without_reserve_does_not_steal_worker_reservation(tmp_pat
 
 
 async def test_concurrent_budget_reservation_uses_estimate(tmp_path: Path) -> None:
-    """AW3-25：在途调用按估算 token 预占，并发合计不超出预算."""
+    """在途调用按估算 token 预占，并发合计不超出预算."""
     settings = _settings(tmp_path, budget_tokens=1500, budget_reservation_tokens=1000, max_steps=5)
     bus = MessageBus(tmp_path)
     await bus.start()
