@@ -25,11 +25,14 @@ COPY src ./src
 # pip 与 setuptools 同时升级离开基础镜像自带的老版本（CVE-2026-6357 / CVE-2026-8643、
 # CVE-2025-47273 等）。uv export 默认带出 uv.lock 中的哈希，pip install
 # --require-hashes 在安装时逐个校验下载包的哈希，防止依赖被替换。
+# uv 只在构建期用于导出锁文件，装完依赖后即卸载：运行时不需要它，留在镜像里只会
+# 增加体积，并让镜像扫描把二进制里的版本字符串误报成 Python 包漏洞。
 RUN python -m pip install --no-cache-dir pip==26.3.1 setuptools==84.2.1 \
     && pip install --no-cache-dir uv==0.13.17 \
     && uv export --frozen --no-emit-project --all-extras -o requirements.lock \
     && pip install --no-cache-dir --require-hashes -r requirements.lock \
-    && pip install --no-cache-dir . --no-deps
+    && pip install --no-cache-dir . --no-deps \
+    && pip uninstall --no-cache-dir -y uv
 # 真实浏览器（生产默认 AW_BROWSER_MODE=playwright）：安装 Chromium 及其系统依赖。
 # Playwright CLI 自带的 Node 驱动需要 libatomic1（slim 基础镜像未包含），
 # 先安装它，再由 `playwright install --with-deps` 安装其余系统库与 Chromium。
