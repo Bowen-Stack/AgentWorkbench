@@ -379,8 +379,8 @@ rule_files:
 | 任务一直 running（旧版本） | P0 前 REL-01 缺陷；现在任何异常都落终态，看 task.failed 的 error |
 | 浏览器工具报 UrlBlockedError | URL 策略拦截：非 http/https、内网/保留地址、端口不在 `AW_BROWSER_ALLOWED_PORTS`、或不在 `AW_BROWSER_DOMAIN_ALLOWLIST`；见 SECURITY.md L2 |
 | 浏览器启动失败（playwright 模式） | 确认 `AW_BROWSER_MODE=playwright` 时 Chromium 已安装：本地执行 `python -m playwright install --with-deps chromium`；镜像内 `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright` 已内置；以 `awb` 用户运行时需 `/ms-playwright` 可读 |
-| 沙箱执行失败：镜像不存在或下载失败 | 观察 `docker compose -f ops/docker-compose.yml logs sandbox-image`（拉取命令的退出码与报错）：检查 `AW_SANDBOX_IMAGE` 拼写、registry 网络或 `ops/.env` 中的 `AW_SANDBOX_REGISTRY_MIRROR`（示例见 `ops/.env.example`；不要写进 `ops/env/local.env`）；重新执行 `docker compose -f ops/docker-compose.yml run --rm sandbox-image` 验证；必要时手动 `docker compose -f ops/docker-compose.yml up sandbox-image`。**当前后端把 `ImageNotFound`/拉取失败与 daemon 不可用都统一映射为 `Docker sandbox is unavailable`，若需从错误文案直接区分需要后端按异常类型拆分（已列入后端配合事项）** |
-| 沙箱执行失败：沙箱服务不可用 | 检查 `docker compose ps sandbox-daemon` 是否 healthy、`docker compose logs sandbox-daemon` 是否有 rootlesskit/dockerd 报错；确认 app 容器内 `DOCKER_HOST=tcp://sandbox-daemon:2375` 可达且未手动停止 daemon。同样需要后端区分错误文案时对照上述日志判断 |
+| 沙箱执行失败：镜像不存在或下载失败 | 观察 `docker compose -f ops/docker-compose.yml logs sandbox-image`（拉取命令的退出码与报错）：检查 `AW_SANDBOX_IMAGE` 拼写、registry 网络或 `ops/.env` 中的 `AW_SANDBOX_REGISTRY_MIRROR`（示例见 `ops/.env.example`；不要写进 `ops/env/local.env`）；重新执行 `docker compose -f ops/docker-compose.yml run --rm sandbox-image` 验证；必要时手动 `docker compose -f ops/docker-compose.yml up sandbox-image`。**后端按异常类型区分文案：`Docker sandbox image ... is not available` 表示镜像缺失或拉取失败，`Docker sandbox service is unavailable` 表示连不上沙箱服务** |
+| 沙箱执行失败：沙箱服务不可用 | 检查 `docker compose ps sandbox-daemon` 是否 healthy、`docker compose logs sandbox-daemon` 是否有 rootlesskit/dockerd 报错；确认 app 容器内 `DOCKER_HOST=tcp://sandbox-daemon:2375` 可达且未手动停止 daemon。错误文案为 `Docker sandbox service is unavailable` 时属于本行情形 |
 | CI docker 用例 ImageNotFound | runner 需预拉 `python:3.12-slim`（ci.yml 已含 pull 步骤） |
 | 报告页提示「报告尚未生成」 | 任务未完成或报告未定稿（后端返回 404）；等待任务完成或在任务详情页续跑 |
 | 页面提示「模拟模式」 | 后端运行在 MockProvider：配置真实 `AW_LLM_API_KEY`/`AW_LLM_BASE_URL` 并重启；这是预期提示，不是前端故障 |
