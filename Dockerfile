@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # 单镜像交付（HYG-03）：构建前端 → FastAPI StaticFiles 托管 → 一个容器提供 API + 看板
 # 基础镜像按 digest 固定，杜绝 tag 漂移；升级时用 docker buildx imagetools inspect 解析最新值。
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS frontend
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS frontend
 WORKDIR /fe
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
