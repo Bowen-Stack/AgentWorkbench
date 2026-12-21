@@ -440,9 +440,7 @@ def register_misc_routes(app: FastAPI, service: TaskService) -> None:
         # 全局任务/token 等），非管理员不得访问。此前用 get_principal + global_view
         # 只按任务过滤，但 sse_connections/queued/event_write 等进程级指标仍会泄漏全局
         # 信息，与 README「普通用户看不到全局指标」矛盾。改为仅管理员可见。
-        return PlainTextResponse(
-            service.metrics(principal.user_id, global_view=True)
-        )
+        return PlainTextResponse(service.metrics(principal.user_id, global_view=True))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
