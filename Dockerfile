@@ -8,7 +8,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 WORKDIR /app
 # 基础镜像按 digest 固定后，Debian 稳定版的安全更新仍会持续发布；构建时升级一层，
 # 避免镜像扫描命中「已有修复版本但基础层尚未重建」的 CRITICAL/HIGH。
